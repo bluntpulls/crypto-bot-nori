@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NoriX · Панель</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/panel/styles.css?v=1" />
+</head>
+<body>
+  <div id="gate" class="gate">
+    <form id="loginForm" class="gate-card">
+      <div class="mark">N</div>
+      <h1>NoriX</h1>
+      <p>Панель операций. Ключ — <code>API_AUTH_TOKEN</code> из .env.</p>
+      <input id="token" type="password" placeholder="Ключ доступа" autocomplete="current-password" required />
+      <button type="submit">Войти</button>
+      <div id="gateErr" class="err"></div>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="top">
+      <div class="brand">
+        <div class="mark sm">N</div>
+        <div>
+          <strong>NoriX</strong>
+          <span>операции</span>
+        </div>
+      </div>
+      <label class="search">
+        <input id="q" type="search" placeholder="Поиск: @user, telegram id, tx, адрес, код чека, сумма…" />
+      </label>
+      <button type="button" id="logout" class="ghost">Выйти</button>
+    </header>
+
+    <div class="filters" id="filters">
+      <button type="button" class="chip on" data-kind="all">Все</button>
+      <button type="button" class="chip" data-kind="tx">On-chain</button>
+      <button type="button" class="chip" data-kind="ledger">Внутри бота</button>
+      <button type="button" class="chip" data-kind="fee">Комиссии</button>
+      <button type="button" class="chip" data-kind="check">Чеки</button>
+      <button type="button" class="chip" data-kind="invoice">Счета</button>
+    </div>
+
+    <section class="stats" id="stats"></section>
+    <section class="people hidden" id="people"></section>
+    <section class="list" id="list"></section>
+  </div>
+
+  <aside id="sheet" class="sheet hidden">
+    <div class="sheet-card">
+      <button type="button" id="closeSheet" class="ghost">Закрыть</button>
+      <div id="sheetBody"></div>
+    </div>
+  </aside>
+
+  <script src="/panel/app.js?v=1"></script>
+</body>
+</html>

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#060a0c" />
+  <title>NoriX</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <!-- Absolute paths: relative ./styles.css breaks when Telegram opens /miniapp without trailing slash -->
+  <link rel="stylesheet" href="/miniapp/styles.css?v=mint7" />
+  <style>
+    /* Critical mint shell — visible even if external CSS is delayed */
+    html, body {
+      margin: 0; background: #060a0c !important; color: #f2f7f4 !important;
+      font-family: Manrope, system-ui, sans-serif;
+    }
+    .hero {
+      background: linear-gradient(165deg, #143028, #080e10) !important;
+      border: 1px solid rgba(124,255,178,.28);
+      border-radius: 28px; padding: 26px 22px; margin: 12px 16px;
+    }
+    .bal-label { color: #7cffb2 !important; text-transform: uppercase; letter-spacing: .12em; font-size: 12px; }
+    .bal-value { color: #fff !important; font-size: 42px; font-weight: 800; }
+    .mark {
+      background: linear-gradient(145deg, #7cffb2, #2eb87a) !important;
+      color: #06140f !important;
+    }
+  </style>
+  <script src="/miniapp/app.js?v=mint7" defer></script>
+</head>
+<body>
+  <div class="aurora" aria-hidden="true">
+    <span class="orb orb-a"></span>
+    <span class="orb orb-b"></span>
+    <span class="orb orb-c"></span>
+  </div>
+
+  <div id="app">
+    <!-- HOME -->
+    <section id="view-home" class="view">
+      <header class="topbar">
+        <div class="brand">
+          <div class="mark"><span>N</span></div>
+          <div>
+            <div class="name">NoriX</div>
+            <div class="hint" id="userHint">кошелёк</div>
+          </div>
+        </div>
+        <div class="top-btns">
+          <button type="button" class="icon-btn" id="btnHide" title="Скрыть">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btnRefresh" title="Обновить">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 4v6h-6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="hero">
+        <div class="hero-glow"></div>
+        <div class="bal-label">доступно</div>
+        <div class="bal-value" id="total">$0.00</div>
+        <div class="bal-sub" id="subtitle">загрузка…</div>
+        <div class="hero-pills">
+          <span class="pill" id="pillLive">·</span>
+          <span class="pill soft">Solana · EVM</span>
+        </div>
+      </div>
+
+      <nav class="actions">
+        <button type="button" class="act" data-go="receive">
+          <span class="act-ico down">↓</span>
+          <span>Получить</span>
+        </button>
+        <button type="button" class="act" data-go="send">
+          <span class="act-ico up">↑</span>
+          <span>Отправить</span>
+        </button>
+        <button type="button" class="act" data-go="checks">
+          <span class="act-ico tick">＋</span>
+          <span>Чеки</span>
+        </button>
+        <button type="button" class="act" data-go="activity">
+          <span class="act-ico hist">◷</span>
+          <span>История</span>
+        </button>
+      </nav>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Активы</h2>
+          <button type="button" class="link" id="btnZeros">скрыть нули</button>
+        </div>
+        <div id="assets" class="assets">
+          <div class="skeleton"></div>
+          <div class="skeleton"></div>
+        </div>
+      </section>
+
+      <section class="panel tip-panel">
+        <div class="tip-ico">◈</div>
+        <div>
+          <strong>Мгновенные переводы</strong>
+          <p>Отправляй @username без газа. Чеки — в любой чат одним тапом.</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- RECEIVE -->
+    <section id="view-receive" class="view hidden">
+      <header class="navhead">
+        <button type="button" class="back" data-go="home">‹</button>
+        <h1>Получить</h1>
+        <button type="button" class="ghost-link" id="btnShareAddr">Share</button>
+      </header>
+      <p class="lead">Сначала монета, потом сеть — покажем адрес и QR.</p>
+
+      <div class="pick-section">
+        <div class="pick-label">Монета</div>
+        <div id="recvAssets" class="chip-grid"></div>
+      </div>
+
+      <div class="pick-section" id="recvNetSection">
+        <div class="pick-label">Сеть</div>
+        <div id="recvNets" class="chip-grid"></div>
+      </div>
+
+      <div id="recvResult" class="recv-box hidden">
+        <div class="recv-meta" id="recvMeta"></div>
+        <div class="qr-wrap">
+          <div class="qr-ring"></div>
+          <img id="recvQrImg" class="qr-img" width="148" height="148" alt="QR" />
+        </div>
+        <div class="addr" id="recvAddr" data-full=""></div>
+        <button type="button" class="btn primary" id="btnCopy">Скопировать адрес</button>
+        <p class="warn" id="recvWarn">Только выбранная монета в указанной сети — иначе средства потеряются.</p>
+      </div>
+    </section>
+
+    <!-- SEND -->
+    <section id="view-send" class="view hidden">
+      <header class="navhead">
+        <button type="button" class="back" data-go="home">‹</button>
+        <h1>Отправить</h1>
+        <span></span>
+      </header>
+      <p class="lead" id="sendLead">Перевод в Telegram или на любой кошелёк.</p>
+
+      <div class="mode-tabs" id="sendModeTabs">
+        <button type="button" class="mode-tab active" data-send-mode="user">В Telegram</button>
+        <button type="button" class="mode-tab" data-send-mode="wallet">На кошелёк</button>
+      </div>
+
+      <div class="send-card">
+        <div class="pick-section">
+          <div class="pick-label">Монета</div>
+          <div class="chip-grid" id="sendAssets"></div>
+        </div>
+        <div class="pick-section" id="sendNetSection">
+          <div class="pick-label">Сеть</div>
+          <div class="chip-grid" id="sendNets"></div>
+        </div>
+
+        <label class="field" id="sendDestField">
+          <span id="sendDestLabel">Кому</span>
+          <input id="sendDest" type="text" placeholder="@username" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+
+        <label class="field">
+          <span id="sendAmtLabel">Сумма</span>
+          <div class="amt-row">
+            <input id="sendAmount" type="text" inputmode="decimal" placeholder="0.00" />
+            <button type="button" class="max-btn" id="btnSendMax">MAX</button>
+          </div>
+        </label>
+        <div class="quick">
+          <button type="button" data-amt="1">$1</button>
+          <button type="button" data-amt="5">$5</button>
+          <button type="button" data-amt="10">$10</button>
+          <button type="button" data-amt="25">$25</button>
+        </div>
+        <p class="fee-hint" id="sendFeeHint"></p>
+        <button type="button" class="btn primary" id="btnSend">Отправить</button>
+      </div>
+      <p class="foot" id="sendFoot">Для Telegram: получатель должен хотя бы раз нажать /start в боте.</p>
+    </section>
+
+    <!-- CHECKS -->
+    <section id="view-checks" class="view hidden">
+      <header class="navhead">
+        <button type="button" class="back" data-go="home">‹</button>
+        <h1>Чеки</h1>
+        <button type="button" class="ghost-link" id="btnReloadChecks">↻</button>
+      </header>
+      <div class="check-create">
+        <div class="check-create-title">Новый чек</div>
+        <label class="field">
+          <span>Сумма USDT · Solana</span>
+          <div class="amt-row">
+            <input id="checkAmount" type="text" inputmode="decimal" placeholder="10" />
+            <button type="button" class="max-btn" id="btnCheckMax">MAX</button>
+          </div>
+        </label>
+        <div class="quick">
+          <button type="button" data-check="1">1</button>
+          <button type="button" data-check="5">5</button>
+          <button type="button" data-check="10">10</button>
+          <button type="button" data-check="50">50</button>
+        </div>
+        <button type="button" class="btn primary" id="btnCreateCheck">Создать и отправить</button>
+      </div>
+      <div class="panel-head tight">
+        <h2>Мои чеки</h2>
+      </div>
+      <div id="checksList" class="checks"><div class="empty">загрузка…</div></div>
+    </section>
+
+    <!-- ACTIVITY -->
+    <section id="view-activity" class="view hidden">
+      <header class="navhead">
+        <button type="button" class="back" data-go="home">‹</button>
+        <h1>История</h1>
+        <button type="button" class="ghost-link" id="btnReloadHistory">↻</button>
+      </header>
+      <div id="historyList" class="history"><div class="empty">загрузка…</div></div>
+    </section>
+  </div>
+
+  <nav class="tabbar" id="tabbar">
+    <button type="button" class="tab active" data-go="home">
+      <span class="tab-ico">◎</span>
+      <span>Кошелёк</span>
+    </button>
+    <button type="button" class="tab" data-go="receive">
+      <span class="tab-ico">↓</span>
+      <span>Получить</span>
+    </button>
+    <button type="button" class="tab" data-go="send">
+      <span class="tab-ico">↑</span>
+      <span>Отправить</span>
+    </button>
+    <button type="button" class="tab" data-go="checks">
+      <span class="tab-ico">✦</span>
+      <span>Чеки</span>
+    </button>
+    <button type="button" class="tab" data-go="activity">
+      <span class="tab-ico">◷</span>
+      <span>Ещё</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>
