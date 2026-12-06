@@ -169,6 +169,11 @@ jobs:
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
+          ledger_test_url="$(runner_url stage25_ledger_test)"
+          echo "Upgrading stage25_ledger_test to 0062_check_reviewed_claims"
+          run_alembic "$ledger_test_url" upgrade 0062_check_reviewed_claims
+          run_alembic "$ledger_test_url" check
+
           migrate_database nori_ci_clean_upgrade head
           clean_url="$(runner_url nori_ci_clean_upgrade)"
           run_alembic "$clean_url" check

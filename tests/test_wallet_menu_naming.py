@@ -666,7 +666,11 @@ async def test_receive_card_uses_selected_wallet_balance_and_history(
     await menu._present_receive(
         callback,
         MagicMock(),
-        Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
+        Settings(
+            TELEGRAM_BOT_TOKEN="123456789:test",
+            NETWORK_MODE="testnet",
+            RPC_ETHEREUM="https://test.invalid",
+        ),
         wallet_service,
         "ethereum",
         "ETH",

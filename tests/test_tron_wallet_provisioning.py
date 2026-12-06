@@ -216,10 +216,19 @@ async def test_custom_wallet_label_persists_and_rename_preserves_wallet_identity
 
         replay = await service.create_wallet(
             owner,
-            name="Ignored replay name",
+            name="Personal",
             idempotency_key=f"stage24-label:{owner.telegram_id}:personal",
         )
         assert replay.id == wallet_id
+        with pytest.raises(
+            ValueError,
+            match="Idempotency key was already used for another wallet",
+        ):
+            await service.create_wallet(
+                owner,
+                name="Ignored replay name",
+                idempotency_key=f"stage24-label:{owner.telegram_id}:personal",
+            )
 
         with pytest.raises(ValueError, match="already exists"):
             await service.rename_wallet(wallet_id, owner_id, " reserve ")

@@ -386,7 +386,10 @@ async def fund_testnet_deposit_balance(
     amount: Decimal,
 ) -> None:
     address = await session.scalar(
-        select(WalletAddress).where(WalletAddress.wallet_id == data.wallet.id)
+        select(WalletAddress).where(
+            WalletAddress.wallet_id == data.wallet.id,
+            WalletAddress.network_id == data.network.id,
+        )
     )
     assert address is not None
     transaction = Transaction(
@@ -3116,6 +3119,7 @@ async def test_broadcast_rejects_approved_operation_without_ledger_reservation(
     )
     quote.status = "confirmed"
     quote.confirmed_at = datetime.now(UTC)
+    await quote_session.flush()
     operation = FinancialOperation(
         quote_id=quote.id,
         operation_type="withdrawal",

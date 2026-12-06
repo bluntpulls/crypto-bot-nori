@@ -120,21 +120,10 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version not in {
-            "0052_fee_payout_policy_alignment",
-            "0053_scoped_wallet_creation",
-            "0054_hash_check_passwords",
-            "0055_bind_quote_wallet",
-            "0056_testnet_deposit_ledger",
-            "0057_testnet_deposit_guard",
-            "0059_wallet_scan_bootstrap",
-        }:
+        if version != "0062_check_reviewed_claims":
             pytest.fail(
-                "Expected schema 0052_fee_payout_policy_alignment or "
-                "0053_scoped_wallet_creation or "
-                "0054_hash_check_passwords or "
-                "0055_bind_quote_wallet or 0056_testnet_deposit_ledger or "
-                f"0059_wallet_scan_bootstrap, found {version!r}"
+                "Expected schema 0062_check_reviewed_claims, "
+                f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with sessions() as session:

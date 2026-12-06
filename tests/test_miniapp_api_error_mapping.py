@@ -190,7 +190,7 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
         return []
 
     monkeypatch.setattr(TransactionRepository, "list_for_user", no_transactions)
-    dependencies.session.scalars.side_effect = [[], []]
+    dependencies.session.scalars.side_effect = [[], [], []]
     dependencies.session.execute.side_effect = [
         [(operation, quote, network, token, None, wallet)],
         [],
@@ -327,7 +327,7 @@ async def test_miniapp_history_shows_deposit_ledger_credit_state(
         "list_for_user",
         list_transactions,
     )
-    dependencies.session.scalars.side_effect = [[deposit], []]
+    dependencies.session.scalars.side_effect = [[deposit], [], []]
     dependencies.session.execute.side_effect = [[], [], []]
 
     result = await miniapp.miniapp_history()

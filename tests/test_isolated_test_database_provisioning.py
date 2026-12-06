@@ -168,6 +168,8 @@ def test_check_config_reports_prerequisite_presence_without_exposing_values(
     monkeypatch.setattr(provisioner, "ENV_FILE", test_config)
     monkeypatch.setenv(provisioner.ADMIN_URL_ENV, admin_url)
     monkeypatch.setenv(provisioner.RUNNER_PASSWORD_ENV, runner_password)
+    for variable in DATABASES:
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(sys, "argv", ["provisioner", "--check-config"])
     monkeypatch.setattr(
         provisioner.asyncio,
