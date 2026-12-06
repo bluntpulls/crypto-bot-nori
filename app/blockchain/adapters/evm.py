@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
 
 from eth_account import Account
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 from web3.middleware import ExtraDataToPOAMiddleware
 
 from app.blockchain.adapters.base import BroadcastResult, FeeEstimate, TxInfo
 from app.blockchain.contracts.erc20 import ERC20_ABI
+from app.core import financial_execution
+from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.rpc_policy import TESTNET_CHAIN_IDS, assert_testnet_rpc_endpoint
 
 logger = get_logger(__name__)
 
@@ -25,7 +30,13 @@ class EvmAdapter:
     native_symbol: str = "ETH"
     needs_poa: bool = False
 
-    def __init__(self, rpc_url: str, chain_id: int | None = None, native_symbol: str | None = None) -> None:
+    def __init__(
+        self,
+        rpc_url: str,
+        chain_id: int | None = None,
+        native_symbol: str | None = None,
+    ) -> None:
+        assert_testnet_rpc_endpoint(self.network_key, rpc_url)
         self.rpc_url = rpc_url
         if chain_id is not None:
             self.chain_id = chain_id
@@ -36,6 +47,7 @@ class EvmAdapter:
             self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
 
     def _run(self, func, *args, **kwargs):
+        assert_testnet_rpc_endpoint(self.network_key, self.rpc_url)
         return asyncio.to_thread(func, *args, **kwargs)
 
     def validate_address(self, address: str) -> str:
@@ -47,6 +59,14 @@ class EvmAdapter:
         checksum = self.validate_address(address)
         wei = await self._run(self._w3.eth.get_balance, checksum)
         return Decimal(wei) / Decimal(10**18)
+
+    async def verify_network_identity(self) -> None:
+        expected_chain_id = TESTNET_CHAIN_IDS.get(self.network_key)
+        if expected_chain_id is None or self.chain_id != expected_chain_id:
+            raise RuntimeError("EVM adapter is not configured for its approved testnet")
+        remote_chain_id = await self._run(lambda: self._w3.eth.chain_id)
+        if remote_chain_id != expected_chain_id:
+            raise RuntimeError("EVM RPC chain ID does not match the approved testnet")
 
     async def get_token_balance(self, address: str, contract: str, decimals: int) -> Decimal:
         checksum = self.validate_address(address)
@@ -104,7 +124,33 @@ class EvmAdapter:
         value: Decimal,
         token_contract: str | None = None,
         token_decimals: int = 18,
+        maximum_fee_native: Decimal | None = None,
+        on_signed: Callable[[str, int | None], Awaitable[None]] | None = None,
+        execution_settings: Settings | None = None,
     ) -> BroadcastResult:
+        if execution_settings is None:
+            financial_execution.assert_financial_execution_allowed("EVM broadcast")
+        financial_execution.assert_testnet_execution_allowed(
+            execution_settings,
+            network_key=self.network_key,
+            network_is_testnet=True,
+            chain_id=self.chain_id,
+        )
+        if (
+            execution_settings.rpc_for(self.network_key).rstrip("/")
+            != self.rpc_url.rstrip("/")
+        ):
+            raise financial_execution.FinancialExecutionDisabledError(
+                "EVM adapter RPC does not match the explicitly configured testnet"
+            )
+        remote_chain_id = await self._run(lambda: self._w3.eth.chain_id)
+        if (
+            self.chain_id != TESTNET_CHAIN_IDS[self.network_key]
+            or remote_chain_id != self.chain_id
+        ):
+            raise financial_execution.FinancialExecutionDisabledError(
+                "EVM RPC chain ID does not match the approved testnet"
+            )
         account = Account.from_key(private_key)
         sender = account.address
         recipient = self.validate_address(to_address)
@@ -116,6 +162,11 @@ class EvmAdapter:
             token_contract=token_contract,
             token_decimals=token_decimals,
         )
+        if (
+            maximum_fee_native is not None
+            and fee.estimated_fee_native > maximum_fee_native
+        ):
+            raise ValueError("Current network fee exceeds the approved quote maximum")
 
         if token_contract:
             contract = self._w3.eth.contract(
@@ -148,20 +199,26 @@ class EvmAdapter:
 
         signed = account.sign_transaction(tx)
         raw = signed.raw_transaction
+        signed_hash = signed.hash.hex()
+        if on_signed is not None:
+            await on_signed(signed_hash, None)
         tx_hash = await self._run(self._w3.eth.send_raw_transaction, raw)
-        return BroadcastResult(tx_hash=tx_hash.hex())
+        broadcast_hash = tx_hash.hex()
+        if broadcast_hash.lower() != signed_hash.lower():
+            raise RuntimeError("Broadcast transaction hash did not match signed transaction")
+        return BroadcastResult(tx_hash=signed_hash)
 
     async def get_transaction(self, tx_hash: str) -> TxInfo | None:
         try:
             tx = await self._run(self._w3.eth.get_transaction, tx_hash)
-        except Exception:
+        except TransactionNotFound:
             return None
         if tx is None:
             return None
         receipt = None
         try:
             receipt = await self._run(self._w3.eth.get_transaction_receipt, tx_hash)
-        except Exception:
+        except TransactionNotFound:
             receipt = None
         latest = await self.get_latest_block()
         block_number = receipt["blockNumber"] if receipt else tx.get("blockNumber")
@@ -180,6 +237,19 @@ class EvmAdapter:
             from_address=tx.get("from"),
             to_address=tx.get("to"),
             value_wei=int(tx.get("value") or 0),
+            network_fee=(
+                Decimal(int(receipt["gasUsed"]) * int(receipt["effectiveGasPrice"]))
+                / Decimal(10**18)
+                if receipt is not None
+                and receipt.get("gasUsed") is not None
+                and receipt.get("effectiveGasPrice") is not None
+                else None
+            ),
+            block_hash=(
+                self._normalized_hash(receipt["blockHash"])
+                if receipt is not None and receipt.get("blockHash") is not None
+                else None
+            ),
         )
 
     async def get_transaction_status(self, tx_hash: str) -> str:
@@ -189,6 +259,72 @@ class EvmAdapter:
     async def get_latest_block(self) -> int:
         return int(await self._run(self._w3.eth.get_block_number))
 
+    async def get_block_number_at_or_before(
+        self,
+        timestamp: int,
+        *,
+        latest_block: int | None = None,
+    ) -> int:
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp < 0:
+            raise ValueError("Invalid EVM block timestamp")
+
+        if latest_block is None:
+            latest = await self.get_latest_block()
+        elif isinstance(latest_block, bool) or not isinstance(latest_block, int) or latest_block < 0:
+            raise ValueError("Invalid EVM latest block")
+        else:
+            latest = latest_block
+        latest_block = await self._run(self._w3.eth.get_block, latest)
+        latest_timestamp = self._block_timestamp(latest_block)
+        if timestamp >= latest_timestamp:
+            return latest
+
+        genesis_block = await self._run(self._w3.eth.get_block, 0)
+        genesis_timestamp = self._block_timestamp(genesis_block)
+        if timestamp < genesis_timestamp:
+            return 0
+
+        lower = 0
+        upper = latest
+        while lower < upper:
+            middle = (lower + upper + 1) // 2
+            block = await self._run(self._w3.eth.get_block, middle)
+            if self._block_timestamp(block) <= timestamp:
+                lower = middle
+            else:
+                upper = middle - 1
+        return lower
+
+    @staticmethod
+    def _block_timestamp(block: object) -> int:
+        if not hasattr(block, "get"):
+            raise RuntimeError("EVM block response is invalid")
+        timestamp = block.get("timestamp")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp < 0:
+            raise RuntimeError("EVM block response has an invalid timestamp")
+        return timestamp
+
+    async def get_block_hash(self, block_number: int) -> str:
+        if type(block_number) is not int or block_number < 0:
+            raise ValueError("Invalid EVM block number")
+        block = await self._run(self._w3.eth.get_block, block_number)
+        if not isinstance(block, dict) and not hasattr(block, "get"):
+            raise RuntimeError("EVM block response is invalid")
+        return self._normalized_hash(block.get("hash"))
+
+    @staticmethod
+    def _normalized_hash(value: object) -> str:
+        if hasattr(value, "hex"):
+            value = value.hex()
+        if not isinstance(value, str):
+            raise RuntimeError("Blockchain provider returned an invalid block hash")
+        normalized = value.removeprefix("0x").lower()
+        if len(normalized) != 64 or any(
+            character not in "0123456789abcdef" for character in normalized
+        ):
+            raise RuntimeError("Blockchain provider returned an invalid block hash")
+        return normalized
+
     async def get_native_incoming(self, address: str, from_block: int, to_block: int) -> list[dict]:
         """Best-effort scan of recent blocks for native transfers to address.
 
@@ -197,13 +333,22 @@ class EvmAdapter:
         """
         checksum = self.validate_address(address).lower()
         found: list[dict] = []
-        # Cap scan window to avoid long RPC storms
-        start = max(from_block, to_block - 40)
-        for block_no in range(start, to_block + 1):
+        if (
+            type(from_block) is not int
+            or type(to_block) is not int
+            or from_block < 0
+            or to_block < from_block
+            or to_block - from_block > 40
+        ):
+            raise ValueError("EVM native deposit scan range exceeds its safe limit")
+        for block_no in range(from_block, to_block + 1):
             try:
                 block = await self._run(self._w3.eth.get_block, block_no, full_transactions=True)
-            except Exception:
-                continue
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Failed to scan EVM block {block_no} for native deposits"
+                ) from exc
+            block_hash = self._normalized_hash(block.get("hash"))
             for tx in block.get("transactions") or []:
                 to_addr = (tx.get("to") or "").lower() if tx.get("to") else ""
                 if to_addr == checksum and int(tx.get("value") or 0) > 0:
@@ -214,6 +359,8 @@ class EvmAdapter:
                             "to": tx.get("to"),
                             "value_wei": int(tx.get("value") or 0),
                             "block_number": block_no,
+                            "block_hash": block_hash,
+                            "event_index": -1,
                         }
                     )
         return found
@@ -221,6 +368,14 @@ class EvmAdapter:
     async def get_token_transfers(
         self, address: str, contract: str, from_block: int, to_block: int
     ) -> list[dict]:
+        if (
+            type(from_block) is not int
+            or type(to_block) is not int
+            or from_block < 0
+            or to_block < from_block
+            or to_block - from_block > 2_000
+        ):
+            raise ValueError("EVM token deposit scan range exceeds its safe limit")
         checksum = self.validate_address(address)
         token = self.validate_address(contract)
         contract_obj = self._w3.eth.contract(address=token, abi=ERC20_ABI)
@@ -229,12 +384,14 @@ class EvmAdapter:
             logs = await self._run(
                 event.get_logs,
                 argument_filters={"to": checksum},
-                from_block=max(from_block, to_block - 2_000),
+                from_block=from_block,
                 to_block=to_block,
             )
         except Exception as exc:
             logger.warning("token_logs_failed", network=self.network_key, error=str(exc))
-            return []
+            raise RuntimeError(
+                f"Failed to scan {self.network_key} token transfer logs"
+            ) from exc
         results = []
         for entry in logs:
             args = entry["args"]
@@ -245,6 +402,9 @@ class EvmAdapter:
                     "to": args["to"],
                     "value": int(args["value"]),
                     "block_number": entry["blockNumber"],
+                    "block_hash": self._normalized_hash(entry["blockHash"]),
+                    "event_index": int(entry["logIndex"]),
+                    "contract_address": token.lower(),
                 }
             )
         return results

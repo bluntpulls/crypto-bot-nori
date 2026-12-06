@@ -1,94 +1,59 @@
-"""NoriX marks — mint custom-emoji pack + unicode fallbacks."""
+"""Compatibility helpers backed by the centralized Telegram UI registry."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html import escape
 
+from app.bot.ui.registry import (
+    ASSET_UI_REGISTRY,
+    BUTTON_EMOJI_KEYS,
+    BUTTON_TITLES,
+    EMOJI_ALIASES,
+    EMOJI_REGISTRY,
+    NETWORK_EMOJI_KEYS,
+    asset_display_name,
+    asset_emoji_key,
+    emoji_markup,
+    emoji_unicode,
+    network_display_name,
+    network_emoji_key,
+)
+from app.bot.ui.registry import (
+    custom_emoji_id as registry_custom_emoji_id,
+)
 from app.core.config import Settings
 
-FALLBACK = {
-    "wallet": "🏠",
-    "deposit": "⬇️",
-    "withdraw": "⬆️",
-    "history": "📊",
-    "settings": "⚙️",
-    "check": "✅",
-    "back": "‹",
-    "ok": "✅",
-    "wait": "⌛",
-    "fail": "❌",
-    "open_app": "✨",
-    "refresh": "🔄",
-    "assets": "💰",
-    "address": "📍",
-    "fire": "🔥",
-    "star": "⭐",
-    "exchange": "💱",
-    "checks": "🔖",
-    "copy": "📎",
-    "qr": "🔍",
-    "warn": "⚠️",
-    "usdt": "💎",
-    "usdc": "💵",
-    "sol": "🪐",
-    "eth": "🌐",
-    "bnb": "☀️",
-    "matic": "🌈",
-    "create_check": "🆕",
-    "my_checks": "🔖",
-    "privacy": "👁",
-    "invite": "💌",
-    "magic": "⚡️",
-    "net_ethereum": "🌐",
-    "net_bsc": "☀️",
-    "net_polygon": "🌈",
-    "net_arbitrum": "🔵",
-    "net_base": "🌙",
-    "net_solana": "🪐",
-    "filter_zero": "💰",
-    "explorer": "🔍",
-    "share": "💌",
-    "claim": "✅",
-    "confirm": "✅",
-    "cancel": "❌",
-    "next": "✨",
-    "skip": "❌",
-}
+FALLBACK = {key: spec.fallback for key, spec in EMOJI_REGISTRY.items()}
+FALLBACK.update(
+    {key: emoji_unicode(value) for key, value in EMOJI_ALIASES.items()}
+)
+FALLBACK.update(
+    {
+        "net_ethereum": emoji_unicode("net_ethereum"),
+        "net_bsc": emoji_unicode("net_bsc"),
+        "net_polygon": emoji_unicode("net_polygon"),
+        "net_arbitrum": emoji_unicode("net_arbitrum"),
+        "net_base": emoji_unicode("net_base"),
+        "net_solana": emoji_unicode("net_solana"),
+    }
+)
 
 ASSET_TO_KEY = {
-    "USDT": "usdt",
-    "USDC": "usdc",
-    "SOL": "sol",
-    "ETH": "eth",
-    "BNB": "bnb",
-    "MATIC": "matic",
-    "POL": "matic",
+    symbol: entry.emoji for symbol, entry in ASSET_UI_REGISTRY.items()
 }
-
-NETWORK_TO_KEY = {
-    "ethereum": "net_ethereum",
-    "bsc": "net_bsc",
-    "polygon": "net_polygon",
-    "arbitrum": "net_arbitrum",
-    "base": "net_base",
-    "solana": "net_solana",
-}
-
-# Unicode fallbacks used by old imports / button text when CE missing
+NETWORK_TO_KEY = NETWORK_EMOJI_KEYS
 ASSET_EMOJI = {
-    "USDT": FALLBACK["usdt"],
-    "USDC": FALLBACK["usdc"],
-    "SOL": FALLBACK["sol"],
-    "ETH": FALLBACK["eth"],
-    "BNB": FALLBACK["bnb"],
-    "MATIC": FALLBACK["matic"],
-    "POL": FALLBACK["matic"],
+    symbol: emoji_unicode(entry.emoji)
+    for symbol, entry in ASSET_UI_REGISTRY.items()
 }
 
 
 @dataclass(frozen=True)
 class BrandMarks:
+    brand: str
     wallet: str
+    balance: str
     deposit: str
     withdraw: str
     history: str
@@ -110,177 +75,111 @@ class BrandMarks:
     qr: str
     warn: str
     usdt: str
+    usdc: str
+    sol: str
+    eth: str
+    bnb: str
+    matic: str
     create_check: str
     my_checks: str
     privacy: str
     invite: str
     magic: str
-
-
-def _ce(emoji_id: str, fallback: str) -> str:
-    emoji_id = (emoji_id or "").strip()
-    if not emoji_id:
-        return fallback
-    return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
-
-
-def _id(settings: Settings, key: str) -> str:
-    return str(getattr(settings, f"ce_{key}", "") or "").strip()
+    security: str
+    fee: str
+    search: str
+    user: str
+    admin: str
+    network: str
 
 
 def marks(settings: Settings) -> BrandMarks:
     return BrandMarks(
-        wallet=_ce(_id(settings, "wallet"), FALLBACK["wallet"]),
-        deposit=_ce(_id(settings, "deposit"), FALLBACK["deposit"]),
-        withdraw=_ce(_id(settings, "withdraw"), FALLBACK["withdraw"]),
-        history=_ce(_id(settings, "history"), FALLBACK["history"]),
-        settings=_ce(_id(settings, "settings"), FALLBACK["settings"]),
-        check=_ce(_id(settings, "check") or _id(settings, "ok"), FALLBACK["check"]),
-        back=_ce(_id(settings, "back"), FALLBACK["back"]),
-        ok=_ce(_id(settings, "ok"), FALLBACK["ok"]),
-        wait=_ce(_id(settings, "wait"), FALLBACK["wait"]),
-        fail=_ce(_id(settings, "fail"), FALLBACK["fail"]),
-        open_app=_ce(_id(settings, "open_app"), FALLBACK["open_app"]),
-        refresh=_ce(_id(settings, "refresh"), FALLBACK["refresh"]),
-        assets=_ce(_id(settings, "assets"), FALLBACK["assets"]),
-        address=_ce(_id(settings, "address"), FALLBACK["address"]),
-        fire=_ce(_id(settings, "fire"), FALLBACK["fire"]),
-        star=_ce(_id(settings, "star"), FALLBACK["star"]),
-        exchange=_ce(_id(settings, "exchange"), FALLBACK["exchange"]),
-        checks=_ce(_id(settings, "checks"), FALLBACK["checks"]),
-        copy=_ce(_id(settings, "copy"), FALLBACK["copy"]),
-        qr=_ce(_id(settings, "qr"), FALLBACK["qr"]),
-        warn=_ce(_id(settings, "warn"), FALLBACK["warn"]),
-        usdt=_ce(_id(settings, "usdt"), FALLBACK["usdt"]),
-        create_check=_ce(
-            _id(settings, "create_check") or _id(settings, "checks"), FALLBACK["create_check"]
-        ),
-        my_checks=_ce(_id(settings, "my_checks") or _id(settings, "checks"), FALLBACK["my_checks"]),
-        privacy=_ce(_id(settings, "privacy"), FALLBACK["privacy"]),
-        invite=_ce(_id(settings, "invite") or _id(settings, "star"), FALLBACK["invite"]),
-        magic=_ce(_id(settings, "magic"), FALLBACK["magic"]),
+        brand=emoji_markup(settings, "brand"),
+        wallet=emoji_markup(settings, "wallet"),
+        balance=emoji_markup(settings, "balance"),
+        deposit=emoji_markup(settings, "receive"),
+        withdraw=emoji_markup(settings, "send"),
+        history=emoji_markup(settings, "history"),
+        settings=emoji_markup(settings, "settings"),
+        check=emoji_markup(settings, "success"),
+        back=emoji_markup(settings, "back"),
+        ok=emoji_markup(settings, "success"),
+        wait=emoji_markup(settings, "pending"),
+        fail=emoji_markup(settings, "error"),
+        open_app=emoji_markup(settings, "open_app"),
+        refresh=emoji_markup(settings, "refresh"),
+        assets=emoji_markup(settings, "balance"),
+        address=emoji_markup(settings, "address"),
+        fire=emoji_markup(settings, "fire"),
+        star=emoji_markup(settings, "star"),
+        exchange=emoji_markup(settings, "exchange"),
+        checks=emoji_markup(settings, "checks"),
+        copy=emoji_markup(settings, "copy"),
+        qr=emoji_markup(settings, "qr"),
+        warn=emoji_markup(settings, "warning"),
+        usdt=emoji_markup(settings, "usdt"),
+        usdc=emoji_markup(settings, "usdc"),
+        sol=emoji_markup(settings, "solana"),
+        eth=emoji_markup(settings, "ethereum"),
+        bnb=emoji_markup(settings, "bnb"),
+        matic=emoji_markup(settings, "polygon"),
+        create_check=emoji_markup(settings, "create_check"),
+        my_checks=emoji_markup(settings, "my_checks"),
+        privacy=emoji_markup(settings, "privacy"),
+        invite=emoji_markup(settings, "invite"),
+        magic=emoji_markup(settings, "magic"),
+        security=emoji_markup(settings, "security"),
+        fee=emoji_markup(settings, "fee"),
+        search=emoji_markup(settings, "search"),
+        user=emoji_markup(settings, "user"),
+        admin=emoji_markup(settings, "admin"),
+        network=emoji_markup(settings, "network"),
     )
 
 
 def asset_mark(settings: Settings, symbol: str) -> str:
-    key = ASSET_TO_KEY.get(symbol.upper())
-    if key:
-        return _ce(_id(settings, key), FALLBACK.get(key, "💠"))
-    return "💠"
+    return emoji_markup(settings, asset_emoji_key(symbol))
 
 
 def asset_emoji_id(settings: Settings, symbol: str) -> str | None:
-    key = ASSET_TO_KEY.get(symbol.upper())
-    if not key:
-        return None
-    return _id(settings, key) or None
+    return registry_custom_emoji_id(settings, asset_emoji_key(symbol))
 
 
 def network_mark(settings: Settings, key: str) -> str:
-    ce_key = NETWORK_TO_KEY.get(key)
-    if ce_key:
-        return _ce(_id(settings, ce_key), FALLBACK.get(ce_key, "🔻"))
-    return "🔻"
+    return emoji_markup(settings, network_emoji_key(key))
 
 
 def network_emoji_id(settings: Settings, key: str) -> str | None:
-    ce_key = NETWORK_TO_KEY.get(key)
-    if not ce_key:
-        return None
-    return _id(settings, ce_key) or None
+    return registry_custom_emoji_id(settings, network_emoji_key(key))
 
 
 def btn(settings: Settings, key: str, title: str) -> str:
-    titles = {
-        "back": "Назад",
-        "open_app": "Открыть приложение",
-        "confirm": "Подтвердить",
-        "cancel": "Отмена",
-        "explorer": "В обозревателе",
-        "refresh": "Обновить",
-        "qr": "QR-код",
-        "copy": "Копировать",
-        "quick_usdt": "USDT · Solana",
-        "addresses": "Адреса",
-        "checks": "Чеки",
-        "create_check": "Создать чек",
-        "my_checks": "Мои чеки",
-        "exchange": "Обмен",
-        "deposit": "Получить",
-        "withdraw": "Отправить",
-        "history": "История",
-        "assets": "Активы",
-        "settings": "Ещё",
-        "wallet": "Кошелёк",
-        "check": "Помощь",
-        "claim": "Получить",
-        "share": "Отправить",
-        "privacy": "Скрыть баланс",
-        "privacy_show": "Показать баланс",
-        "invite": "Пригласить",
-        "magic": "USDT · Solana",
-        "filter_zero": "Нули",
-        "next": "Далее",
-        "skip": "Пропустить",
-        "send_friend": "Отправить другу",
-        "send_card": "Отправить карточкой",
-        "forward": "Переслать",
-    }
-    clean = titles.get(key, title)
-    # Keep caller title when it's a custom label (e.g. "Отменить 1 USDT")
-    if title and key in titles and title != titles[key]:
+    clean = BUTTON_TITLES.get(key, title)
+    if title and key in BUTTON_TITLES and title != BUTTON_TITLES[key]:
         clean = title
-    id_key = "privacy" if key == "privacy_show" else key
-    if key == "quick_usdt":
-        id_key = "magic"
-    if key == "next":
-        id_key = "open_app"
-    if key == "skip":
-        id_key = "fail"
-    if key == "send_friend":
-        id_key = "invite"
-    if key == "send_card":
-        id_key = "magic"
-    if key == "forward":
-        id_key = "share"
-    if custom_emoji_id(settings, id_key) or custom_emoji_id(settings, key):
+    emoji_key = BUTTON_EMOJI_KEYS.get(key, key)
+    if registry_custom_emoji_id(settings, emoji_key):
         return clean
-    glyph = FALLBACK.get(id_key) or FALLBACK.get(key, "·")
-    if key == "back":
-        return f"{glyph} {clean}"
-    return f"{glyph}  {clean}"
+    glyph = emoji_unicode(emoji_key)
+    return f"{glyph} {clean}"
 
 
 def custom_emoji_id(settings: Settings, key: str) -> str | None:
-    aliases = {
-        "quick_usdt": "magic",
-        "create_check": "create_check",
-        "my_checks": "my_checks",
-        "privacy_show": "privacy",
-        "claim": "ok",
-        "confirm": "ok",
-        "cancel": "fail",
-        "check": "ok",
-        "invite": "invite",
-        "next": "open_app",
-        "skip": "fail",
-        "share": "invite",
-        "filter_zero": "assets",
-        "addresses": "address",
-        "explorer": "qr",
-        "send_friend": "invite",
-        "send_card": "magic",
-        "forward": "invite",
-        "wallet": "wallet",
-    }
-    lookup = aliases.get(key, key)
-    value = _id(settings, lookup) or _id(settings, key)
-    return value or None
+    return registry_custom_emoji_id(settings, key)
 
 
-def network_label(settings: Settings, key: str, name: str) -> str:
-    return f"{network_mark(settings, key)}  {name}"
+def network_label(
+    settings: Settings,
+    key: str,
+    name: str,
+    *,
+    is_testnet: bool | None = None,
+) -> str:
+    label = network_display_name(key, name, is_testnet=is_testnet)
+    return f"{network_mark(settings, key)} {escape(label)}"
 
 
 def asset_label(settings: Settings, symbol: str) -> str:
-    return f"{asset_mark(settings, symbol)}  {symbol}"
+    label = asset_display_name(symbol)
+    return f"{asset_mark(settings, symbol)}  {escape(label)}"

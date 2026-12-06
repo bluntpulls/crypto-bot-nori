@@ -1,4 +1,4 @@
-"""CryptoBot-style deposit QR card (address + branded NoriX mint frame)."""
+"""Premium deposit QR card (address + branded NORI mint frame)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def render_receive_qr(
     symbol: str,
     network_name: str,
 ) -> bytes:
-    """Dark mint hero with large QR — same NoriX palette as wallet banner."""
+    """Dark mint hero with large QR — same NORI palette as wallet banner."""
     img = Image.new("RGB", (W, H), BG0)
     draw = ImageDraw.Draw(img)
     for i, r in enumerate(range(900, 80, -40)):
@@ -116,16 +116,21 @@ def render_receive_qr(
     cy = 220
     layer.alpha_composite(card, (cx, cy))
 
-    short = address if len(address) <= 28 else f"{address[:12]}…{address[-10:]}"
-    ab = ld.textbbox((0, 0), short, font=micro_f)
+    address_font = micro_f
+    address_box = ld.textbbox((0, 0), address, font=address_font)
+    for size in range(20, 10, -1):
+        if address_box[2] - address_box[0] <= W - 80:
+            break
+        address_font = _font(size)
+        address_box = ld.textbbox((0, 0), address, font=address_font)
     ld.text(
-        ((W - (ab[2] - ab[0])) // 2, cy + card.size[1] + 36),
-        short,
-        font=micro_f,
+        ((W - (address_box[2] - address_box[0])) // 2, cy + card.size[1] + 36),
+        address,
+        font=address_font,
         fill=(*CREAM, 220),
     )
 
-    brand = "NoriX"
+    brand = "NORI"
     bb = ld.textbbox((0, 0), brand, font=sub_f)
     ld.text(
         ((W - (bb[2] - bb[0])) // 2, H - 80),

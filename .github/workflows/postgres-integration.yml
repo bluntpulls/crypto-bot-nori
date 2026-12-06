@@ -1,0 +1,263 @@
+name: PostgreSQL integration
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PostgreSQL 17 and application tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DEPLOYMENT_ENV: development
+      NETWORK_MODE: testnet
+      TESTNET_FINANCIAL_EXECUTION_ENABLED: "false"
+      TESTNET_EXECUTION_NETWORKS: ""
+      TRON_DEPOSIT_WORKER_ENABLED: "false"
+      NORIX_TEST_DATABASE_PORT: "55433"
+      TELEGRAM_BOT_TOKEN: 123456789:CI_TEST_ONLY
+      RPC_ETHEREUM: ""
+      RPC_BSC: ""
+      RPC_POLYGON: ""
+      RPC_ARBITRUM: ""
+      RPC_BASE: ""
+      TRON_SHASTA_RPC_URL: ""
+      TRON_MAINNET_RPC_URL: ""
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: nori_ci_admin
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --auth-host=trust
+        ports:
+          - "127.0.0.1:55433:5432"
+        options: >-
+          --health-cmd "pg_isready -U nori_ci_admin -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python and check JavaScript and Ruff
+        run: |
+          python -m compileall -q app scripts tests
+          node --check app/admin_panel/app.js
+          node --check app/miniapp/app.js
+          ruff check --select F \
+            app/core/financial_execution.py \
+            app/services/financial_ledger_service.py \
+            app/services/treasury_liquidity.py \
+            app/services/transaction_service.py \
+            app/services/tron_withdrawal.py \
+            tests/test_admin_panel.py \
+            tests/test_deposit_watcher_postgres.py \
+            tests/test_financial_ledger_service.py \
+            tests/test_testnet_deposit_ledger_postgres.py \
+            tests/test_transfer_quote_service.py \
+            tests/test_tron_withdrawal_execution_postgres.py
+
+      - name: Run Mini App tests
+        run: npm run test:miniapp
+
+      - name: Create restricted role and disposable databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PGHOST=127.0.0.1
+          export PGPORT=55433
+          export PGUSER=nori_ci_admin
+
+          runner_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$runner_password"
+          psql --no-psqlrc --set=ON_ERROR_STOP=1 --dbname=postgres \
+            --command="CREATE ROLE norix_test_runner LOGIN PASSWORD '$runner_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+
+          privileges="$(
+            psql --no-psqlrc --tuples-only --no-align --field-separator='|' \
+              --set=ON_ERROR_STOP=1 --dbname=postgres \
+              --command="SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'norix_test_runner'"
+          )"
+          if [[ "$privileges" != "f|f|f|f|f" ]]; then
+            echo "The CI test role has unexpected PostgreSQL privileges." >&2
+            exit 1
+          fi
+
+          create_database() {
+            createdb --owner=norix_test_runner "$1"
+          }
+          clone_database() {
+            createdb --owner=norix_test_runner --template="$1" "$2"
+          }
+          runner_url() {
+            printf 'postgresql+asyncpg://norix_test_runner:%s@127.0.0.1:55433/%s' \
+              "$runner_password" "$1"
+          }
+          run_alembic() {
+            local url="$1"
+            shift
+            DATABASE_URL="$url" python -m alembic "$@"
+          }
+          migrate_database() {
+            local database="$1"
+            local revision="$2"
+            create_database "$database"
+            echo "Migrating $database to $revision"
+            run_alembic "$(runner_url "$database")" upgrade "$revision"
+          }
+          export_ci_url() {
+            local variable="$1"
+            local database="$2"
+            local url
+            url="$(runner_url "$database")"
+            echo "::add-mask::$url"
+            printf '%s=%s\n' "$variable" "$url" >> "$GITHUB_ENV"
+          }
+
+          migrate_database nori_ci_template_0036 0036_treasury_tron_guard
+          clone_database nori_ci_template_0036 stage26_test_ci
+          clone_database nori_ci_template_0036 stage262_test_ci
+
+          migrate_database nori_ci_template_0059 0059_wallet_scan_bootstrap
+          for database in \
+            stage22_test \
+            stage25_ledger_test \
+            stage21_test_nori_r2 \
+            stage23_test_nori_r2 \
+            stage33_test_nori_r2 \
+            operations_test_nori_r2 \
+            nori_ci_migration_0059; do
+            clone_database nori_ci_template_0059 "$database"
+          done
+
+          shared_template_url="$(runner_url nori_ci_template_0059)"
+          run_alembic "$shared_template_url" upgrade 0060_admin_withdrawal_review
+          clone_database nori_ci_template_0059 nori_ci_migration_0060
+          run_alembic "$shared_template_url" upgrade 0061_review_guard
+          clone_database nori_ci_template_0059 nori_ci_migration_0061
+          clone_database nori_ci_template_0059 stage352_test_nori_r2
+          run_alembic "$shared_template_url" upgrade 0062_check_reviewed_claims
+          clone_database nori_ci_template_0059 stage28_fee_test
+          clone_database nori_ci_template_0059 stage263_test_ci
+
+          migrate_database nori_ci_clean_upgrade head
+          clean_url="$(runner_url nori_ci_clean_upgrade)"
+          run_alembic "$clean_url" check
+
+          for database in \
+            nori_ci_migration_0059 \
+            nori_ci_migration_0060 \
+            nori_ci_migration_0061; do
+            url="$(runner_url "$database")"
+            echo "Upgrading $database to 0062_check_reviewed_claims"
+            run_alembic "$url" upgrade 0062_check_reviewed_claims
+            run_alembic "$url" check
+            revision="$(
+              PGPASSWORD="$runner_password" psql --no-psqlrc \
+                --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+                --dbname="$database" --tuples-only --no-align \
+                --command="SELECT version_num FROM alembic_version"
+            )"
+            if [[ "$revision" != "0062_check_reviewed_claims" ]]; then
+              echo "$database ended at unexpected revision: $revision" >&2
+              exit 1
+            fi
+          done
+
+          PGPASSWORD="$runner_password" psql --no-psqlrc \
+            --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+            --dbname=nori_ci_migration_0061 --set=ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_constraint
+              WHERE conrelid = 'public.payment_check_claims'::regclass
+                AND conname = 'ck_payment_check_claim_idempotency_key'
+            ) THEN
+              RAISE EXCEPTION 'Missing payment-check claim idempotency constraint';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_constraint
+              WHERE conrelid = 'public.payment_check_claims'::regclass
+                AND conname = 'ck_payment_check_claim_terminal_state'
+            ) THEN
+              RAISE EXCEPTION 'Missing payment-check claim terminal-state constraint';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_constraint
+              WHERE conrelid = 'public.financial_operations'::regclass
+                AND conname = 'ck_financial_operation_review_status'
+            ) THEN
+              RAISE EXCEPTION 'Missing withdrawal-review status constraint';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgrelid = 'public.financial_operations'::regclass
+                AND tgname = 'trg_financial_operation_guard'
+                AND NOT tgisinternal
+            ) THEN
+              RAISE EXCEPTION 'Missing financial-operation transition trigger';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgrelid = 'public.payment_check_claims'::regclass
+                AND tgname = 'payment_check_claim_history_guard'
+                AND NOT tgisinternal
+            ) THEN
+              RAISE EXCEPTION 'Missing payment-check claim history trigger';
+            END IF;
+          END;
+          $$;
+          SQL
+
+          export_ci_url DATABASE_URL nori_ci_clean_upgrade
+          export_ci_url WORKER_DATABASE_URL nori_ci_clean_upgrade
+          export_ci_url STAGE22_TEST_DATABASE_URL stage22_test
+          export_ci_url STAGE_2_5_LEDGER_TEST_DATABASE_URL stage25_ledger_test
+          export_ci_url STAGE_2_8_FEE_TEST_DATABASE_URL stage28_fee_test
+          export_ci_url STAGE_3_5_2_TEST_DATABASE_URL stage352_test_nori_r2
+          export_ci_url STAGE21_TEST_DATABASE_URL stage21_test_nori_r2
+          export_ci_url STAGE23_TEST_DATABASE_URL stage23_test_nori_r2
+          export_ci_url STAGE_3_3_TEST_DATABASE_URL stage33_test_nori_r2
+          export_ci_url OPS_TEST_DATABASE_URL operations_test_nori_r2
+          export_ci_url STAGE_2_6_TEST_DATABASE_URL stage26_test_ci
+          export_ci_url STAGE_2_6_2_TEST_DATABASE_URL stage262_test_ci
+          export_ci_url STAGE_2_6_3_TEST_DATABASE_URL stage263_test_ci
+          echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
+          echo "Clean upgrade and 0059/0060/0061-to-0062 migration paths verified."
+
+      - name: Verify financial execution remains disabled
+        run: |
+          python -c "from app.core.financial_execution import FINANCIAL_EXECUTION_ENABLED; assert FINANCIAL_EXECUTION_ENABLED is False; print('Financial execution disabled')"
+
+      - name: Run all Python unit and PostgreSQL integration tests
+        run: python -m pytest -q

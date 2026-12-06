@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically check Nori TRON deposit worker health
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Persistent=true
+Unit=nori-tron-deposit-worker-health.service
+
+[Install]
+WantedBy=timers.target

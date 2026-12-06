@@ -1,0 +1,28 @@
+[Unit]
+Description=Nori read-only TRON Mainnet deposit observer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nori
+Group=nori
+WorkingDirectory=/opt/nori
+EnvironmentFile=/etc/nori/nori.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/nori/venv/bin/python -m app.workers.tron_deposit_worker
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

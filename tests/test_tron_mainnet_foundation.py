@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import pytest
+from tronpy.keys import to_base58check_address
+
+from app.blockchain.services.registry import AdapterRegistry
+from app.core.config import get_settings
+from app.core.tron_mainnet import (
+    TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_USDT_CONTRACT,
+    TRON_MAINNET_USDT_DECIMALS,
+    TronMainnetIdentityError,
+    validate_mainnet_usdt_identity,
+)
+from app.core.tron_trc20 import (
+    TronTransferValidationError,
+    encode_trc20_transfer_calldata,
+    parse_mainnet_usdt_transfer_event,
+)
+
+
+def _address(index: int) -> str:
+    return to_base58check_address(b"\x41" + index.to_bytes(20, "big"))
+
+
+def _validate_identity(
+    *,
+    network_key: str = TRON_MAINNET_NETWORK_KEY,
+    network_family: str = "tron",
+    chain_id: int | None = None,
+    is_testnet: bool = False,
+    network_active: bool = False,
+    token_symbol: str = "USDT",
+    token_kind: str = "trc20",
+    token_contract_address: str = TRON_MAINNET_USDT_CONTRACT,
+    token_decimals: int = TRON_MAINNET_USDT_DECIMALS,
+    token_active: bool = False,
+) -> None:
+    validate_mainnet_usdt_identity(
+        network_key=network_key,
+        network_family=network_family,
+        chain_id=chain_id,
+        is_testnet=is_testnet,
+        network_active=network_active,
+        token_symbol=token_symbol,
+        token_kind=token_kind,
+        token_contract_address=token_contract_address,
+        token_decimals=token_decimals,
+        token_active=token_active,
+    )
+
+
+def test_mainnet_usdt_identity_requires_exact_disabled_configuration() -> None:
+    _validate_identity()
+
+    invalid_identities = (
+        lambda: _validate_identity(network_key="tron_shasta", is_testnet=True),
+        lambda: _validate_identity(network_family="evm"),
+        lambda: _validate_identity(chain_id=1),
+        lambda: _validate_identity(token_symbol="USDC"),
+        lambda: _validate_identity(token_kind="erc20"),
+        lambda: _validate_identity(token_contract_address=_address(7)),
+        lambda: _validate_identity(token_decimals=18),
+        lambda: _validate_identity(network_active=True),
+        lambda: _validate_identity(token_active=True),
+    )
+    for validate in invalid_identities:
+        with pytest.raises(TronMainnetIdentityError):
+            validate()
+
+
+def test_mainnet_identity_has_no_registered_runtime_adapter() -> None:
+    with pytest.raises(ValueError, match="does not have a numeric chain ID"):
+        AdapterRegistry(get_settings()).get(TRON_MAINNET_NETWORK_KEY, None, "TRX")
+
+
+def test_trc20_transfer_calldata_uses_canonical_address_and_exact_uint256() -> None:
+    recipient = _address(8)
+    amount = 40_000_000
+    calldata = encode_trc20_transfer_calldata(recipient, amount)
+
+    assert len(calldata) == 68
+    assert calldata[:4] == bytes.fromhex("a9059cbb")
+    assert calldata[4:16] == b"\x00" * 12
+    assert calldata[16:36] == bytes.fromhex("00" * 19 + "08")
+    assert int.from_bytes(calldata[36:], "big") == amount
+
+    for invalid in (0, -1, True, 1 << 256, "1", 1.0):
+        with pytest.raises(TronTransferValidationError):
+            encode_trc20_transfer_calldata(recipient, invalid)
+    with pytest.raises(TronTransferValidationError):
+        encode_trc20_transfer_calldata("not-an-address", amount)
+
+
+def _transfer_event() -> dict[str, object]:
+    return {
+        "network_key": TRON_MAINNET_NETWORK_KEY,
+        "contract_address": TRON_MAINNET_USDT_CONTRACT,
+        "event_name": "Transfer",
+        "event_topic": (
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+        ),
+        "transaction_hash": "a" * 64,
+        "event_index": 0,
+        "block_number": 10,
+        "block_id": "b" * 64,
+        "sender": _address(9),
+        "recipient": _address(10),
+        "amount_base_units": 40_000_000,
+    }
+
+
+def test_mainnet_transfer_event_validation_binds_identity_and_wallet() -> None:
+    event = parse_mainnet_usdt_transfer_event(
+        _transfer_event(),
+        expected_recipient=_address(10),
+    )
+
+    assert event.transaction_hash == "a" * 64
+    assert event.event_index == 0
+    assert event.block_number == 10
+    assert event.block_id == "b" * 64
+    assert event.recipient == _address(10)
+    assert event.amount_base_units == 40_000_000
+
+    invalid_events = (
+        {"network_key": "tron_shasta"},
+        {"contract_address": _address(11)},
+        {"event_name": "Approval"},
+        {"transaction_hash": "not-a-hash"},
+        {"event_index": -1},
+        {"block_number": 0},
+        {"amount_base_units": 0},
+    )
+    for changed in invalid_events:
+        candidate = _transfer_event()
+        candidate.update(changed)
+        with pytest.raises(TronTransferValidationError):
+            parse_mainnet_usdt_transfer_event(
+                candidate,
+                expected_recipient=_address(10),
+            )
+    with pytest.raises(TronTransferValidationError):
+        parse_mainnet_usdt_transfer_event(
+            _transfer_event(),
+            expected_recipient=_address(12),
+        )

@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.rpc_policy import assert_testnet_rpc_endpoint
+from app.core.tron_mainnet import (
+    TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_USDT_CONTRACT,
+    TRON_MAINNET_USDT_DECIMALS,
+)
+from app.services.tron_wallet import validate_tron_address
 
 
 class Settings(BaseSettings):
@@ -14,20 +24,71 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
-    bot_token: str = Field(alias="BOT_TOKEN")
+    bot_token: SecretStr = Field(alias="TELEGRAM_BOT_TOKEN")
     admin_ids: str = Field(default="", alias="ADMIN_IDS")
-    api_auth_token: str = Field(default="change-me", alias="API_AUTH_TOKEN")
+    internal_api_token: str = Field(default="", alias="INTERNAL_API_TOKEN")
+    operator_api_token: str = Field(default="", alias="OPERATOR_API_TOKEN")
+    operator_panel_token: str = Field(default="", alias="OPERATOR_PANEL_TOKEN")
+    telegram_init_data_max_age_seconds: int = Field(
+        default=300,
+        alias="TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
+    )
+    max_wallets_per_user: int = Field(default=20, alias="MAX_WALLETS_PER_USER")
+    wallet_create_cooldown_seconds: int = Field(default=60, alias="WALLET_CREATE_COOLDOWN_SECONDS")
+    wallet_create_rate_limit: int = Field(default=5, alias="WALLET_CREATE_RATE_LIMIT")
+    max_wallet_creations_per_day: int = Field(default=20, alias="MAX_WALLET_CREATIONS_PER_DAY")
 
     network_mode: Literal["testnet", "mainnet"] = Field(default="testnet", alias="NETWORK_MODE")
     custodial_enabled: bool = Field(default=False, alias="CUSTODIAL_ENABLED")
+    testnet_financial_execution_enabled: bool = Field(
+        default=False,
+        alias="TESTNET_FINANCIAL_EXECUTION_ENABLED",
+    )
+    testnet_execution_networks: str = Field(
+        default="",
+        alias="TESTNET_EXECUTION_NETWORKS",
+    )
+    treasury_signing_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_SIGNING_ENABLED",
+    )
+    treasury_signing_mode: Literal["disabled", "external_signer", "hsm", "kms"] = Field(
+        default="disabled",
+        alias="TREASURY_SIGNING_MODE",
+    )
+    treasury_signing_authorization_audience: str = Field(
+        default="",
+        alias="TREASURY_SIGNING_AUTHORIZATION_AUDIENCE",
+    )
+    deployment_environment: Literal["development", "production"] = Field(
+        default="development",
+        alias="DEPLOYMENT_ENV",
+    )
 
     database_url: str = Field(
-        default="postgresql+asyncpg://wallet:wallet@localhost:5432/wallet_bot",
+        default="",
         alias="DATABASE_URL",
     )
-    redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
+    redis_url: str = Field(default="", alias="REDIS_URL")
+    operations_alerts_enabled: bool = Field(
+        default=False,
+        alias="OPERATIONS_ALERTS_ENABLED",
+    )
+    operations_monitor_poll_interval_seconds: int = Field(
+        default=30,
+        ge=5,
+        le=3600,
+        alias="OPERATIONS_MONITOR_POLL_INTERVAL_SECONDS",
+    )
+    operations_alert_rate_limit_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86400,
+        alias="OPERATIONS_ALERT_RATE_LIMIT_SECONDS",
+    )
 
     encryption_key: str = Field(default="", alias="ENCRYPTION_KEY")
 
@@ -36,13 +97,281 @@ class Settings(BaseSettings):
     rpc_polygon: str = Field(default="", alias="RPC_POLYGON")
     rpc_arbitrum: str = Field(default="", alias="RPC_ARBITRUM")
     rpc_base: str = Field(default="", alias="RPC_BASE")
+    tron_shasta_rpc_url: str = Field(default="", alias="TRON_SHASTA_RPC_URL")
+    tron_shasta_usdt_contract: str = Field(
+        default="",
+        alias="TRON_SHASTA_USDT_CONTRACT",
+    )
+    tron_max_fee_sun: int = Field(default=5_000_000, ge=1, le=100_000_000, alias="TRON_MAX_FEE_SUN")
+    tron_mainnet_rpc_url: str = Field(default="", alias="TRON_MAINNET_RPC_URL")
+    tron_mainnet_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        alias="TRON_MAINNET_API_KEY",
+    )
+    tron_mainnet_secondary_rpc_url: str = Field(
+        default="",
+        alias="TRON_MAINNET_SECONDARY_RPC_URL",
+    )
+    tron_mainnet_secondary_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        alias="TRON_MAINNET_SECONDARY_API_KEY",
+    )
+    tron_mainnet_primary_provider_id: str = Field(
+        default="",
+        alias="TRON_MAINNET_PRIMARY_PROVIDER_ID",
+    )
+    tron_mainnet_secondary_provider_id: str = Field(
+        default="",
+        alias="TRON_MAINNET_SECONDARY_PROVIDER_ID",
+    )
+    treasury_tron_mainnet_address: str = Field(
+        default="",
+        alias="TREASURY_TRON_MAINNET_ADDRESS",
+    )
+    treasury_tron_network_key: str = Field(
+        default=TRON_MAINNET_NETWORK_KEY,
+        alias="TREASURY_TRON_NETWORK_KEY",
+    )
+    treasury_tron_mainnet_usdt_contract: str = Field(
+        default=TRON_MAINNET_USDT_CONTRACT,
+        alias="TREASURY_TRON_MAINNET_USDT_CONTRACT",
+    )
+    treasury_tron_mainnet_usdt_decimals: int = Field(
+        default=TRON_MAINNET_USDT_DECIMALS,
+        alias="TREASURY_TRON_MAINNET_USDT_DECIMALS",
+    )
+    treasury_infrastructure_version: str = Field(
+        default="",
+        alias="TREASURY_INFRASTRUCTURE_VERSION",
+    )
+    treasury_signer_provider_id: str = Field(
+        default="",
+        alias="TREASURY_SIGNER_PROVIDER_ID",
+    )
+    treasury_signer_id: str = Field(default="", alias="TREASURY_SIGNER_ID")
+    treasury_aws_kms_region: str = Field(
+        default="",
+        alias="TREASURY_AWS_KMS_REGION",
+    )
+    treasury_aws_kms_key_arn: str = Field(
+        default="",
+        alias="TREASURY_AWS_KMS_KEY_ARN",
+    )
+    treasury_signer_endpoint: str = Field(
+        default="",
+        alias="TREASURY_SIGNER_ENDPOINT",
+    )
+    treasury_signer_credentials_ref: str = Field(
+        default="",
+        alias="TREASURY_SIGNER_CREDENTIALS_REF",
+    )
+    treasury_signer_request_timeout_seconds: float = Field(
+        default=5.0,
+        alias="TREASURY_SIGNER_REQUEST_TIMEOUT_SECONDS",
+    )
+    treasury_signer_max_retries: int = Field(
+        default=0,
+        alias="TREASURY_SIGNER_MAX_RETRIES",
+    )
+    treasury_broadcaster_provider_id: str = Field(
+        default="",
+        alias="TREASURY_BROADCASTER_PROVIDER_ID",
+    )
+    treasury_broadcaster_endpoint: str = Field(
+        default="",
+        alias="TREASURY_BROADCASTER_ENDPOINT",
+    )
+    treasury_broadcaster_credentials_ref: str = Field(
+        default="",
+        alias="TREASURY_BROADCASTER_CREDENTIALS_REF",
+    )
+    treasury_broadcaster_request_timeout_seconds: float = Field(
+        default=10.0,
+        alias="TREASURY_BROADCASTER_REQUEST_TIMEOUT_SECONDS",
+    )
+    treasury_broadcaster_max_retries: int = Field(
+        default=0,
+        alias="TREASURY_BROADCASTER_MAX_RETRIES",
+    )
+    tron_mainnet_liquidity_max_age_seconds: int = Field(
+        default=300,
+        alias="TRON_MAINNET_LIQUIDITY_MAX_AGE_SECONDS",
+    )
+    tron_mainnet_health_max_age_seconds: int = Field(
+        default=300,
+        alias="TRON_MAINNET_HEALTH_MAX_AGE_SECONDS",
+    )
+    tron_mainnet_request_timeout_seconds: float = Field(
+        default=10.0,
+        ge=0.5,
+        le=30.0,
+        alias="TRON_MAINNET_REQUEST_TIMEOUT_SECONDS",
+    )
+    tron_mainnet_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=3,
+        alias="TRON_MAINNET_MAX_RETRIES",
+    )
+    tron_withdrawal_max_fee_sun: int = Field(
+        default=0,
+        ge=0,
+        le=100_000_000_000,
+        alias="TRON_WITHDRAWAL_MAX_FEE_SUN",
+    )
+    tron_withdrawal_resource_max_age_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=3600,
+        alias="TRON_WITHDRAWAL_RESOURCE_MAX_AGE_SECONDS",
+    )
+    tron_withdrawal_reconciliation_enabled: bool = Field(
+        default=False,
+        alias="TRON_WITHDRAWAL_RECONCILIATION_ENABLED",
+    )
+    tron_withdrawal_reconciliation_poll_interval_seconds: int = Field(
+        default=15,
+        ge=1,
+        le=3600,
+        alias="TRON_WITHDRAWAL_RECONCILIATION_POLL_INTERVAL_SECONDS",
+    )
+    tron_deposit_worker_enabled: bool = Field(
+        default=False,
+        alias="TRON_DEPOSIT_WORKER_ENABLED",
+    )
+    tron_deposit_poll_interval_seconds: int = Field(
+        default=15,
+        ge=1,
+        le=3600,
+        alias="TRON_DEPOSIT_POLL_INTERVAL_SECONDS",
+    )
+    tron_deposit_initial_block: int = Field(
+        default=0,
+        ge=0,
+        alias="TRON_DEPOSIT_INITIAL_BLOCK",
+    )
+    tron_deposit_scan_batch_blocks: int = Field(
+        default=100,
+        ge=1,
+        le=1000,
+        alias="TRON_DEPOSIT_SCAN_BATCH_BLOCKS",
+    )
+    tron_deposit_transaction_page_size: int = Field(
+        default=100,
+        ge=1,
+        le=1000,
+        alias="TRON_DEPOSIT_TRANSACTION_PAGE_SIZE",
+    )
+    tron_deposit_max_batches_per_address: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        alias="TRON_DEPOSIT_MAX_BATCHES_PER_ADDRESS",
+    )
+    tron_deposit_backoff_base_seconds: int = Field(
+        default=2,
+        ge=1,
+        le=300,
+        alias="TRON_DEPOSIT_BACKOFF_BASE_SECONDS",
+    )
+    tron_deposit_backoff_max_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=3600,
+        alias="TRON_DEPOSIT_BACKOFF_MAX_SECONDS",
+    )
+    tron_deposit_health_max_age_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86400,
+        alias="TRON_DEPOSIT_HEALTH_MAX_AGE_SECONDS",
+    )
+    treasury_bingx_reconciliation_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_BINGX_RECONCILIATION_ENABLED",
+    )
+    treasury_bingx_reconciliation_poll_interval_seconds: int = Field(
+        default=60,
+        ge=5,
+        le=3600,
+        alias="TREASURY_BINGX_RECONCILIATION_POLL_INTERVAL_SECONDS",
+    )
+    bingx_deposit_history_enabled: bool = Field(
+        default=False,
+        alias="BINGX_DEPOSIT_HISTORY_ENABLED",
+    )
+    bingx_api_key: SecretStr = Field(default=SecretStr(""), alias="BINGX_API_KEY")
+    bingx_api_secret: SecretStr = Field(
+        default=SecretStr(""),
+        alias="BINGX_API_SECRET",
+    )
+    bingx_recv_window_ms: int = Field(
+        default=5000,
+        ge=1,
+        le=60000,
+        alias="BINGX_RECV_WINDOW_MS",
+    )
+    treasury_chain_reconciliation_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_CHAIN_RECONCILIATION_ENABLED",
+    )
+    treasury_chain_reconciliation_poll_interval_seconds: int = Field(
+        default=15,
+        ge=1,
+        le=3600,
+        alias="TREASURY_CHAIN_RECONCILIATION_POLL_INTERVAL_SECONDS",
+    )
+    treasury_outbox_recovery_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_OUTBOX_RECOVERY_ENABLED",
+    )
+    treasury_outbox_recovery_poll_interval_seconds: int = Field(
+        default=15,
+        ge=1,
+        le=3600,
+        alias="TREASURY_OUTBOX_RECOVERY_POLL_INTERVAL_SECONDS",
+    )
+    treasury_payout_processing_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_PAYOUT_PROCESSING_ENABLED",
+    )
+    treasury_signing_recovery_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_SIGNING_RECOVERY_ENABLED",
+    )
+    treasury_broadcast_recovery_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_BROADCAST_RECOVERY_ENABLED",
+    )
+    treasury_clearing_reconciliation_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_CLEARING_RECONCILIATION_ENABLED",
+    )
+    treasury_clearing_reconciliation_poll_interval_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=3600,
+        alias="TREASURY_CLEARING_RECONCILIATION_POLL_INTERVAL_SECONDS",
+    )
+    treasury_outbox_release_enabled: bool = Field(
+        default=False,
+        alias="TREASURY_OUTBOX_RELEASE_ENABLED",
+    )
+    treasury_worker_health_max_age_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86400,
+        alias="TREASURY_WORKER_HEALTH_MAX_AGE_SECONDS",
+    )
     rpc_solana: str = Field(
-        default="https://api.mainnet-beta.solana.com",
+        default="https://api.devnet.solana.com",
         alias="RPC_SOLANA",
     )
 
     price_api_url: str = Field(default="https://api.coingecko.com/api/v3", alias="PRICE_API_URL")
     price_api_key: str = Field(default="", alias="PRICE_API_KEY")
+    price_max_age_seconds: int = Field(default=300, alias="PRICE_MAX_AGE_SECONDS")
+    price_max_deviation_percent: float = Field(default=10.0, alias="PRICE_MAX_DEVIATION_PERCENT")
 
     withdrawal_daily_limit: float = Field(default=1000, alias="WITHDRAWAL_DAILY_LIMIT")
     withdrawal_per_tx_limit: float = Field(default=500, alias="WITHDRAWAL_PER_TX_LIMIT")
@@ -56,8 +385,11 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
-    miniapp_url: str = Field(default="", alias="MINIAPP_URL")
-    bot_username: str = Field(default="asdsadadsdasdsdbot", alias="BOT_USERNAME")
+    miniapp_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("TELEGRAM_WEBAPP_URL", "MINIAPP_URL"),
+    )
+    bot_username: str = Field(default="", alias="BOT_USERNAME")
     # Set at bot startup from getMe.supports_inline_queries (BotFather Inline Mode).
     supports_inline_queries: bool = Field(default=False)
 
@@ -106,12 +438,192 @@ class Settings(BaseSettings):
     ce_invite: str = Field(default="", alias="CE_INVITE")
     ce_magic: str = Field(default="", alias="CE_MAGIC")
 
+    @model_validator(mode="after")
+    def validate_infrastructure_secrets(self) -> Settings:
+        if self.network_mode != "testnet":
+            raise ValueError("NETWORK_MODE=testnet is required")
+        if self.testnet_execution_network_set - {
+            "ethereum",
+            "bsc",
+            "polygon",
+            "arbitrum",
+            "base",
+            "solana",
+            "tron_shasta",
+        }:
+            raise ValueError("TESTNET_EXECUTION_NETWORKS contains an unsupported network")
+        if self.testnet_financial_execution_enabled and (
+            self.deployment_environment != "development"
+            or not self.custodial_enabled
+            or not self.testnet_execution_network_set
+        ):
+            raise ValueError(
+                "Testnet execution requires development mode, custodial wallets, "
+                "and an explicit testnet network allowlist"
+            )
+        if self.operations_alerts_enabled and (
+            not self.admin_id_set or any(admin_id <= 0 for admin_id in self.admin_id_set)
+        ):
+            raise ValueError(
+                "Valid positive ADMIN_IDS are required when operations alerts are enabled"
+            )
+        if self.bingx_deposit_history_enabled:
+            if (
+                not self.bingx_api_key.get_secret_value().strip()
+                or not self.bingx_api_secret.get_secret_value().strip()
+            ):
+                raise ValueError(
+                    "BINGX_API_KEY and BINGX_API_SECRET are required when "
+                    "BINGX_DEPOSIT_HISTORY_ENABLED=true"
+                )
+        if (
+            self.treasury_bingx_reconciliation_enabled
+            and not self.bingx_deposit_history_enabled
+        ):
+            raise ValueError(
+                "BINGX_DEPOSIT_HISTORY_ENABLED is required for Treasury BingX reconciliation"
+            )
+        if self.treasury_signing_enabled:
+            if self.treasury_signing_mode == "disabled":
+                raise ValueError(
+                    "TREASURY_SIGNING_MODE must identify an isolated signer"
+                )
+            if not self.treasury_signing_authorization_audience.strip():
+                raise ValueError(
+                    "TREASURY_SIGNING_AUTHORIZATION_AUDIENCE is required"
+                )
+        if self.deployment_environment == "production":
+            if not self.database_url:
+                raise ValueError("DATABASE_URL is required in production")
+            if "wallet:wallet@" in self.database_url:
+                raise ValueError("Database placeholder credentials are not allowed")
+
+            if not self.redis_url:
+                raise ValueError("REDIS_URL is required in production")
+            if "@" not in self.redis_url or ":@" in self.redis_url:
+                raise ValueError("Redis authentication is required in production")
+
+            token = self.bot_token.get_secret_value().strip().lower()
+            if (
+                not token
+                or "replace-me" in token
+                or "replace-with" in token
+                or "change-me" in token
+            ):
+                raise ValueError("TELEGRAM_BOT_TOKEN is required in production")
+            if not self.miniapp_url:
+                raise ValueError("TELEGRAM_WEBAPP_URL is required in production")
+            if len(self.internal_api_token) < 32:
+                raise ValueError("INTERNAL_API_TOKEN must contain at least 32 characters")
+            if len(self.operator_api_token) < 32:
+                raise ValueError("OPERATOR_API_TOKEN must contain at least 32 characters")
+            if len(self.operator_panel_token) < 32:
+                raise ValueError("OPERATOR_PANEL_TOKEN must contain at least 32 characters")
+            if self.telegram_init_data_max_age_seconds < 30:
+                raise ValueError("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS is too low")
+            from app.core.treasury_infrastructure import (
+                require_valid_treasury_infrastructure_configuration,
+            )
+
+            require_valid_treasury_infrastructure_configuration(self)
+        return self
+
+    @field_validator("bot_token")
+    @classmethod
+    def _validate_bot_token(cls, value: SecretStr) -> SecretStr:
+        token = value.get_secret_value().strip()
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+            raise ValueError("TELEGRAM_BOT_TOKEN has an invalid format")
+        return SecretStr(token)
+
+    @field_validator("miniapp_url", mode="before")
+    @classmethod
+    def _validate_miniapp_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("TELEGRAM_WEBAPP_URL must be an HTTPS URL")
+        url = value.strip()
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or not parsed.path.rstrip("/").endswith("/miniapp")
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("TELEGRAM_WEBAPP_URL must be an HTTPS URL")
+        return url
+
     @field_validator("network_mode", mode="before")
     @classmethod
     def _normalize_mode(cls, value: object) -> object:
         if isinstance(value, str):
             return value.lower().strip()
         return value
+
+    @field_validator("tron_shasta_rpc_url", mode="before")
+    @classmethod
+    def _validate_tron_shasta_rpc_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("TRON_SHASTA_RPC_URL must be the official Shasta HTTPS endpoint")
+
+        endpoint = value.strip()
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme.lower() != "https"
+            or parsed.hostname != "api.shasta.trongrid.io"
+            or parsed.port is not None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("TRON_SHASTA_RPC_URL must be the official Shasta HTTPS endpoint")
+        return endpoint.rstrip("/")
+
+    @field_validator("tron_shasta_usdt_contract", mode="before")
+    @classmethod
+    def _validate_tron_shasta_usdt_contract(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("TRON_SHASTA_USDT_CONTRACT must be a valid TRON address")
+        try:
+            return validate_tron_address(value.strip())
+        except ValueError as exc:
+            raise ValueError(
+                "TRON_SHASTA_USDT_CONTRACT must be a valid TRON address"
+            ) from exc
+
+    @field_validator("tron_mainnet_rpc_url", "tron_mainnet_secondary_rpc_url", mode="before")
+    @classmethod
+    def _validate_tron_mainnet_rpc_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("TRON Mainnet RPC URLs must use explicit HTTPS endpoints")
+
+        endpoint = value.strip()
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or parsed.hostname.lower() in {"api.shasta.trongrid.io", "nile.trongrid.io"}
+            or parsed.port not in (None, 443)
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("TRON Mainnet RPC URLs must use explicit HTTPS endpoints")
+        return endpoint.rstrip("/")
 
     @property
     def admin_id_set(self) -> set[int]:
@@ -131,18 +643,33 @@ class Settings(BaseSettings):
     def is_testnet(self) -> bool:
         return self.network_mode == "testnet"
 
-    def rpc_for(self, network_key: str) -> str:
-        mapping = {
-            "ethereum": self.rpc_ethereum,
-            "bsc": self.rpc_bsc,
-            "polygon": self.rpc_polygon,
-            "arbitrum": self.rpc_arbitrum,
-            "base": self.rpc_base,
-            "solana": self.rpc_solana,
+    @property
+    def testnet_execution_network_set(self) -> set[str]:
+        return {
+            item.strip().lower()
+            for item in self.testnet_execution_networks.split(",")
+            if item.strip()
         }
-        url = mapping.get(network_key, "")
+
+    def rpc_for(self, network_key: str) -> str:
+        if not self.is_testnet:
+            raise ValueError("NETWORK_MODE=testnet is required for RPC access")
+        if network_key == "tron_shasta":
+            url = self.tron_shasta_rpc_url
+        elif network_key == "solana":
+            url = self.rpc_solana
+        else:
+            mapping = {
+                "ethereum": self.rpc_ethereum,
+                "bsc": self.rpc_bsc,
+                "polygon": self.rpc_polygon,
+                "arbitrum": self.rpc_arbitrum,
+                "base": self.rpc_base,
+            }
+            url = mapping.get(network_key, "")
         if not url:
             raise ValueError(f"RPC URL for {network_key} is not configured")
+        assert_testnet_rpc_endpoint(network_key, url)
         return url
 
 

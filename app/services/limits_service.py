@@ -37,10 +37,22 @@ class LimitsService:
         if amount_usd > Decimal(str(self.settings.withdrawal_per_tx_limit)):
             raise ValueError("Amount exceeds per-transaction limit")
 
-        if amount_usd > Decimal(str(self.settings.withdrawal_daily_limit)):
-            raise ValueError("Amount exceeds daily limit")
-
         since = datetime.now(timezone.utc) - timedelta(days=1)
+        prior_usd = await self.session.scalar(
+            select(func.coalesce(func.sum(Transaction.amount_usd), 0))
+            .select_from(Transaction)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.direction == TxDirection.WITHDRAWAL,
+                Transaction.status.in_(
+                    [TxStatus.PENDING, TxStatus.CONFIRMING, TxStatus.CONFIRMED]
+                ),
+                Transaction.created_at >= since,
+            )
+        )
+        total_usd = Decimal(str(prior_usd or 0)) + amount_usd
+        if total_usd > Decimal(str(self.settings.withdrawal_daily_limit)):
+            raise ValueError("Amount exceeds cumulative daily limit")
         count = await self.session.scalar(
             select(func.count())
             .select_from(Transaction)

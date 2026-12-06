@@ -14,12 +14,19 @@ from app.database.models import SupportedNetwork, SupportedToken
 TESTNET_NETWORKS = [
     {
         "key": "ethereum",
+        "network_family": "evm",
         "name": "Ethereum Sepolia",
         "chain_id": 11155111,
         "native_symbol": "ETH",
         "explorer_url": "https://sepolia.etherscan.io",
         "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
+            {
+                "symbol": "ETH",
+                "name": "Ether",
+                "kind": AssetKind.NATIVE,
+                "decimals": 18,
+                "coingecko_id": "ethereum",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -40,12 +47,19 @@ TESTNET_NETWORKS = [
     },
     {
         "key": "bsc",
+        "network_family": "evm",
         "name": "BNB Smart Chain Testnet",
         "chain_id": 97,
         "native_symbol": "BNB",
         "explorer_url": "https://testnet.bscscan.com",
         "tokens": [
-            {"symbol": "BNB", "name": "BNB", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "binancecoin"},
+            {
+                "symbol": "BNB",
+                "name": "BNB",
+                "kind": AssetKind.NATIVE,
+                "decimals": 18,
+                "coingecko_id": "binancecoin",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -66,12 +80,19 @@ TESTNET_NETWORKS = [
     },
     {
         "key": "polygon",
+        "network_family": "evm",
         "name": "Polygon Amoy",
         "chain_id": 80002,
         "native_symbol": "POL",
         "explorer_url": "https://amoy.polygonscan.com",
         "tokens": [
-            {"symbol": "POL", "name": "POL", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "matic-network"},
+            {
+                "symbol": "POL",
+                "name": "POL",
+                "kind": AssetKind.NATIVE,
+                "decimals": 18,
+                "coingecko_id": "matic-network",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -92,12 +113,19 @@ TESTNET_NETWORKS = [
     },
     {
         "key": "arbitrum",
+        "network_family": "evm",
         "name": "Arbitrum Sepolia",
         "chain_id": 421614,
         "native_symbol": "ETH",
         "explorer_url": "https://sepolia.arbiscan.io",
         "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
+            {
+                "symbol": "ETH",
+                "name": "Ether",
+                "kind": AssetKind.NATIVE,
+                "decimals": 18,
+                "coingecko_id": "ethereum",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -118,12 +146,19 @@ TESTNET_NETWORKS = [
     },
     {
         "key": "base",
+        "network_family": "evm",
         "name": "Base Sepolia",
         "chain_id": 84532,
         "native_symbol": "ETH",
         "explorer_url": "https://sepolia.basescan.org",
         "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
+            {
+                "symbol": "ETH",
+                "name": "Ether",
+                "kind": AssetKind.NATIVE,
+                "decimals": 18,
+                "coingecko_id": "ethereum",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -144,12 +179,19 @@ TESTNET_NETWORKS = [
     },
     {
         "key": "solana",
+        "network_family": "solana",
         "name": "Solana Devnet",
         "chain_id": 103,
         "native_symbol": "SOL",
         "explorer_url": "https://solscan.io/?cluster=devnet",
         "tokens": [
-            {"symbol": "SOL", "name": "Solana", "kind": AssetKind.NATIVE, "decimals": 9, "coingecko_id": "solana"},
+            {
+                "symbol": "SOL",
+                "name": "Solana",
+                "kind": AssetKind.NATIVE,
+                "decimals": 9,
+                "coingecko_id": "solana",
+            },
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
@@ -160,163 +202,45 @@ TESTNET_NETWORKS = [
             },
         ],
     },
-]
-
-MAINNET_NETWORKS = [
     {
-        "key": "ethereum",
-        "name": "Ethereum",
-        "chain_id": 1,
-        "native_symbol": "ETH",
-        "explorer_url": "https://etherscan.io",
+        "key": "tron_shasta",
+        "network_family": "tron",
+        "name": "TRON Shasta Testnet",
+        "chain_id": None,
+        "is_testnet": True,
+        "is_active": True,
+        "native_symbol": "TRX",
+        "explorer_url": "https://shasta.tronscan.org",
         "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
             {
-                "symbol": "USDT",
-                "name": "Tether USD",
-                "kind": AssetKind.ERC20,
+                "symbol": "TRX",
+                "name": "TRX (Shasta testnet)",
+                "kind": AssetKind.NATIVE,
                 "decimals": 6,
-                "contract_address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-                "coingecko_id": "tether",
-            },
-            {
-                "symbol": "USDC",
-                "name": "USD Coin",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-                "coingecko_id": "usd-coin",
-            },
-        ],
-    },
-    {
-        "key": "bsc",
-        "name": "BNB Smart Chain",
-        "chain_id": 56,
-        "native_symbol": "BNB",
-        "explorer_url": "https://bscscan.com",
-        "tokens": [
-            {"symbol": "BNB", "name": "BNB", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "binancecoin"},
-            {
-                "symbol": "USDT",
-                "name": "Tether USD",
-                "kind": AssetKind.ERC20,
-                "decimals": 18,
-                "contract_address": "0x55d398326f99059fF775485246999027B3197955",
-                "coingecko_id": "tether",
-            },
-            {
-                "symbol": "USDC",
-                "name": "USD Coin",
-                "kind": AssetKind.ERC20,
-                "decimals": 18,
-                "contract_address": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
-                "coingecko_id": "usd-coin",
-            },
-        ],
-    },
-    {
-        "key": "polygon",
-        "name": "Polygon",
-        "chain_id": 137,
-        "native_symbol": "POL",
-        "explorer_url": "https://polygonscan.com",
-        "tokens": [
-            {"symbol": "POL", "name": "POL", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "matic-network"},
-            {
-                "symbol": "USDT",
-                "name": "Tether USD",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
-                "coingecko_id": "tether",
-            },
-            {
-                "symbol": "USDC",
-                "name": "USD Coin",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
-                "coingecko_id": "usd-coin",
-            },
-        ],
-    },
-    {
-        "key": "arbitrum",
-        "name": "Arbitrum One",
-        "chain_id": 42161,
-        "native_symbol": "ETH",
-        "explorer_url": "https://arbiscan.io",
-        "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
-            {
-                "symbol": "USDT",
-                "name": "Tether USD",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
-                "coingecko_id": "tether",
-            },
-            {
-                "symbol": "USDC",
-                "name": "USD Coin",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-                "coingecko_id": "usd-coin",
-            },
-        ],
-    },
-    {
-        "key": "base",
-        "name": "Base",
-        "chain_id": 8453,
-        "native_symbol": "ETH",
-        "explorer_url": "https://basescan.org",
-        "tokens": [
-            {"symbol": "ETH", "name": "Ether", "kind": AssetKind.NATIVE, "decimals": 18, "coingecko_id": "ethereum"},
-            {
-                "symbol": "USDC",
-                "name": "USD Coin",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-                "coingecko_id": "usd-coin",
-            },
-        ],
-    },
-    {
-        "key": "solana",
-        "name": "Solana",
-        "chain_id": 101,
-        "native_symbol": "SOL",
-        "explorer_url": "https://solscan.io",
-        "tokens": [
-            {"symbol": "SOL", "name": "Solana", "kind": AssetKind.NATIVE, "decimals": 9, "coingecko_id": "solana"},
-            {
-                "symbol": "USDT",
-                "name": "Tether USD (Solana)",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-                "coingecko_id": "tether",
-            },
-            {
-                "symbol": "USDC",
-                "name": "USD Coin (Solana)",
-                "kind": AssetKind.ERC20,
-                "decimals": 6,
-                "contract_address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-                "coingecko_id": "usd-coin",
             },
         ],
     },
 ]
-
 
 async def seed_networks(session: AsyncSession, settings: Settings) -> None:
-    catalog = TESTNET_NETWORKS if settings.is_testnet else MAINNET_NETWORKS
-    for item in catalog:
+    if not settings.is_testnet:
+        raise ValueError("Mainnet network seeding is disabled")
+    for item in TESTNET_NETWORKS:
+        tokens = list(item["tokens"])
+        if (
+            item["key"] == "tron_shasta"
+            and settings.tron_shasta_usdt_contract.strip()
+        ):
+            tokens.append(
+                {
+                    "symbol": "USDT",
+                    "name": "Tether USD (Shasta testnet)",
+                    "kind": AssetKind.TRC20,
+                    "contract_address": settings.tron_shasta_usdt_contract.strip(),
+                    "decimals": 6,
+                    "coingecko_id": "tether",
+                }
+            )
         existing = await session.scalar(
             select(SupportedNetwork).where(SupportedNetwork.key == item["key"])
         )
@@ -324,11 +248,12 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
             network = SupportedNetwork(
                 key=item["key"],
                 name=item["name"],
+                network_family=item["network_family"],
                 chain_id=item["chain_id"],
-                is_testnet=settings.is_testnet,
+                is_testnet=item.get("is_testnet", settings.is_testnet),
                 native_symbol=item["native_symbol"],
                 explorer_url=item["explorer_url"],
-                is_active=True,
+                is_active=item.get("is_active", True),
                 confirmations=settings.required_confirmations,
             )
             session.add(network)
@@ -336,12 +261,12 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
         else:
             network = existing
             network.name = item["name"]
+            network.network_family = item["network_family"]
             network.chain_id = item["chain_id"]
-            network.is_testnet = settings.is_testnet
+            network.is_testnet = item.get("is_testnet", settings.is_testnet)
             network.explorer_url = item["explorer_url"]
-            network.is_active = True
 
-        for token in item["tokens"]:
+        for token in tokens:
             found = await session.scalar(
                 select(SupportedToken).where(
                     SupportedToken.network_id == network.id,
@@ -362,9 +287,9 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                     )
                 )
             else:
-                found.contract_address = token.get("contract_address")
+                if token.get("contract_address") is not None:
+                    found.contract_address = token["contract_address"]
                 found.decimals = token["decimals"]
                 found.kind = token["kind"]
                 found.coingecko_id = token.get("coingecko_id")
-                found.is_active = True
     await session.commit()

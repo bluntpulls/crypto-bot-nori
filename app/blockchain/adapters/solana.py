@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
 
@@ -22,8 +23,12 @@ from spl.token.instructions import (
 )
 
 from app.blockchain.adapters.base import BroadcastResult, FeeEstimate, TxInfo
+from app.core import financial_execution
+from app.core.config import Settings
+from app.core.rpc_policy import assert_testnet_rpc_endpoint
 
 TOKEN_PROGRAM = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
 
 
 class SolanaAdapter:
@@ -31,8 +36,19 @@ class SolanaAdapter:
     chain_id = 101
     native_symbol = "SOL"
 
-    def __init__(self, rpc_url: str, chain_id: int | None = None, native_symbol: str | None = None) -> None:
+    def __init__(
+        self,
+        rpc_url: str,
+        chain_id: int | None = None,
+        native_symbol: str | None = None,
+        *,
+        expected_testnet: bool = True,
+    ) -> None:
+        if not expected_testnet:
+            raise ValueError("Solana Mainnet RPC is disabled")
+        assert_testnet_rpc_endpoint(self.network_key, rpc_url)
         self.rpc_url = rpc_url
+        self.expected_testnet = True
         if chain_id is not None:
             self.chain_id = chain_id
         if native_symbol is not None:
@@ -45,6 +61,7 @@ class SolanaAdapter:
             raise ValueError("Invalid Solana address") from exc
 
     async def _rpc(self, method: str, params: list[Any] | None = None) -> Any:
+        assert_testnet_rpc_endpoint(self.network_key, self.rpc_url)
         payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(self.rpc_url, json=payload)
@@ -54,13 +71,20 @@ class SolanaAdapter:
             raise RuntimeError(str(data["error"]))
         return data.get("result")
 
+    async def _verify_cluster(self) -> None:
+        genesis_hash = await self._rpc("getGenesisHash")
+        if genesis_hash != DEVNET_GENESIS_HASH:
+            raise RuntimeError("Solana RPC cluster does not match Devnet")
+
     async def get_balance(self, address: str) -> Decimal:
+        await self._verify_cluster()
         owner = self.validate_address(address)
         result = await self._rpc("getBalance", [owner])
         lamports = int(result["value"])
         return Decimal(lamports) / Decimal(10**9)
 
     async def get_token_balance(self, address: str, contract: str, decimals: int) -> Decimal:
+        await self._verify_cluster()
         owner = self.validate_address(address)
         mint = self.validate_address(contract)
         result = await self._rpc(
@@ -82,6 +106,7 @@ class SolanaAdapter:
         token_contract: str | None = None,
         token_decimals: int = 9,
     ) -> FeeEstimate:
+        await self._verify_cluster()
         del from_address, to_address, value, token_decimals
         fee = Decimal("0.003") if token_contract else Decimal("0.000005")
         return FeeEstimate(
@@ -114,11 +139,42 @@ class SolanaAdapter:
         value: Decimal,
         token_contract: str | None = None,
         token_decimals: int = 9,
+        maximum_fee_native: Decimal | None = None,
+        on_signed: Callable[[str, int | None], Awaitable[None]] | None = None,
+        execution_settings: Settings | None = None,
     ) -> BroadcastResult:
+        if execution_settings is None:
+            financial_execution.assert_financial_execution_allowed("Solana broadcast")
+        financial_execution.assert_testnet_execution_allowed(
+            execution_settings,
+            network_key=self.network_key,
+            network_is_testnet=self.expected_testnet,
+            chain_id=self.chain_id,
+        )
+        if (
+            execution_settings.rpc_for(self.network_key).rstrip("/")
+            != self.rpc_url.rstrip("/")
+        ):
+            raise financial_execution.FinancialExecutionDisabledError(
+                "Solana RPC does not match the explicitly configured testnet"
+            )
+        await self._verify_cluster()
         keypair = self._keypair(private_key)
         destination = Pubkey.from_string(self.validate_address(to_address))
         latest = await self._rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
         blockhash = Hash.from_string(latest["value"]["blockhash"])
+        fee = await self.estimate_fee(
+            from_address=str(keypair.pubkey()),
+            to_address=str(destination),
+            value=value,
+            token_contract=token_contract,
+            token_decimals=token_decimals,
+        )
+        if (
+            maximum_fee_native is not None
+            and fee.estimated_fee_native > maximum_fee_native
+        ):
+            raise ValueError("Current network fee exceeds the approved quote maximum")
 
         if token_contract:
             mint = Pubkey.from_string(self.validate_address(token_contract))
@@ -163,17 +219,30 @@ class SolanaAdapter:
         message = Message.new_with_blockhash(ixs, keypair.pubkey(), blockhash)
         tx = Transaction.new_unsigned(message)
         tx.sign([keypair], blockhash)
+        signed_hash = str(tx.signatures[0])
+        if on_signed is not None:
+            await on_signed(signed_hash, None)
         raw = base64.b64encode(bytes(tx)).decode()
         txid = await self._rpc(
             "sendTransaction",
             [raw, {"encoding": "base64", "preflightCommitment": "confirmed"}],
         )
-        return BroadcastResult(tx_hash=str(txid))
+        if str(txid) != signed_hash:
+            raise RuntimeError("Broadcast transaction hash did not match signed transaction")
+        return BroadcastResult(tx_hash=signed_hash)
 
     async def get_transaction(self, tx_hash: str) -> TxInfo | None:
+        await self._verify_cluster()
         result = await self._rpc(
             "getTransaction",
-            [tx_hash, {"encoding": "json", "maxSupportedTransactionVersion": 0}],
+            [
+                tx_hash,
+                {
+                    "encoding": "json",
+                    "maxSupportedTransactionVersion": 0,
+                    "commitment": "finalized",
+                },
+            ],
         )
         if result is None:
             return TxInfo(
@@ -185,18 +254,29 @@ class SolanaAdapter:
                 to_address=None,
                 value_wei=0,
             )
-        err = result.get("meta", {}).get("err")
+        if not isinstance(result, dict):
+            raise RuntimeError("Solana transaction response is invalid")
+        meta = result.get("meta")
+        if not isinstance(meta, dict) or "err" not in meta:
+            raise RuntimeError("Solana transaction metadata is incomplete")
+        fee = meta.get("fee")
+        if fee is not None and (type(fee) is not int or fee < 0):
+            raise RuntimeError("Solana transaction fee is invalid")
+        network_fee = Decimal(fee) / Decimal(10**9) if fee is not None else None
+        err = meta["err"]
         slot = result.get("slot")
-        latest = await self.get_latest_block()
-        confirmations = (latest - int(slot) + 1) if slot is not None else 0
+        if type(slot) is not int or slot < 0:
+            raise RuntimeError("Solana transaction slot is invalid")
         return TxInfo(
             tx_hash=tx_hash,
             status="failed" if err else "success",
             block_number=slot,
-            confirmations=confirmations,
+            confirmations=1,
             from_address=None,
             to_address=None,
             value_wei=0,
+            network_fee=network_fee,
+            finalized=True,
         )
 
     async def get_transaction_status(self, tx_hash: str) -> str:
@@ -204,12 +284,138 @@ class SolanaAdapter:
         return info.status if info else "pending"
 
     async def get_latest_block(self) -> int:
+        await self._verify_cluster()
         return int(await self._rpc("getSlot", []))
 
+    async def get_block_hash(self, block_number: int) -> str:
+        if type(block_number) is not int or block_number < 0:
+            raise ValueError("Invalid Solana slot")
+        await self._verify_cluster()
+        result = await self._rpc(
+            "getBlock",
+            [
+                block_number,
+                {
+                    "commitment": "confirmed",
+                    "transactionDetails": "none",
+                    "rewards": False,
+                },
+            ],
+        )
+        if not isinstance(result, dict):
+            raise RuntimeError("Solana block response is invalid")
+        return self.normalize_block_hash(result.get("blockhash"))
+
+    @staticmethod
+    def normalize_block_hash(value: object) -> str:
+        if not isinstance(value, str) or not value:
+            raise RuntimeError("Solana block hash is invalid")
+        try:
+            decoded = base58.b58decode(value)
+        except ValueError as exc:
+            raise RuntimeError("Solana block hash is invalid") from exc
+        if len(decoded) != 32:
+            raise RuntimeError("Solana block hash is invalid")
+        return decoded.hex()
+
+    async def _signatures_in_slot_range(
+        self,
+        address: str,
+        from_slot: int,
+        to_slot: int,
+    ) -> list[dict[str, Any]]:
+        if from_slot > to_slot:
+            return []
+        found: list[dict[str, Any]] = []
+        before: str | None = None
+        while True:
+            config: dict[str, Any] = {"limit": 1000}
+            if before is not None:
+                config["before"] = before
+            page = await self._rpc("getSignaturesForAddress", [address, config])
+            if not isinstance(page, list):
+                raise RuntimeError("Solana signature response is invalid")
+            if not page:
+                break
+
+            reached_start = False
+            for item in page:
+                if not isinstance(item, dict):
+                    raise RuntimeError("Solana signature entry is invalid")
+                signature = item.get("signature")
+                slot = item.get("slot")
+                if not isinstance(signature, str) or not signature or type(slot) is not int:
+                    raise RuntimeError("Solana signature identity is invalid")
+                if slot < from_slot:
+                    reached_start = True
+                    break
+                if slot <= to_slot and not item.get("err"):
+                    found.append(item)
+
+            if reached_start or len(page) < 1000:
+                break
+            next_before = page[-1].get("signature")
+            if (
+                not isinstance(next_before, str)
+                or not next_before
+                or next_before == before
+            ):
+                raise RuntimeError("Solana signature pagination did not advance")
+            before = next_before
+        return found
+
+    @staticmethod
+    def _transaction_instructions(
+        parsed: dict[str, Any],
+    ) -> list[tuple[int, dict[str, Any]]]:
+        transaction = parsed.get("transaction")
+        message = transaction.get("message") if isinstance(transaction, dict) else None
+        meta = parsed.get("meta")
+        if not isinstance(message, dict) or not isinstance(meta, dict):
+            raise RuntimeError("Solana transaction instruction metadata is incomplete")
+        instructions = message.get("instructions")
+        inner_groups = meta.get("innerInstructions") or []
+        if not isinstance(instructions, list) or not isinstance(inner_groups, list):
+            raise RuntimeError("Solana transaction instruction metadata is invalid")
+
+        inner_by_index: dict[int, list[dict[str, Any]]] = {}
+        for group in inner_groups:
+            if not isinstance(group, dict):
+                raise RuntimeError("Solana inner instruction group is invalid")
+            outer_index = group.get("index")
+            inner = group.get("instructions")
+            if (
+                type(outer_index) is not int
+                or not 0 <= outer_index < len(instructions)
+                or not isinstance(inner, list)
+                or outer_index in inner_by_index
+                or any(not isinstance(item, dict) for item in inner)
+            ):
+                raise RuntimeError("Solana inner instruction group is invalid")
+            inner_by_index[outer_index] = inner
+
+        flattened: list[tuple[int, dict[str, Any]]] = []
+        for outer_index, instruction in enumerate(instructions):
+            if not isinstance(instruction, dict):
+                raise RuntimeError("Solana transaction instruction is invalid")
+            flattened.append((len(flattened), instruction))
+            for inner_instruction in inner_by_index.get(outer_index, []):
+                flattened.append((len(flattened), inner_instruction))
+        return flattened
+
+    @staticmethod
+    def _parsed_transfer_amount(value: object) -> int | None:
+        if type(value) is int and value > 0:
+            return value
+        if isinstance(value, str) and value.isdecimal():
+            amount = int(value)
+            return amount if amount > 0 else None
+        return None
+
     async def get_native_incoming(self, address: str, from_block: int, to_block: int) -> list[dict]:
-        del from_block, to_block
+        await self._verify_cluster()
         owner = self.validate_address(address)
-        sigs = await self._rpc("getSignaturesForAddress", [owner, {"limit": 20}])
+        sigs = await self._signatures_in_slot_range(owner, from_block, to_block)
         found: list[dict] = []
         for item in sigs or []:
             if item.get("err"):
@@ -217,50 +423,60 @@ class SolanaAdapter:
             txid = item["signature"]
             parsed = await self._rpc(
                 "getTransaction",
-                [txid, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+                [
+                    txid,
+                    {
+                        "encoding": "jsonParsed",
+                        "maxSupportedTransactionVersion": 0,
+                        "commitment": "finalized",
+                    },
+                ],
             )
             if not parsed:
                 continue
-            meta = parsed.get("meta") or {}
+            meta = parsed.get("meta")
+            if not isinstance(meta, dict):
+                raise RuntimeError("Solana transaction metadata is incomplete")
             if meta.get("err"):
                 continue
-            account_keys = parsed["transaction"]["message"]["accountKeys"]
-            keys = []
-            for key in account_keys:
-                if isinstance(key, str):
-                    keys.append(key)
-                else:
-                    keys.append(key.get("pubkey"))
-            if owner not in keys:
-                continue
-            idx = keys.index(owner)
-            pre = (meta.get("preBalances") or [0])[idx]
-            post = (meta.get("postBalances") or [0])[idx]
-            delta = int(post) - int(pre)
-            if delta <= 0:
-                continue
-            found.append(
-                {
-                    "tx_hash": txid,
-                    "from": keys[0] if keys else None,
-                    "to": owner,
-                    "value_wei": delta,
-                    "block_number": parsed.get("slot") or 0,
-                }
-            )
+            for event_index, instruction in self._transaction_instructions(parsed):
+                parsed_instruction = instruction.get("parsed")
+                if (
+                    instruction.get("program") != "system"
+                    or not isinstance(parsed_instruction, dict)
+                    or parsed_instruction.get("type")
+                    not in {"transfer", "transferWithSeed"}
+                ):
+                    continue
+                info = parsed_instruction.get("info")
+                if not isinstance(info, dict) or info.get("destination") != owner:
+                    continue
+                amount = self._parsed_transfer_amount(info.get("lamports"))
+                if amount is None:
+                    raise RuntimeError("Solana native transfer amount is invalid")
+                found.append(
+                    {
+                        "tx_hash": txid,
+                        "from": info.get("source"),
+                        "to": owner,
+                        "value_wei": amount,
+                        "block_number": parsed.get("slot") or 0,
+                        "event_index": event_index,
+                    }
+                )
         return found
 
     async def get_token_transfers(
         self, address: str, contract: str, from_block: int, to_block: int
     ) -> list[dict]:
-        del from_block, to_block
+        await self._verify_cluster()
         owner = self.validate_address(address)
         mint = self.validate_address(contract)
         ata = str(get_associated_token_address(Pubkey.from_string(owner), Pubkey.from_string(mint)))
         info = await self._rpc("getAccountInfo", [ata, {"encoding": "base64"}])
         if not info or not info.get("value"):
             return []
-        sigs = await self._rpc("getSignaturesForAddress", [ata, {"limit": 20}])
+        sigs = await self._signatures_in_slot_range(ata, from_block, to_block)
         found: list[dict] = []
         for item in sigs or []:
             if item.get("err"):
@@ -268,7 +484,14 @@ class SolanaAdapter:
             txid = item["signature"]
             parsed = await self._rpc(
                 "getTransaction",
-                [txid, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+                [
+                    txid,
+                    {
+                        "encoding": "jsonParsed",
+                        "maxSupportedTransactionVersion": 0,
+                        "commitment": "finalized",
+                    },
+                ],
             )
             if not parsed or (parsed.get("meta") or {}).get("err"):
                 continue

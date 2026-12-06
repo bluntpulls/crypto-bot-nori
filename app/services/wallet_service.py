@@ -1,22 +1,106 @@
-"""Wallet creation and encrypted key handling (EVM + Solana)."""
+"""Wallet creation and encrypted key handling (EVM, Solana, and TRON provisioning)."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
 
 import base58
 from eth_account import Account
 from solders.keypair import Keypair
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.security import KeyVault
-from app.database.enums import WalletMode
-from app.database.models import User, Wallet, WalletAddress
+from app.database.enums import AssetKind, UserStatus, WalletMode
+from app.database.models import SupportedNetwork, SupportedToken, User, Wallet, WalletAddress
 from app.database.repositories import AuditRepository, NetworkRepository, WalletRepository
+from app.services.tron_wallet import (
+    generate_tron_keypair,
+    tron_address_from_private_key,
+    validate_tron_address,
+)
 
 logger = get_logger(__name__)
 Account.enable_unaudited_hdwallet_features()
+
+
+def available_wallet_routes(
+    networks: list[SupportedNetwork],
+    settings: Settings,
+    adapters: AdapterRegistry,
+) -> list[tuple[SupportedNetwork, SupportedToken]]:
+    routes = []
+    for network in networks:
+        if (
+            not network.is_active
+            or network.is_testnet != settings.is_testnet
+            or network.network_family not in {"evm", "solana", "tron"}
+            or (
+                network.network_family == "tron"
+                and (network.key != "tron_shasta" or network.chain_id is not None)
+            )
+            or (
+                network.network_family != "tron"
+                and network.chain_id is None
+            )
+        ):
+            continue
+        try:
+            rpc_url = settings.rpc_for(network.key)
+            adapter = adapters.get(
+                network.key,
+                network.chain_id,
+                network.native_symbol,
+            )
+        except (KeyError, ValueError):
+            continue
+        if (
+            not rpc_url
+            or not callable(getattr(adapter, "get_balance", None))
+            or not callable(getattr(adapter, "estimate_fee", None))
+            or not callable(getattr(adapter, "send_transaction", None))
+        ):
+            continue
+        for token in network.tokens:
+            if not token.is_active or token.decimals <= 0:
+                continue
+            if token.kind == AssetKind.NATIVE:
+                if (
+                    token.symbol.upper() != network.native_symbol.upper()
+                    or token.contract_address is not None
+                ):
+                    continue
+            elif token.kind == AssetKind.ERC20:
+                if (
+                    network.network_family != "evm"
+                    or not token.contract_address
+                    or not callable(getattr(adapter, "get_token_balance", None))
+                ):
+                    continue
+                try:
+                    adapter.validate_address(token.contract_address)
+                except ValueError:
+                    continue
+            elif token.kind == AssetKind.TRC20:
+                if (
+                    network.network_family != "tron"
+                    or network.key != "tron_shasta"
+                    or not token.contract_address
+                    or not callable(getattr(adapter, "get_token_balance", None))
+                ):
+                    continue
+                try:
+                    adapter.validate_address(token.contract_address)
+                except ValueError:
+                    continue
+            else:
+                continue
+            routes.append((network, token))
+    return routes
 
 
 class WalletService:
@@ -33,104 +117,529 @@ class WalletService:
         self.networks = NetworkRepository(session)
         self.audit = AuditRepository(session)
 
+    def validate_financial_wallet(
+        self,
+        wallet: Wallet | None,
+        *,
+        user_id: int,
+    ) -> Wallet:
+        if wallet is None:
+            raise PermissionError("Wallet not found")
+        if wallet.user_id != user_id:
+            raise PermissionError("Wallet does not belong to the authenticated user")
+        if not wallet.is_active or wallet.status != "active":
+            raise PermissionError("Archived wallets cannot execute financial operations")
+        if wallet.mode != WalletMode.CUSTODIAL:
+            raise PermissionError("Watch-only wallets cannot send")
+        if not self.settings.custodial_enabled:
+            raise PermissionError("Custodial withdrawals are disabled")
+        return wallet
+
+    @staticmethod
+    def validate_wallet_route(
+        wallet: Wallet,
+        *,
+        network_id: int,
+        asset_token_id: int,
+    ) -> None:
+        wallet_network_id = getattr(wallet, "network_id", None)
+        if wallet_network_id is not None and (
+            wallet_network_id != network_id
+            or getattr(wallet, "asset_token_id", None) != asset_token_id
+        ):
+            raise ValueError("Selected wallet is scoped to another asset or network")
+
+    async def provision_tron_address(self, wallet_id: int, user_id: int) -> str:
+        private_key = ""
+        try:
+            user = await self.session.scalar(
+                select(User)
+                .where(User.id == user_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if user is None:
+                raise LookupError("User not found")
+            if user.status != UserStatus.ACTIVE:
+                raise PermissionError("Account is blocked")
+
+            wallet = await self.wallets.get_owned_for_update(wallet_id, user_id)
+            if wallet is None:
+                raise LookupError("Wallet not found")
+            self.validate_financial_wallet(wallet, user_id=user_id)
+            if wallet.wallet_type != "custodial":
+                raise PermissionError("TRON provisioning requires a custodial wallet")
+            if not self.settings.is_testnet:
+                raise PermissionError("TRON provisioning is testnet-only")
+            self.settings.rpc_for("tron_shasta")
+
+            network = await self.networks.get_by_key("tron_shasta")
+            if (
+                network is None
+                or network.network_family != "tron"
+                or not network.is_testnet
+            ):
+                raise RuntimeError("TRON Shasta network is not configured")
+            native_token = await self.networks.get_token(network.id, "TRX")
+            if (
+                native_token is None
+                or not native_token.is_active
+                or native_token.kind != AssetKind.NATIVE
+            ):
+                raise RuntimeError("TRON Shasta native asset is not configured")
+            if wallet.network_id is not None:
+                self.validate_wallet_route(
+                    wallet,
+                    network_id=network.id,
+                    asset_token_id=native_token.id,
+                )
+
+            tron_addresses = [
+                address
+                for address in wallet.addresses
+                if address.network_id == network.id
+            ]
+            if wallet.encrypted_tron_key or tron_addresses:
+                if not wallet.encrypted_tron_key or len(tron_addresses) != 1:
+                    raise RuntimeError("Stored TRON wallet material is inconsistent")
+                private_key = KeyVault(self.settings).decrypt(
+                    wallet.encrypted_tron_key
+                )
+                canonical_address = validate_tron_address(tron_addresses[0].address)
+                if tron_address_from_private_key(private_key) != canonical_address:
+                    raise RuntimeError("Stored TRON wallet material is inconsistent")
+                await self.session.commit()
+                return canonical_address
+
+            now = datetime.now(UTC)
+            latest = await self.wallets.latest_address_created_at(user_id, network.id)
+            if latest is not None:
+                latest_aware = (
+                    latest if latest.tzinfo else latest.replace(tzinfo=UTC)
+                )
+                if now - latest_aware < timedelta(
+                    seconds=self.settings.wallet_create_cooldown_seconds
+                ):
+                    raise ValueError("TRON provisioning cooldown is active")
+
+            since = now - timedelta(days=1)
+            provisioned_today = await self.wallets.count_addresses_created_since(
+                user_id,
+                network.id,
+                since,
+            )
+            if provisioned_today >= self.settings.max_wallet_creations_per_day:
+                raise ValueError("Maximum daily TRON provisioning limit reached")
+            if provisioned_today >= self.settings.wallet_create_rate_limit:
+                raise ValueError("TRON provisioning rate limit reached")
+
+            private_key, address = generate_tron_keypair()
+            address = validate_tron_address(address)
+            if tron_address_from_private_key(private_key) != address:
+                raise RuntimeError("Generated TRON wallet material is inconsistent")
+
+            wallet.encrypted_tron_key = KeyVault(self.settings).encrypt(private_key)
+            await self.session.flush()
+            await self.wallets.add_address(
+                WalletAddress(
+                    wallet_id=wallet.id,
+                    network_id=network.id,
+                    address=address,
+                    last_scanned_block=0,
+                    deposit_scan_state="backfill_required",
+                )
+            )
+            await self.audit.add(
+                user.id,
+                "tron_address_provisioned",
+                f"wallet_id={wallet.id} network=tron_shasta",
+            )
+            await self.session.commit()
+            return address
+        except SQLAlchemyError as exc:
+            await self.session.rollback()
+            logger.error(
+                "tron_address_provisioning_database_error",
+                user_id=user_id,
+                wallet_id=wallet_id,
+                error_type=type(exc).__name__,
+            )
+            raise RuntimeError("TRON address provisioning failed") from None
+        except Exception:
+            await self.session.rollback()
+            raise
+        finally:
+            private_key = ""
+
     async def ensure_user_wallet(self, user: User) -> Wallet:
         existing = await self.wallets.get_active_for_user(user.id)
         if existing:
-            await self._ensure_network_addresses(existing)
-            refreshed = await self.wallets.get_active_for_user(user.id)
-            assert refreshed is not None
-            return refreshed
-        if self.settings.custodial_enabled:
-            return await self._create_custodial(user)
-        raise RuntimeError(
-            "Custodial mode is disabled. Enable CUSTODIAL_ENABLED=true to create spendable wallets, "
-            "or import a watch-only address."
+            return existing
+        raise LookupError("Create and select a wallet before continuing")
+
+    async def get_selected_wallet(self, user_id: int) -> Wallet | None:
+        return await self.wallets.get_active_for_user(user_id)
+
+    async def require_wallet_for_route(
+        self,
+        user_id: int,
+        *,
+        network_id: int,
+        asset_token_id: int,
+    ) -> Wallet:
+        selected = await self.wallets.get_active_for_user(user_id)
+        candidates = await self.wallets.list_for_user(user_id)
+        matching = [
+            wallet
+            for wallet in candidates
+            if (
+                wallet.network_id == network_id
+                and wallet.asset_token_id == asset_token_id
+            )
+            or (
+                wallet.network_id is None
+                and any(
+                    address.network_id == network_id
+                    for address in wallet.addresses
+                )
+            )
+        ]
+        if not matching:
+            raise LookupError(
+                "No wallet is available for this asset and network. Create one first."
+            )
+        if selected is not None and any(wallet.id == selected.id for wallet in matching):
+            return selected
+        raise LookupError(
+            "Select a wallet for this asset and network before continuing."
         )
 
-    async def _ensure_network_addresses(self, wallet: Wallet) -> None:
-        """Backfill Solana (and any new networks) for wallets created earlier."""
-        networks = await self.networks.list_active(self.settings.is_testnet)
-        have = {item.network_id for item in wallet.addresses}
-        vault = KeyVault(self.settings) if self.settings.custodial_enabled else None
-        changed = False
+    async def create_wallet(
+        self,
+        user: User,
+        *,
+        name: str | None = None,
+        idempotency_key: str | None = None,
+        network_key: str | None = None,
+        asset_token_id: int | None = None,
+        select_new: bool = False,
+    ) -> Wallet:
+        if not self.settings.custodial_enabled:
+            raise PermissionError("Custodial wallet creation is disabled")
 
-        for network in networks:
-            if network.id in have:
-                continue
-            if network.key == "solana":
-                if wallet.mode != WalletMode.CUSTODIAL or vault is None:
-                    continue
-                if not wallet.encrypted_solana_key:
-                    sol = Keypair()
-                    wallet.encrypted_solana_key = vault.encrypt(base58.b58encode(bytes(sol)).decode())
-                sol_secret = vault.decrypt(wallet.encrypted_solana_key)
-                address = str(Keypair.from_bytes(base58.b58decode(sol_secret)).pubkey())
+        locked_user = await self.session.scalar(
+            select(User)
+            .where(User.id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_user is None:
+            raise LookupError("User not found")
+        if locked_user.status != UserStatus.ACTIVE:
+            raise PermissionError("Account is blocked")
+
+        if idempotency_key:
+            existing = await self.wallets.get_by_idempotency(idempotency_key)
+            if existing and existing.user_id == user.id:
+                if name is not None and existing.label != name.strip():
+                    raise ValueError(
+                        "Idempotency key was already used for another wallet"
+                    )
+                if network_key is not None and asset_token_id is not None:
+                    networks = await self.networks.list_active(self.settings.is_testnet)
+                    requested_network = next(
+                        (network for network in networks if network.key == network_key),
+                        None,
+                    )
+                    if (
+                        requested_network is None
+                        or existing.network_id != requested_network.id
+                        or existing.asset_token_id != asset_token_id
+                    ):
+                        raise ValueError(
+                            "Idempotency key was already used for another wallet"
+                        )
+                return existing
+            if existing:
+                raise PermissionError("Idempotency key belongs to another user")
+
+        active_count = await self.wallets.count_active_for_user(user.id)
+        if active_count >= self.settings.max_wallets_per_user:
+            raise ValueError("Maximum wallet count reached")
+
+        now = datetime.now(UTC)
+        latest = await self.wallets.latest_created_at(user.id)
+        if latest is not None:
+            latest_aware = (
+                latest if latest.tzinfo else latest.replace(tzinfo=UTC)
+            )
+            if now - latest_aware < timedelta(
+                seconds=self.settings.wallet_create_cooldown_seconds
+            ):
+                raise ValueError("Wallet creation cooldown is active")
+
+        since = now - timedelta(days=1)
+        created_today = await self.wallets.count_created_since(user.id, since)
+        if created_today >= self.settings.max_wallet_creations_per_day:
+            raise ValueError("Maximum daily wallet creations reached")
+        if created_today >= self.settings.wallet_create_rate_limit:
+            raise ValueError("Wallet creation rate limit reached")
+
+        existing_wallets = await self.wallets.list_for_user(user.id)
+        existing_names = {wallet.label.casefold() for wallet in existing_wallets}
+        if name is None:
+            generated_number = active_count + 1
+            clean_name = f"Wallet {generated_number}"
+            while clean_name.casefold() in existing_names:
+                generated_number += 1
+                clean_name = f"Wallet {generated_number}"
+        else:
+            clean_name = name.strip()
+        if not 1 <= len(clean_name) <= 64 or any(
+            ord(character) < 32 or ord(character) == 127
+            for character in clean_name
+        ):
+            raise ValueError("Wallet name must contain 1 to 64 printable characters")
+        if clean_name.casefold() in existing_names:
+            raise ValueError("A wallet with this name already exists")
+
+        try:
+            networks = await self.networks.list_active(self.settings.is_testnet)
+            available_routes = available_wallet_routes(
+                networks,
+                self.settings,
+                self.adapters,
+            )
+            selected_network = next(
+                (
+                    network
+                    for network, _token in available_routes
+                    if network.key == network_key
+                ),
+                None,
+            )
+            if network_key is None:
+                default_route = next(
+                    (
+                        (network, token)
+                        for network, token in available_routes
+                        if token.kind == AssetKind.NATIVE
+                    ),
+                    None,
+                )
+                if default_route is None:
+                    raise ValueError("No supported wallet routes are configured")
+                selected_network, selected_token = default_route
             else:
-                if not wallet.encrypted_private_key:
-                    continue
-                # Same EVM address for all EVM networks
-                evm_address = None
-                for item in wallet.addresses:
-                    if item.address.startswith("0x"):
-                        evm_address = item.address
-                        break
-                if not evm_address:
-                    continue
-                address = evm_address
+                if selected_network is None:
+                    raise ValueError("Selected network is not available for wallets")
+                selected_token = next(
+                    (
+                        token
+                        for network, token in available_routes
+                        if network.id == selected_network.id
+                        and (
+                            token.id == asset_token_id
+                            if asset_token_id is not None
+                            else token.kind == AssetKind.NATIVE
+                        )
+                    ),
+                    None,
+                )
+                if selected_token is None:
+                    raise ValueError("Selected asset is not available on this network")
+            if asset_token_id is not None and selected_token.id != asset_token_id:
+                raise ValueError("Selected asset is not available on this network")
+
+            if select_new and active_count:
+                for existing_wallet in existing_wallets:
+                    existing_wallet.is_selected = False
+                await self.session.flush()
+
+            vault = KeyVault(self.settings)
+            encrypted_private_key = None
+            encrypted_solana_key = None
+            encrypted_tron_key = None
+            if selected_network.network_family == "evm":
+                account = Account.create()
+                address = account.address
+                encrypted_private_key = vault.encrypt(account.key.hex())
+            elif selected_network.network_family == "solana":
+                sol = Keypair()
+                address = str(sol.pubkey())
+                encrypted_solana_key = vault.encrypt(
+                    base58.b58encode(bytes(sol)).decode()
+                )
+            elif selected_network.network_family == "tron":
+                if (
+                    selected_token.symbol.upper() != "TRX"
+                    and not (
+                        selected_token.symbol.upper() == "USDT"
+                        and selected_token.kind == AssetKind.TRC20
+                    )
+                ):
+                    raise ValueError("Unsupported TRON wallet asset")
+                private_key, address = generate_tron_keypair()
+                address = validate_tron_address(address)
+                if tron_address_from_private_key(private_key) != address:
+                    raise RuntimeError("Generated TRON wallet material is inconsistent")
+                encrypted_tron_key = vault.encrypt(private_key)
+            else:
+                raise ValueError("Selected network is not available for wallets")
+
+            wallet = Wallet(
+                user_id=user.id,
+                network_id=selected_network.id,
+                asset_token_id=selected_token.id,
+                mode=WalletMode.CUSTODIAL,
+                encrypted_private_key=encrypted_private_key,
+                encrypted_solana_key=encrypted_solana_key,
+                encrypted_tron_key=encrypted_tron_key,
+                label=clean_name,
+                status="active",
+                wallet_type="custodial",
+                is_selected=select_new or active_count == 0,
+                creation_idempotency_key=idempotency_key,
+                is_active=True,
+            )
+            await self.wallets.create(wallet)
             await self.wallets.add_address(
                 WalletAddress(
                     wallet_id=wallet.id,
-                    network_id=network.id,
+                    network_id=selected_network.id,
                     address=address,
                     last_scanned_block=0,
+                    deposit_scan_state=(
+                        "pending_bootstrap"
+                        if selected_network.network_family == "evm"
+                        else "backfill_required"
+                    ),
                 )
             )
-            changed = True
-        if changed:
+
+            await self.audit.add(
+                user.id,
+                "wallet_created",
+                f"mode=custodial wallet_id={wallet.id}",
+            )
             await self.session.commit()
-
-    async def _create_custodial(self, user: User) -> Wallet:
-        vault = KeyVault(self.settings)
-        account = Account.create()
-        sol = Keypair()
-        encrypted = vault.encrypt(account.key.hex())
-        encrypted_sol = vault.encrypt(base58.b58encode(bytes(sol)).decode())
-        wallet = Wallet(
-            user_id=user.id,
-            mode=WalletMode.CUSTODIAL,
-            encrypted_private_key=encrypted,
-            encrypted_solana_key=encrypted_sol,
-            label="primary",
-            is_active=True,
-        )
-        await self.wallets.create(wallet)
-
-        networks = await self.networks.list_active(self.settings.is_testnet)
-        evm_address = account.address
-        sol_address = str(sol.pubkey())
-        for network in networks:
-            address = sol_address if network.key == "solana" else evm_address
-            await self.wallets.add_address(
-                WalletAddress(
-                    wallet_id=wallet.id,
-                    network_id=network.id,
-                    address=address,
-                    last_scanned_block=0,
-                )
+            wallet = await self.wallets.get_owned(wallet.id, user.id)
+            if wallet is None:
+                raise RuntimeError("Created wallet could not be reloaded")
+            logger.info(
+                "wallet_created",
+                user_id=user.id,
+                wallet_id=wallet.id,
+                mode="custodial",
             )
-        await self.audit.add(user.id, "wallet_created", f"mode=custodial wallet_id={wallet.id}")
+            return wallet
+        except SQLAlchemyError as exc:
+            await self.session.rollback()
+            logger.error(
+                "wallet_creation_database_error",
+                user_id=user.id,
+                error_type=type(exc).__name__,
+            )
+            raise RuntimeError("Wallet creation database operation failed") from None
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def list_wallets(self, user_id: int, include_archived: bool = False) -> list[Wallet]:
+        return await self.wallets.list_for_user(user_id, include_archived)
+
+    async def get_wallet(self, wallet_id: int, user_id: int) -> Wallet | None:
+        return await self.wallets.get_owned(wallet_id, user_id)
+
+    async def select_wallet(self, wallet_id: int, user_id: int) -> Wallet:
+        await self.session.execute(
+            select(User.id).where(User.id == user_id).with_for_update()
+        )
+        wallet = await self.wallets.get_owned(wallet_id, user_id)
+        if wallet is None:
+            raise LookupError("Wallet not found")
+        if wallet.status != "active" or not wallet.is_active:
+            raise ValueError("Archived wallets cannot be selected")
+        rows = await self.wallets.list_for_user(user_id)
+        for row in rows:
+            if row.id != wallet_id:
+                row.is_selected = False
+        await self.session.flush()
+        wallet.is_selected = True
         await self.session.commit()
-        logger.info("wallet_created", user_id=user.id, wallet_id=wallet.id, mode="custodial")
-        created = await self.wallets.get_active_for_user(user.id)
-        assert created is not None
-        return created
+        await self.session.refresh(wallet)
+        return wallet
+
+    async def rename_wallet(self, wallet_id: int, user_id: int, name: str) -> Wallet:
+        await self.session.execute(
+            select(User.id).where(User.id == user_id).with_for_update()
+        )
+        wallet = await self.wallets.get_owned(wallet_id, user_id)
+        if wallet is None:
+            raise LookupError("Wallet not found")
+        clean_name = name.strip()
+        if not 1 <= len(clean_name) <= 64 or any(
+            ord(character) < 32 or ord(character) == 127
+            for character in clean_name
+        ):
+            raise ValueError("Wallet name must contain 1 to 64 printable characters")
+        existing_wallets = await self.wallets.list_for_user(user_id)
+        if any(
+            item.id != wallet_id and item.label.casefold() == clean_name.casefold()
+            for item in existing_wallets
+        ):
+            raise ValueError("A wallet with this name already exists")
+        wallet.label = clean_name
+        await self.session.commit()
+        await self.session.refresh(wallet)
+        return wallet
+
+    async def archive_wallet(self, wallet_id: int, user_id: int) -> Wallet:
+        await self.session.execute(
+            select(User.id).where(User.id == user_id).with_for_update()
+        )
+        wallet = await self.wallets.get_owned(wallet_id, user_id)
+        if wallet is None:
+            raise LookupError("Wallet not found")
+        if wallet.status == "archived" or not wallet.is_active:
+            return wallet
+        was_selected = wallet.is_selected
+        wallet.status = "archived"
+        wallet.is_active = False
+        wallet.is_selected = False
+        if was_selected:
+            await self.session.flush()
+            remaining = await self.wallets.list_for_user(user_id)
+            if remaining:
+                remaining[0].is_selected = True
+        await self.session.commit()
+        await self.session.refresh(wallet)
+        return wallet
 
     async def import_watch_only(self, user: User, address: str, network_key: str) -> Wallet:
+        if not self.settings.is_testnet:
+            raise PermissionError("Watch-only imports are testnet-only")
+        locked_user = await self.session.scalar(
+            select(User)
+            .where(User.id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_user is None:
+            raise LookupError("User not found")
+        if locked_user.status != UserStatus.ACTIVE:
+            raise PermissionError("Account is blocked")
+
         network = await self.networks.get_by_key(network_key)
-        if network is None:
-            raise ValueError("Unknown network")
+        if (
+            network is None
+            or not network.is_active
+            or not network.is_testnet
+        ):
+            raise ValueError("Network is unavailable")
         adapter = self.adapters.get(network.key, network.chain_id, network.native_symbol)
         checksum = adapter.validate_address(address)
+        active_count = await self.wallets.count_active_for_user(user.id)
 
         wallet = Wallet(
             user_id=user.id,
@@ -138,6 +647,9 @@ class WalletService:
             encrypted_private_key=None,
             encrypted_solana_key=None,
             label="watch",
+            status="active",
+            wallet_type="watch_only",
+            is_selected=active_count == 0,
             is_active=True,
         )
         await self.wallets.create(wallet)
@@ -147,13 +659,15 @@ class WalletService:
                 network_id=network.id,
                 address=checksum,
                 last_scanned_block=0,
+                deposit_scan_state="backfill_required",
             )
         )
         await self.audit.add(user.id, "wallet_imported", f"mode=watch_only network={network_key}")
         await self.session.commit()
-        created = await self.wallets.get_active_for_user(user.id)
-        assert created is not None
-        return created
+        imported = await self.wallets.get_owned(wallet.id, user.id)
+        if imported is None:
+            raise RuntimeError("Imported wallet could not be reloaded")
+        return imported
 
     def unlock_private_key(self, wallet: Wallet) -> str:
         if wallet.mode != WalletMode.CUSTODIAL or not wallet.encrypted_private_key:
@@ -168,6 +682,15 @@ class WalletService:
         if not self.settings.custodial_enabled:
             raise PermissionError("Custodial withdrawals are disabled")
         return KeyVault(self.settings).decrypt(wallet.encrypted_solana_key)
+
+    def unlock_tron_key(self, wallet: Wallet) -> str:
+        if wallet.mode != WalletMode.CUSTODIAL or not wallet.encrypted_tron_key:
+            raise PermissionError("TRON wallet cannot sign transactions")
+        if not self.settings.custodial_enabled:
+            raise PermissionError("Custodial withdrawals are disabled")
+        if not self.settings.is_testnet:
+            raise PermissionError("TRON Shasta withdrawals are testnet-only")
+        return KeyVault(self.settings).decrypt(wallet.encrypted_tron_key)
 
     def address_for_network(self, wallet: Wallet, network_id: int) -> str | None:
         for item in wallet.addresses:

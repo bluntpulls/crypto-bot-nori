@@ -7,6 +7,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import financial_execution
 from app.core.logging import get_logger
 from app.database.enums import LedgerKind
 from app.database.models import LedgerEntry, User
@@ -44,11 +45,39 @@ class LedgerService:
         platform_fee: Decimal = Decimal("0"),
         fee_collector: User | None = None,
         fee_usd: Decimal | None = None,
+        idempotency_key: str | None = None,
+        commit: bool = True,
     ) -> tuple[LedgerEntry, LedgerEntry]:
+        financial_execution.assert_financial_execution_allowed("internal ledger transfer")
         if amount <= 0:
             raise ValueError("Сумма должна быть больше нуля")
         if sender.id == recipient.id:
             raise ValueError("Нельзя отправить себе")
+
+        first_id, second_id = sorted((sender.id, recipient.id))
+        await self.session.execute(
+            select(User.id)
+            .where(User.id.in_([first_id, second_id]))
+            .order_by(User.id)
+            .with_for_update()
+        )
+
+        ref = idempotency_key or f"xfer:{sender.id}:{recipient.id}:{secrets_ref()}"
+        existing_debit = await self.session.scalar(
+            select(LedgerEntry).where(
+                LedgerEntry.ref == ref,
+                LedgerEntry.user_id == sender.id,
+            )
+        )
+        if existing_debit is not None:
+            existing_credit = await self.session.scalar(
+                select(LedgerEntry).where(
+                    LedgerEntry.ref == ref,
+                    LedgerEntry.user_id == recipient.id,
+                )
+            )
+            if existing_credit is not None:
+                return existing_debit, existing_credit
 
         network = await self.networks.get_by_key(network_key)
         if network is None:
@@ -67,7 +96,6 @@ class LedgerService:
                 f"Недостаточно средств. Нужно {total_need} {sym}{extra}. Доступно: {free} {sym}"
             )
 
-        ref = f"xfer:{sender.id}:{recipient.id}:{secrets_ref()}"
         debit = LedgerEntry(
             user_id=sender.id,
             counterparty_user_id=recipient.id,
@@ -127,9 +155,10 @@ class LedgerService:
                 symbol=sym,
             )
 
-        await self.session.commit()
-        await self.session.refresh(debit)
-        await self.session.refresh(credit)
+        if commit:
+            await self.session.commit()
+            await self.session.refresh(debit)
+            await self.session.refresh(credit)
         logger.info(
             "ledger_transfer",
             ref=ref,
@@ -153,14 +182,37 @@ class LedgerService:
         check_reserved: Decimal,
         invoice_code: str,
     ) -> tuple[LedgerEntry, LedgerEntry]:
+        financial_execution.assert_financial_execution_allowed("invoice ledger payment")
         if amount <= 0:
             raise ValueError("Сумма должна быть больше нуля")
+        first_id, second_id = sorted((payer.id, payee.id))
+        await self.session.execute(
+            select(User.id)
+            .where(User.id.in_([first_id, second_id]))
+            .order_by(User.id)
+            .with_for_update()
+        )
+        ref = f"inv:{invoice_code}"
+        existing_debit = await self.session.scalar(
+            select(LedgerEntry).where(
+                LedgerEntry.ref == ref,
+                LedgerEntry.user_id == payer.id,
+            )
+        )
+        if existing_debit is not None:
+            existing_credit = await self.session.scalar(
+                select(LedgerEntry).where(
+                    LedgerEntry.ref == ref,
+                    LedgerEntry.user_id == payee.id,
+                )
+            )
+            if existing_credit is not None:
+                return existing_debit, existing_credit
         sym = symbol.upper()
         ledger_net = await self.net_balance(payer.id, network_id, sym)
         free = on_chain_available + ledger_net - check_reserved
         if free < amount:
             raise ValueError(f"Недостаточно средств. Доступно: {free} {sym}")
-        ref = f"inv:{invoice_code}"
         debit = LedgerEntry(
             user_id=payer.id,
             counterparty_user_id=payee.id,
@@ -181,7 +233,6 @@ class LedgerService:
         )
         self.session.add(debit)
         self.session.add(credit)
-        await self.session.commit()
         return debit, credit
 
 

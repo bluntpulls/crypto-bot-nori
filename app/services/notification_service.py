@@ -43,7 +43,7 @@ def deposit_notification_text(
     fiat = f" ({', '.join(fiat_bits)})" if fiat_bits else ""
 
     return (
-        f"{m.star} <b>NoriX · пополнение</b>\n"
+        f"{m.star} <b>Успешное пополнение · NoriX</b>\n"
         f"Вы получили <b>{amount_text}</b>{fiat}.\n"
         f'<a href="{explorer_url}">открыть в explorer</a>\n'
         f"<i>{network_name}</i>"
@@ -54,11 +54,11 @@ def open_wallet_kb(settings: Settings) -> InlineKeyboardMarkup:
     label = btn(settings, "open_app", "Кошелёк")
     if settings.miniapp_url:
         button = InlineKeyboardButton(
-            text=label if "Mini App" not in label else "▣  Кошелёк",
+            text="Открыть кошелёк",
             web_app=WebAppInfo(url=settings.miniapp_url),
         )
     else:
-        button = InlineKeyboardButton(text="◈  Кошелёк", callback_data="menu:home")
+        button = InlineKeyboardButton(text="Открыть кошелёк", callback_data="menu:home")
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
@@ -74,7 +74,7 @@ class NotificationService:
         *,
         reply_markup: InlineKeyboardMarkup | None = None,
         parse_mode: str | None = "HTML",
-    ) -> None:
+    ) -> bool:
         try:
             await self.bot.send_message(
                 telegram_id,
@@ -83,8 +83,10 @@ class NotificationService:
                 parse_mode=parse_mode,
                 disable_web_page_preview=True,
             )
+            return True
         except Exception as exc:
             logger.warning("notify_failed", telegram_id=telegram_id, error=str(exc))
+            return False
 
     async def notify_deposit(
         self,
@@ -97,7 +99,7 @@ class NotificationService:
         explorer_base: str,
         fiat_usd: Decimal | None = None,
         fiat_uah: Decimal | None = None,
-    ) -> None:
+    ) -> bool:
         settings = self.settings
         if settings is None:
             from app.core.config import get_settings
@@ -114,7 +116,7 @@ class NotificationService:
             fiat_usd=fiat_usd,
             fiat_uah=fiat_uah,
         )
-        await self.notify(
+        return await self.notify(
             telegram_id,
             text,
             reply_markup=open_wallet_kb(settings),

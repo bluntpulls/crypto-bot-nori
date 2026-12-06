@@ -9,11 +9,18 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.bot.branding import (
-    ASSET_EMOJI,
     asset_emoji_id,
     btn,
     custom_emoji_id,
     network_emoji_id,
+)
+from app.bot.ui.registry import (
+    asset_display_name,
+    asset_emoji_key,
+    asset_priority,
+    emoji_unicode,
+    network_display_name,
+    network_emoji_key,
 )
 from app.core.config import Settings
 from app.database.enums import AssetKind
@@ -43,14 +50,17 @@ def _button(
     if switch_inline_query is not None:
         kwargs["switch_inline_query"] = switch_inline_query
     emoji_id = custom_emoji_id(settings, text_key)
-    if emoji_id and (callback_data or web_app or copy_text or url or switch_inline_query is not None):
+    if emoji_id and (
+        callback_data or web_app or copy_text or url or switch_inline_query is not None
+    ):
         kwargs["icon_custom_emoji_id"] = emoji_id
     return InlineKeyboardButton(**kwargs)
 
 
 def _asset_button(settings: Settings, symbol: str, callback_data: str) -> InlineKeyboardButton:
     emoji_id = asset_emoji_id(settings, symbol)
-    text = symbol if emoji_id else f"{ASSET_EMOJI.get(symbol.upper(), '💠')}  {symbol}"
+    label = asset_display_name(symbol)
+    text = label if emoji_id else f"{emoji_unicode(asset_emoji_key(symbol))} {label}"
     kwargs: dict = {"text": text, "callback_data": callback_data}
     if emoji_id:
         kwargs["icon_custom_emoji_id"] = emoji_id
@@ -58,10 +68,24 @@ def _asset_button(settings: Settings, symbol: str, callback_data: str) -> Inline
 
 
 def _network_button(
-    settings: Settings, network_key: str, network_name: str, callback_data: str
+    settings: Settings,
+    network_key: str,
+    network_name: str,
+    callback_data: str,
+    *,
+    is_testnet: bool | None = None,
 ) -> InlineKeyboardButton:
     emoji_id = network_emoji_id(settings, network_key)
-    text = network_name if emoji_id else f"·  {network_name}"
+    label = network_display_name(
+        network_key,
+        network_name,
+        is_testnet=is_testnet,
+    )
+    text = (
+        label
+        if emoji_id
+        else f"{emoji_unicode(network_emoji_key(network_key))} {label}"
+    )
     kwargs: dict = {"text": text, "callback_data": callback_data}
     if emoji_id:
         kwargs["icon_custom_emoji_id"] = emoji_id
@@ -80,12 +104,11 @@ def _active_tokens(network) -> list:
 
 
 def collect_symbols(networks: list) -> list[str]:
-    priority = {"USDT": 0, "USDC": 1, "SOL": 2, "ETH": 3, "BNB": 4, "MATIC": 5, "POL": 5}
     found: dict[str, str] = {}
     for network in networks:
         for token in _active_tokens(network):
             found[token.symbol.upper()] = token.symbol
-    return sorted(found.values(), key=lambda s: (priority.get(s.upper(), 50), s.upper()))
+    return sorted(found.values(), key=lambda s: (asset_priority(s), s.upper()))
 
 
 def networks_with_symbol(networks: list, symbol: str) -> list:
@@ -97,34 +120,62 @@ def networks_with_symbol(networks: list, symbol: str) -> list:
     return sorted(matched, key=lambda n: 0 if n.key == "solana" else 1)
 
 
+def transfer_networks_with_symbol(networks: list, symbol: str) -> list:
+    sym = symbol.upper()
+    matched = [
+        network
+        for network in networks
+        if network.network_family != "tron"
+        and any(token.symbol.upper() == sym for token in _active_tokens(network))
+    ]
+    return sorted(matched, key=lambda n: 0 if n.key == "solana" else 1)
+
+
+def collect_transfer_symbols(networks: list) -> list[str]:
+    return collect_symbols(
+        [network for network in networks if network.network_family != "tron"]
+    )
+
+
 def main_menu_kb(settings: Settings, *, hide_balance: bool = False) -> InlineKeyboardMarkup:
-    """CryptoBot-style home: Receive / Send / Checks, then app + utils."""
+    """Primary wallet navigation shown consistently in every overview."""
+    del hide_balance
     builder = InlineKeyboardBuilder()
+    builder.row(
+        _button(settings, text_key="assets", title="Обзор", callback_data="menu:balances"),
+        _button(settings, text_key="wallet", title="Мои кошельки", callback_data="menu:wallets"),
+    )
     builder.row(
         _button(settings, text_key="deposit", title="Получить", callback_data="menu:receive"),
         _button(settings, text_key="withdraw", title="Отправить", callback_data="menu:send"),
     )
     builder.row(
-        _button(settings, text_key="checks", title="Чеки", callback_data="menu:checks"),
+        _button(
+            settings,
+            text_key="history",
+            title="История",
+            callback_data="menu:history",
+        ),
+        _button(
+            settings,
+            text_key="settings",
+            title="Настройки",
+            callback_data="menu:settings",
+        ),
     )
-    if settings.miniapp_url:
-        builder.row(
-            _button(
-                settings,
-                text_key="open_app",
-                title="Открыть приложение",
-                web_app=settings.miniapp_url,
-            )
-        )
     builder.row(
         _button(
             settings,
-            text_key="privacy_show" if hide_balance else "privacy",
-            title="Показать" if hide_balance else "Скрыть",
-            callback_data="prefs:privacy",
+            text_key="help",
+            title="Помощь",
+            callback_data="menu:help",
         ),
-        _button(settings, text_key="refresh", title="Обновить", callback_data="menu:home"),
-        _button(settings, text_key="settings", title="Ещё", callback_data="menu:more"),
+        _button(
+            settings,
+            text_key="more",
+            title="Ещё",
+            callback_data="menu:more",
+        ),
     )
     return builder.as_markup()
 
@@ -170,13 +221,34 @@ def onboarding_kb(settings: Settings, step: int) -> InlineKeyboardMarkup:
     if step < 3:
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                [_button(settings, text_key="next", title="Далее", callback_data=f"onboard:{step + 1}")],
-                [_button(settings, text_key="skip", title="Пропустить", callback_data="onboard:done")],
+                [
+                    _button(
+                        settings,
+                        text_key="next",
+                        title="Далее",
+                        callback_data=f"onboard:{step + 1}",
+                    )
+                ],
+                [
+                    _button(
+                        settings,
+                        text_key="skip",
+                        title="Пропустить",
+                        callback_data="onboard:done",
+                    )
+                ],
             ]
         )
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_button(settings, text_key="open_app", title="Открыть NoriX", callback_data="onboard:done")]
+            [
+                _button(
+                    settings,
+                    text_key="open_app",
+                    title="Открыть NORI",
+                    callback_data="onboard:done",
+                )
+            ]
         ]
     )
 
@@ -184,36 +256,95 @@ def onboarding_kb(settings: Settings, step: int) -> InlineKeyboardMarkup:
 def more_kb(settings: Settings) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
-        _button(settings, text_key="assets", title="Активы", callback_data="menu:balances"),
-        _button(settings, text_key="addresses", title="Адреса", callback_data="menu:addresses"),
-    )
-    builder.row(
-        _button(settings, text_key="history", title="История", callback_data="menu:history"),
         _button(
             settings,
-            text_key="magic",
-            title="USDT · Solana",
-            callback_data="receive:asset:solana:USDT",
+            text_key="addresses",
+            title="Адресная книга",
+            callback_data="menu:addressbook",
         ),
+        _button(settings, text_key="checks", title="Чеки и счета", callback_data="menu:checks"),
     )
     builder.row(
-        _button(settings, text_key="invite", title="Пригласить", callback_data="menu:invite"),
-        _button(settings, text_key="filter_zero", title="Нули", callback_data="prefs:zeros"),
-    )
-    builder.row(
-        _button(settings, text_key="privacy", title="Скрыть баланс", callback_data="prefs:privacy"),
         _button(settings, text_key="settings", title="Настройки", callback_data="menu:settings"),
+        _button(settings, text_key="help", title="Помощь", callback_data="menu:help"),
     )
     builder.row(
-        _button(settings, text_key="check", title="Помощь", callback_data="menu:help"),
-        _button(settings, text_key="exchange", title="Обмен · скоро", callback_data="menu:exchange"),
+        _button(
+            settings,
+            text_key="wallet",
+            title="Адреса кошельков",
+            callback_data="menu:addresses",
+        ),
+        _button(settings, text_key="invite", title="Пригласить", callback_data="menu:invite"),
     )
     if settings.miniapp_url:
         builder.row(
-            _button(settings, text_key="open_app", title="Открыть приложение", web_app=settings.miniapp_url)
+            _button(
+                settings,
+                text_key="open_app",
+                title="Открыть приложение",
+                web_app=settings.miniapp_url,
+            )
         )
     builder.row(_button(settings, text_key="back", title="Назад", callback_data="menu:home"))
     return builder.as_markup()
+
+
+def settings_kb(settings: Settings) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _button(
+                    settings,
+                    text_key="assets",
+                    title="Активы и балансы",
+                    callback_data="menu:balances",
+                ),
+                _button(
+                    settings,
+                    text_key="addresses",
+                    title="Адреса кошельков",
+                    callback_data="menu:addresses",
+                ),
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="filter_zero",
+                    title="Показать / скрыть нули",
+                    callback_data="prefs:zeros",
+                ),
+                _button(
+                    settings,
+                    text_key="privacy",
+                    title="Скрыть / показать баланс",
+                    callback_data="prefs:privacy",
+                ),
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="invite",
+                    title="Пригласить",
+                    callback_data="menu:invite",
+                ),
+                _button(
+                    settings,
+                    text_key="check",
+                    title="Помощь",
+                    callback_data="menu:help",
+                ),
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="back",
+                    title="В меню",
+                    callback_data="menu:home",
+                )
+            ],
+        ]
+    )
 
 
 def checks_hub_kb(settings: Settings) -> InlineKeyboardMarkup:
@@ -249,12 +380,21 @@ def checks_hub_kb(settings: Settings) -> InlineKeyboardMarkup:
 
 
 def check_restrictions_kb(settings: Settings, data: dict) -> InlineKeyboardMarkup:
-    pwd = "✓ пароль" if data.get("password") else "Пароль"
-    user = f"✓ @{data['allowed_username']}" if data.get("allowed_username") else "Только @user"
-    multi = f"✓ ×{data.get('max_activations', 1)}" if int(data.get("max_activations") or 1) > 1 else "Мульти-чек"
-    exp = "✓ срок" if data.get("expires_hours") else "Срок жизни"
-    note = "✓ описание" if data.get("note") else "Описание"
-    chat = "✓ канал" if data.get("required_chat_id") else "Канал"
+    checkmark = f"{emoji_unicode('success')} "
+    pwd = f"{checkmark}Пароль" if data.get("password") else "Пароль"
+    user = (
+        f"{checkmark}@{data['allowed_username']}"
+        if data.get("allowed_username")
+        else "Только @user"
+    )
+    multi = (
+        f"{checkmark}×{data.get('max_activations', 1)}"
+        if int(data.get("max_activations") or 1) > 1
+        else "Мульти-чек"
+    )
+    exp = f"{checkmark}Срок" if data.get("expires_hours") else "Срок жизни"
+    note = f"{checkmark}Описание" if data.get("note") else "Описание"
+    chat = f"{checkmark}Канал" if data.get("required_chat_id") else "Канал"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -370,7 +510,12 @@ def check_amount_kb(
             [
                 InlineKeyboardButton(text="100", callback_data="check:amt:100"),
                 InlineKeyboardButton(text="250", callback_data="check:amt:250"),
-                _button(settings, text_key="assets", title="Своя", callback_data="check:amt:custom"),
+                _button(
+                    settings,
+                    text_key="assets",
+                    title="Своя",
+                    callback_data="check:amt:custom",
+                ),
             ],
             [_button(settings, text_key="back", title="Назад", callback_data=back)],
         ]
@@ -491,8 +636,7 @@ def collect_check_assets(networks: list) -> list[tuple[str, str, str]]:
             by_symbol.setdefault(sym, []).append(network)
 
     out: list[tuple[str, str, str]] = []
-    priority = {"USDT": 0, "USDC": 1, "SOL": 2, "ETH": 3, "BNB": 4, "MATIC": 5, "POL": 5}
-    for sym in sorted(by_symbol.keys(), key=lambda s: (priority.get(s, 50), s)):
+    for sym in sorted(by_symbol.keys(), key=lambda s: (asset_priority(s), s)):
         nets = by_symbol[sym]
         want = preferred_net.get(sym)
         chosen = None
@@ -519,7 +663,12 @@ def check_assets_kb(settings: Settings, pairs: list[tuple[str, str, str]]) -> In
     row: list[InlineKeyboardButton] = []
     for symbol, network_key, _name in pairs:
         emoji_id = asset_emoji_id(settings, symbol)
-        text = symbol if emoji_id else f"{ASSET_EMOJI.get(symbol.upper(), '💠')}  {symbol}"
+        label = asset_display_name(symbol)
+        text = (
+            label
+            if emoji_id
+            else f"{emoji_unicode(asset_emoji_key(symbol))} {label}"
+        )
         kwargs: dict = {"text": text, "callback_data": f"check:pick:{network_key}:{symbol}"}
         if emoji_id:
             kwargs["icon_custom_emoji_id"] = emoji_id
@@ -537,6 +686,7 @@ def my_checks_kb(settings: Settings, rows: list) -> InlineKeyboardMarkup:
     """Open each check again anytime (CryptoBot / xRocket style)."""
     from decimal import Decimal
 
+    from app.bot.ui.registry import emoji_markup, status_emoji_key, status_label
     from app.bot.ui.texts import format_amount
     from app.database.enums import CheckStatus
 
@@ -550,9 +700,12 @@ def my_checks_kb(settings: Settings, rows: list) -> InlineKeyboardMarkup:
         amt = format_amount(Decimal(str(check.amount)))
         if check.status == CheckStatus.ACTIVE:
             rem = int(check.max_activations or 1) - int(check.activations_used or 0)
-            label = f"✏️ {amt} {check.asset_symbol} · ×{rem}"
+            label = f"{emoji_unicode('edit')} {amt} {check.asset_symbol} · ×{rem}"
         else:
-            label = f"{amt} {check.asset_symbol} · {check.status.value}"
+            label = (
+                f"{emoji_markup(settings, status_emoji_key(check.status))} "
+                f"{amt} {check.asset_symbol} · {status_label(check.status)}"
+            )
         builder.row(
             InlineKeyboardButton(
                 text=label[:64],
@@ -608,13 +761,26 @@ def check_detail_kb(settings: Settings, code: str, *, active: bool) -> InlineKey
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def check_edit_restrictions_kb(settings: Settings, data: dict, code: str) -> InlineKeyboardMarkup:
-    pwd = "✓ пароль" if data.get("password") else "Пароль"
-    user = f"✓ @{data['allowed_username']}" if data.get("allowed_username") else "Только @user"
-    multi = f"✓ ×{data.get('max_activations', 1)}" if int(data.get("max_activations") or 1) > 1 else "Мульти-чек"
-    exp = "✓ срок" if data.get("expires_hours") else "Срок жизни"
-    note = "✓ описание" if data.get("note") else "Описание"
-    chat = "✓ канал" if data.get("required_chat_id") else "Канал"
+def check_edit_restrictions_kb(
+    settings: Settings,
+    data: dict,
+    code: str,
+) -> InlineKeyboardMarkup:
+    checkmark = f"{emoji_unicode('success')} "
+    pwd = f"{checkmark}Пароль" if data.get("password") else "Пароль"
+    user = (
+        f"{checkmark}@{data['allowed_username']}"
+        if data.get("allowed_username")
+        else "Только @user"
+    )
+    multi = (
+        f"{checkmark}×{data.get('max_activations', 1)}"
+        if int(data.get("max_activations") or 1) > 1
+        else "Мульти-чек"
+    )
+    exp = f"{checkmark}Срок" if data.get("expires_hours") else "Срок жизни"
+    note = f"{checkmark}Описание" if data.get("note") else "Описание"
+    chat = f"{checkmark}Канал" if data.get("required_chat_id") else "Канал"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -671,25 +837,188 @@ def back_kb(settings: Settings, target: str = "menu:home") -> InlineKeyboardMark
     )
 
 
-def assets_pick_kb(settings: Settings, symbols: list[str], prefix: str) -> InlineKeyboardMarkup:
+def wallet_create_networks_kb(
+    settings: Settings,
+    networks: list,
+    *,
+    back_callback: str,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for network in networks:
+        builder.row(
+            _network_button(
+                settings,
+                network.key,
+                network.name,
+                f"wallet:create:network:{network.key}",
+                is_testnet=getattr(network, "is_testnet", None),
+            )
+        )
+    builder.row(_button(settings, text_key="back", title="Назад", callback_data=back_callback))
+    builder.row(
+        _button(
+            settings,
+            text_key="cancel",
+            title="Отмена",
+            callback_data="wallet:create:cancel",
+        )
+    )
+    return builder.as_markup()
+
+
+def wallet_create_assets_kb(
+    settings: Settings,
+    symbols: list[str],
+    *,
+    back_callback: str,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for symbol in symbols:
+        builder.row(
+            _asset_button(
+                settings,
+                symbol,
+                f"wallet:create:asset:{symbol.lower()}",
+            )
+        )
+    builder.row(_button(settings, text_key="back", title="Назад", callback_data=back_callback))
+    builder.row(
+        _button(
+            settings,
+            text_key="cancel",
+            title="Отмена",
+            callback_data="wallet:create:cancel",
+        )
+    )
+    return builder.as_markup()
+
+
+def assets_pick_kb(
+    settings: Settings,
+    symbols: list[str],
+    prefix: str,
+    *,
+    include_tron_preview: bool = False,
+    include_tron_shasta: bool = False,
+    wallet_id: int | None = None,
+) -> InlineKeyboardMarkup:
     """Step 1: choose asset (USDT, SOL, …)."""
     builder = InlineKeyboardBuilder()
     row: list[InlineKeyboardButton] = []
     for symbol in symbols:
-        row.append(_asset_button(settings, symbol, f"{prefix}:sym:{symbol}"))
+        callback_data = (
+            f"receive:wallet:{wallet_id}:sym:{symbol}"
+            if prefix == "receive" and wallet_id is not None
+            else f"{prefix}:sym:{symbol}"
+        )
+        row.append(_asset_button(settings, symbol, callback_data))
         if len(row) == 2:
             builder.row(*row)
             row = []
     if row:
         builder.row(*row)
+    if include_tron_preview and prefix in {"send", "receive"}:
+        builder.row(
+            _button(
+                settings,
+                text_key="tron",
+                title="TRON · пока недоступен",
+                callback_data=(
+                    f"receive:wallet:{wallet_id}:tron:preview"
+                    if prefix == "receive" and wallet_id is not None
+                    else f"{prefix}:tron:preview"
+                ),
+            )
+        )
+    if include_tron_shasta and prefix == "receive" and wallet_id is not None:
+        builder.row(
+            _network_button(
+                settings,
+                "tron_shasta",
+                "TRON",
+                callback_data=f"receive:wallet:{wallet_id}:tron:shasta",
+                is_testnet=True,
+            )
+        )
     if prefix == "invoice":
         back = "menu:invoices"
     elif prefix == "check":
         back = "menu:checks"
+    elif prefix == "receive":
+        back = "receive:start" if wallet_id is not None else "menu:home"
     else:
         back = "menu:home"
     builder.row(_button(settings, text_key="back", title="Назад", callback_data=back))
     return builder.as_markup()
+
+
+def receive_wallet_picker_kb(
+    settings: Settings,
+    wallets: list,
+    *,
+    back_callback: str = "menu:home",
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"{emoji_unicode('success')} " if wallet.is_selected else ""
+                ) + wallet.label[:55],
+                callback_data=f"receive:wallet:{wallet.id}",
+            )
+        ]
+        for wallet in wallets
+    ]
+    rows.append(
+        [
+            _button(
+                settings,
+                text_key="wallet",
+                title="Создать кошелёк",
+                callback_data="receive:create",
+            )
+        ]
+    )
+    rows.append(
+        [_button(settings, text_key="back", title="Назад", callback_data=back_callback)]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def send_wallet_picker_kb(settings: Settings, wallets: list) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"{emoji_unicode('success')} " if wallet.is_selected else ""
+                ) + wallet.label[:55],
+                callback_data=f"send:wallet:{wallet.id}",
+            )
+        ]
+        for wallet in wallets
+    ]
+    rows.extend(
+        [
+            [
+                _button(
+                    settings,
+                    text_key="wallet",
+                    title="Управление кошельками",
+                    callback_data="menu:wallets",
+                )
+            ],
+            [_button(settings, text_key="back", title="Назад", callback_data="menu:home")],
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def send_cancel_kb(settings: Settings) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_button(settings, text_key="cancel", title="Отмена", callback_data="send:cancel")]
+        ]
+    )
 
 
 def networks_for_asset_kb(
@@ -697,6 +1026,8 @@ def networks_for_asset_kb(
     networks: list,
     prefix: str,
     symbol: str,
+    *,
+    wallet_id: int | None = None,
 ) -> InlineKeyboardMarkup:
     """Step 2: choose network for a picked asset."""
     builder = InlineKeyboardBuilder()
@@ -706,12 +1037,20 @@ def networks_for_asset_kb(
                 settings,
                 network.key,
                 network.name,
-                f"{prefix}:asset:{network.key}:{symbol}",
+                (
+                    f"receive:wallet:{wallet_id}:asset:{network.key}:{symbol}"
+                    if prefix == "receive" and wallet_id is not None
+                    else f"{prefix}:asset:{network.key}:{symbol}"
+                ),
+                is_testnet=getattr(network, "is_testnet", None),
             )
         )
-    builder.row(
-        _button(settings, text_key="back", title="Назад", callback_data=f"{prefix}:start")
+    back = (
+        f"receive:wallet:{wallet_id}:start"
+        if prefix == "receive" and wallet_id is not None
+        else f"{prefix}:start"
     )
+    builder.row(_button(settings, text_key="back", title="Назад", callback_data=back))
     return builder.as_markup()
 
 
@@ -726,6 +1065,7 @@ def networks_kb(settings: Settings, networks: list, prefix: str) -> InlineKeyboa
                 network.key,
                 network.name,
                 f"{prefix}:net:{network.key}",
+                is_testnet=getattr(network, "is_testnet", None),
             )
         )
     back = "menu:checks" if prefix == "check" else "menu:home"
@@ -733,7 +1073,12 @@ def networks_kb(settings: Settings, networks: list, prefix: str) -> InlineKeyboa
     return builder.as_markup()
 
 
-def assets_kb(settings: Settings, tokens: list, prefix: str, network_key: str) -> InlineKeyboardMarkup:
+def assets_kb(
+    settings: Settings,
+    tokens: list,
+    prefix: str,
+    network_key: str,
+) -> InlineKeyboardMarkup:
     """Legacy asset keyboard after network pick."""
     builder = InlineKeyboardBuilder()
     for token in tokens:
@@ -770,7 +1115,14 @@ def receive_actions_kb(
     network_key: str,
     symbol: str,
     address: str,
+    wallet_id: int | None = None,
 ) -> InlineKeyboardMarkup:
+    qr_callback = (
+        f"receive:wallet:{wallet_id}:qr:{network_key}:{symbol}"
+        if wallet_id is not None
+        else f"receive:qr:{network_key}:{symbol}"
+    )
+    back_callback = "receive:wallets" if wallet_id is not None else f"receive:sym:{symbol}"
     rows: list[list[InlineKeyboardButton]] = [
         [
             _button(settings, text_key="copy", title="Копировать", copy_text=address),
@@ -778,7 +1130,7 @@ def receive_actions_kb(
                 settings,
                 text_key="qr",
                 title="QR",
-                callback_data=f"receive:qr:{network_key}:{symbol}",
+                callback_data=qr_callback,
             ),
         ],
         [
@@ -786,50 +1138,379 @@ def receive_actions_kb(
                 settings,
                 text_key="wallet",
                 title="Кошельки",
-                callback_data="menu:addresses",
+                callback_data="menu:wallets",
             )
         ],
     ]
     if settings.miniapp_url:
         rows.append(
-            [_button(settings, text_key="open_app", title="Открыть кошелёк", web_app=settings.miniapp_url)]
+            [
+                _button(
+                    settings,
+                    text_key="open_app",
+                    title="Открыть кошелёк",
+                    web_app=settings.miniapp_url,
+                )
+            ]
         )
     rows.append(
-        [_button(settings, text_key="back", title="Назад", callback_data=f"receive:sym:{symbol}")]
+        [_button(settings, text_key="back", title="Назад", callback_data=back_callback)]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def send_recipient_kb(settings: Settings) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+def send_recipient_kb(
+    settings: Settings,
+    *,
+    saved_recipients: list[tuple[int, str, str, str]] | None = None,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for recipient_id, name, symbol, network_name in saved_recipients or []:
+        display_network = network_display_name("", network_name)
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="address",
+                    title=f"{name} · {symbol} / {display_network}"[:64],
+                    callback_data=f"send:recipient:saved:{recipient_id}",
+                )
+            ]
+        )
+    rows.extend(
+        [
+            [
+                _button(
+                    settings,
+                    text_key="address",
+                    title="Ввести новый адрес",
+                    callback_data="send:to:address",
+                )
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="addresses",
+                    title="Добавить в адресную книгу",
+                    callback_data="addressbook:add:send",
+                )
+            ],
             [
                 _button(
                     settings,
                     text_key="invite",
-                    title="Telegram @",
+                    title="Внутренний перевод",
                     callback_data="send:to:user",
+                )
+            ],
+            [_button(settings, text_key="back", title="Назад", callback_data="send:start")],
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def address_book_root_kb(
+    settings: Settings,
+    entries: list[tuple[int, str, str, str]],
+    *,
+    search_results: bool = False,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for recipient_id, name, symbol, network_name in entries:
+        display_network = network_display_name("", network_name)
+        builder.row(
+            _button(
+                settings,
+                text_key="address",
+                title=f"{name} · {symbol} / {display_network}"[:64],
+                callback_data=f"addressbook:open:{recipient_id}",
+            )
+        )
+    if not search_results:
+        builder.row(
+            _button(
+                settings,
+                text_key="add",
+                title="Добавить получателя",
+                callback_data="addressbook:add",
+            ),
+            _button(
+                settings,
+                text_key="search",
+                title="Поиск",
+                callback_data="addressbook:search",
+            ),
+        )
+    else:
+        builder.row(
+            _button(
+                settings,
+                text_key="search",
+                title="Новый поиск",
+                callback_data="addressbook:search",
+            )
+        )
+    builder.row(
+        _button(
+            settings,
+            text_key="back",
+            title="Назад" if search_results else "В меню",
+            callback_data="addressbook:start" if search_results else "menu:home",
+        )
+    )
+    return builder.as_markup()
+
+
+def address_book_networks_kb(settings: Settings, networks: list) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for network in networks:
+        builder.row(
+            _network_button(
+                settings,
+                network.key,
+                network.name,
+                f"addressbook:network:{network.key}",
+                is_testnet=getattr(network, "is_testnet", None),
+            )
+        )
+    builder.row(
+        _button(
+            settings,
+            text_key="back",
+            title="Назад",
+            callback_data="addressbook:start",
+        )
+    )
+    return builder.as_markup()
+
+
+def address_book_assets_kb(
+    settings: Settings,
+    network_key: str,
+    tokens: list,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for token in tokens:
+        builder.row(
+            _asset_button(
+                settings,
+                token.symbol,
+                f"addressbook:asset:{network_key}:{token.symbol}",
+            )
+        )
+    builder.row(
+        _button(
+            settings,
+            text_key="back",
+            title="Назад",
+            callback_data="addressbook:network:back",
+        )
+    )
+    return builder.as_markup()
+
+
+def address_book_entry_kb(
+    settings: Settings,
+    recipient_id: int,
+    *,
+    address: str | None = None,
+) -> InlineKeyboardMarkup:
+    rows = []
+    if address:
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="copy",
+                    title="Копировать адрес",
+                    copy_text=address,
+                )
+            ]
+        )
+    rows.extend(
+        [
+            [
+                _button(
+                    settings,
+                    text_key="rename",
+                    title="Изменить имя",
+                    callback_data=f"addressbook:rename:{recipient_id}",
                 )
             ],
             [
                 _button(
                     settings,
                     text_key="address",
-                    title="Адрес кошелька",
-                    callback_data="send:to:address",
+                    title="Изменить адрес",
+                    callback_data=f"addressbook:edit-address:{recipient_id}",
                 )
             ],
-            [_button(settings, text_key="back", title="Назад", callback_data="send:start")],
+            [
+                _button(
+                    settings,
+                    text_key="delete",
+                    title="Удалить",
+                    callback_data=f"addressbook:delete:{recipient_id}",
+                )
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="back",
+                    title="Назад",
+                    callback_data="addressbook:start",
+                )
+            ],
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def wallet_addresses_kb(
+    settings: Settings,
+    pairs: list[tuple[str, str, str]],
+) -> InlineKeyboardMarkup:
+    rows = []
+    for key, name, address in pairs:
+        label = network_display_name(key, name)
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="copy",
+                    title=f"Копировать · {label}"[:64],
+                    copy_text=address,
+                )
+            ]
+        )
+    rows.append(
+        [_button(settings, text_key="back", title="Назад", callback_data="menu:more")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def address_book_delete_kb(settings: Settings, recipient_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _button(
+                    settings,
+                    text_key="delete",
+                    title="Подтвердить удаление",
+                    callback_data=f"addressbook:delete-confirm:{recipient_id}",
+                )
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="back",
+                    title="Назад",
+                    callback_data=f"addressbook:open:{recipient_id}",
+                )
+            ],
         ]
     )
 
 
-def confirm_send_kb(settings: Settings) -> InlineKeyboardMarkup:
+def address_book_input_kb(settings: Settings) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_button(settings, text_key="confirm", title="Подтвердить", callback_data="send:confirm")],
-            [_button(settings, text_key="cancel", title="Отмена", callback_data="send:cancel")],
+            [
+                _button(
+                    settings,
+                    text_key="cancel",
+                    title="Отмена",
+                    callback_data="addressbook:back",
+                )
+            ]
         ]
+    )
+
+
+def transfer_quote_review_kb(
+    settings: Settings,
+    quote_id: str,
+    *,
+    recipient_address: str | None = None,
+    can_confirm: bool = False,
+    can_confirm_withdrawal: bool = False,
+    can_confirm_reviewed_withdrawal: bool = False,
+    can_cancel_withdrawal: bool = False,
+) -> InlineKeyboardMarkup:
+    rows = []
+    if recipient_address:
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="copy",
+                    title="Копировать адрес получателя",
+                    copy_text=recipient_address,
+                )
+            ]
+        )
+    if can_confirm:
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="confirm",
+                    title="Подтвердить внутренний перевод",
+                    callback_data=f"quote:confirm:{quote_id}",
+                )
+            ]
+        )
+    if can_confirm_withdrawal:
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="confirm",
+                    title="Подтвердить вывод",
+                    callback_data=f"quote:confirm-withdrawal:{quote_id}",
+                )
+            ]
+        )
+    if can_confirm_reviewed_withdrawal:
+        rows.append(
+            [
+                _button(
+                    settings,
+                    text_key="confirm",
+                    title="Подтвердить тестовый вывод",
+                    callback_data=f"quote:confirm-reviewed:{quote_id}",
+                )
+            ]
+        )
+    if can_cancel_withdrawal:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="Отменить вывод",
+                    callback_data=f"quote:cancel-withdrawal:{quote_id}",
+                )
+            ]
+        )
+    rows.extend(
+        [
+            [
+                InlineKeyboardButton(
+                    text="Показать квоту",
+                    callback_data=f"quote:review:{quote_id}",
+                )
+            ],
+            [
+                _button(
+                    settings,
+                    text_key="back",
+                    title="Новый расчёт",
+                    callback_data="send:start",
+                )
+            ],
+        ]
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=rows
     )
 
 
@@ -842,7 +1523,11 @@ def confirm_check_kb(
 ) -> InlineKeyboardMarkup:
     # Prefer self-contained callback so confirm works even if FSM was lost
     payload = f"check:ok:{network_key}:{symbol}:{amount}"
-    confirm_data = payload if network_key and symbol and amount and len(payload) <= 64 else "check:confirm"
+    confirm_data = (
+        payload
+        if network_key and symbol and amount and len(payload) <= 64
+        else "check:confirm"
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [

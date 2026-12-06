@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "scripts": {
+    "test:miniapp": "node --test tests/miniapp_boot.test.js"
+  }
+}

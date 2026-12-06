@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from html import escape
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -22,11 +23,16 @@ from app.bot.keyboards.menus import (
 )
 from app.bot.states.forms import InvoiceStates
 from app.bot.ui import texts
+from app.bot.ui.registry import (
+    emoji_markup,
+    network_display_name,
+    status_emoji_key,
+    status_label,
+)
 from app.core.config import Settings
 from app.database.enums import InvoiceStatus
 from app.database.repositories import NetworkRepository, UserRepository
 from app.services.invoice_service import InvoiceService
-from app.services.wallet_service import WalletService
 
 router = Router(name="invoices")
 
@@ -113,7 +119,7 @@ async def invoice_asset(
 async def invoice_amount(message: Message, state: FSMContext, settings: Settings) -> None:
     try:
         amount = Decimal((message.text or "").replace(",", ".").strip())
-        if amount <= 0:
+        if not amount.is_finite() or amount <= 0:
             raise InvalidOperation
     except Exception:
         await message.answer("Сумма должна быть числом больше нуля.")
@@ -122,10 +128,14 @@ async def invoice_amount(message: Message, state: FSMContext, settings: Settings
     await state.update_data(amount=texts.format_amount(amount))
     await state.set_state(InvoiceStates.confirming)
     am = asset_mark(settings, data["symbol"])
+    display_network = network_display_name(
+        str(data.get("network_key") or ""),
+        str(data.get("network_name") or ""),
+    )
     await message.answer(
         f"{marks(settings).exchange} <b>Подтверждение счёта</b>\n\n"
         f"{am} <b>{texts.format_amount(amount)} {data['symbol']}</b>\n"
-        f"{data.get('network_name')}",
+        f"{escape(display_network)}",
         reply_markup=confirm_invoice_kb(settings),
         parse_mode="HTML",
     )
@@ -137,7 +147,6 @@ async def invoice_confirm(
     state: FSMContext,
     session: AsyncSession,
     settings: Settings,
-    wallet_service: WalletService,
     invoice_service: InvoiceService,
 ) -> None:
     data = await state.get_data()
@@ -145,7 +154,6 @@ async def invoice_confirm(
     if user is None:
         await callback.answer("Нажми /start", show_alert=True)
         return
-    await wallet_service.ensure_user_wallet(user)
     try:
         inv = await invoice_service.create(
             user=user,
@@ -191,16 +199,13 @@ async def invoice_mine(
         parts.append("Пока пусто.")
     else:
         for inv in rows:
-            status = {
-                InvoiceStatus.ACTIVE: "активен",
-                InvoiceStatus.PAID: "оплачен",
-                InvoiceStatus.CANCELLED: "отменён",
-                InvoiceStatus.EXPIRED: "истёк",
-            }.get(inv.status, inv.status.value)
+            status = status_label(inv.status)
             am = asset_mark(settings, inv.asset_symbol)
             parts.append(
-                f"{am} <b>{texts.format_amount(Decimal(str(inv.amount)))} {inv.asset_symbol}</b>"
-                f"  ·  {status}\n<code>{inv.code}</code>"
+                f"{am} <b>{texts.format_amount(Decimal(str(inv.amount)))} "
+                f"{inv.asset_symbol}</b> · "
+                f"{emoji_markup(settings, status_emoji_key(inv.status))} {status}\n"
+                f"<code>{inv.code}</code>"
             )
     await _safe_edit(callback, "\n".join(parts), back_kb(settings, "menu:invoices"))
     await callback.answer()
@@ -211,13 +216,11 @@ async def invoice_pay(
     callback: CallbackQuery,
     session: AsyncSession,
     settings: Settings,
-    wallet_service: WalletService,
     invoice_service: InvoiceService,
 ) -> None:
     code = callback.data.split(":")[-1]  # type: ignore[union-attr]
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     assert user
-    await wallet_service.ensure_user_wallet(user)
     inv = await invoice_service.get_by_code(code)
     if inv is None:
         await callback.answer("Счёт не найден", show_alert=True)
@@ -265,7 +268,7 @@ async def show_invoice(
         await message.answer("Счёт не найден.")
         return
     if inv.status != InvoiceStatus.ACTIVE:
-        await message.answer(f"Счёт недоступен ({inv.status.value}).")
+        await message.answer(f"Счёт недоступен ({status_label(inv.status)}).")
         return
     network = await NetworkRepository(session).get_by_id(inv.network_id)
     await message.answer(

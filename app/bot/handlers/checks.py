@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from html import escape
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
-    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQuery,
@@ -39,8 +39,15 @@ from app.bot.keyboards.menus import (
 )
 from app.bot.states.forms import CheckStates
 from app.bot.ui import texts
+from app.bot.ui.registry import (
+    emoji_markup,
+    network_display_name,
+    status_emoji_key,
+    status_label,
+)
 from app.core.config import Settings
 from app.database.enums import CheckStatus
+from app.database.models import Wallet
 from app.database.repositories import NetworkRepository, UserRepository
 from app.services.check_service import CheckService
 from app.services.wallet_service import WalletService
@@ -50,6 +57,28 @@ router = Router(name="checks")
 # Bump key when check art changes so stale Telegram file_ids are not reused.
 _CARD_KEY = "norix:check_card:v6:{code}"
 _CARD_KEY_PREFIX = "norix:check_card:"
+
+
+async def _require_check_wallet(
+    session: AsyncSession,
+    wallet_service: WalletService,
+    *,
+    user_id: int,
+    network_key: str,
+    symbol: str,
+) -> Wallet:
+    networks = NetworkRepository(session)
+    network = await networks.get_by_key(network_key)
+    if network is None:
+        raise ValueError("Сеть не найдена")
+    token = await networks.get_token(network.id, symbol)
+    if token is None:
+        raise ValueError("Актив не найден в выбранной сети")
+    return await wallet_service.require_wallet_for_route(
+        user_id,
+        network_id=network.id,
+        asset_token_id=token.id,
+    )
 
 
 async def _cache_card_file_id(redis, code: str, file_id: str) -> None:
@@ -172,7 +201,7 @@ async def checks_hub(callback: CallbackQuery, settings: Settings, state: FSMCont
     from app.bot.ui.photos import _STATIC_FILE_IDS, show_static_card
 
     await state.clear()
-    png = None if "checks" in _STATIC_FILE_IDS else await banner_png(title="Чеки NoriX", kind="checks")
+    png = None if "checks" in _STATIC_FILE_IDS else await banner_png(title="Чеки NORI", kind="checks")
     await show_static_card(
         callback,
         key="checks",
@@ -364,7 +393,7 @@ async def check_amount_pick(callback: CallbackQuery, state: FSMContext, settings
 async def check_amount(message: Message, state: FSMContext, settings: Settings) -> None:
     try:
         amount = Decimal(message.text.replace(",", ".").strip())  # type: ignore[union-attr]
-        if amount <= 0:
+        if not amount.is_finite() or amount <= 0:
             raise InvalidOperation
     except Exception:
         await message.answer("Сумма должна быть числом больше нуля.")
@@ -393,9 +422,9 @@ async def check_rest_password(callback: CallbackQuery, state: FSMContext, settin
 async def check_password_entered(message: Message, state: FSMContext, settings: Settings) -> None:
     raw = (message.text or "").strip()
     if raw in {"-", "—", "нет", "no"}:
-        await state.update_data(password=None)
+        await state.update_data(password=None, password_changed=True)
     else:
-        await state.update_data(password=raw[:64])
+        await state.update_data(password=raw[:64], password_changed=True)
     await _show_restrictions_hub(target=message, state=state, settings=settings)
 
 
@@ -567,8 +596,14 @@ async def check_confirm(
     if hours:
         expires_at = datetime.now(timezone.utc) + timedelta(hours=int(hours))
 
-    wallet = await wallet_service.ensure_user_wallet(user)
     try:
+        wallet = await _require_check_wallet(
+            session,
+            wallet_service,
+            user_id=user.id,
+            network_key=network_key,
+            symbol=symbol,
+        )
         check = await check_service.create(
             user=user,
             wallet=wallet,
@@ -670,32 +705,27 @@ def _check_detail_text(settings: Settings, check, network_name: str) -> str:
     am = asset_mark(settings, check.asset_symbol)
     amt = texts.format_amount(Decimal(str(check.amount)))
     rem = int(check.max_activations or 1) - int(check.activations_used or 0)
-    status_label = {
-        CheckStatus.ACTIVE: "активен",
-        CheckStatus.CLAIMED: "активирован",
-        CheckStatus.CANCELLED: "удалён",
-        CheckStatus.FAILED: "ошибка",
-        CheckStatus.EXPIRED: "истёк",
-    }.get(check.status, check.status.value)
     bits = [
         f"{m.checks} <b>Чек · {amt} {check.asset_symbol}</b>",
         "",
         f"{am} {amt} {check.asset_symbol}",
-        f"Сеть · {network_name}",
-        f"Статус · <b>{status_label}</b>",
-        f"Активации · <b>{check.activations_used or 0}/{check.max_activations or 1}</b> (осталось {rem})",
+        f"Сеть · {escape(network_name)}",
+        f"Статус · {emoji_markup(settings, status_emoji_key(check.status))} "
+        f"<b>{status_label(check.status)}</b>",
+        f"Активации · <b>{check.activations_used or 0}/"
+        f"{check.max_activations or 1}</b> (осталось {rem})",
         f"Код · <code>{check.code}</code>",
     ]
     if check.password:
         bits.append("Пароль · задан")
     if check.allowed_username:
-        bits.append(f"Только · @{check.allowed_username}")
+        bits.append(f"Только · @{escape(check.allowed_username)}")
     if check.required_chat_id:
-        bits.append(f"Канал · <code>{check.required_chat_id}</code>")
+        bits.append("Канал · требуется подписка")
     if check.expires_at:
         bits.append(f"До · {check.expires_at:%d.%m.%Y %H:%M} UTC")
     if check.note:
-        bits.append(f"Описание · {check.note}")
+        bits.append(f"Описание · {escape(check.note)}")
     return "\n".join(bits)
 
 
@@ -735,7 +765,15 @@ async def _open_check_detail(
         await callback.answer("Это не ваш чек", show_alert=True)
         return
     network = await NetworkRepository(session).get_by_id(check.network_id)
-    caption = _check_detail_text(settings, check, network.name if network else "—")
+    caption = _check_detail_text(
+        settings,
+        check,
+        network_display_name(
+            network.key,
+            network.name,
+            is_testnet=getattr(network, "is_testnet", None),
+        ) if network else "Сеть",
+    )
     markup = check_detail_kb(settings, check.code, active=check.status == CheckStatus.ACTIVE)
     msg = callback.message
     # CryptoBot / xRocket: reopen shows the gift card again
@@ -822,7 +860,10 @@ async def check_save_amount(
     if check is None:
         await callback.answer("Чек не найден", show_alert=True)
         return
-    wallet = await wallet_service.ensure_user_wallet(user)
+    wallet = await wallet_service.get_wallet(check.creator_wallet_id, user.id)
+    if wallet is None:
+        await callback.answer("Кошелёк чека недоступен", show_alert=True)
+        return
     try:
         check = await check_service.update_amount(
             check=check,
@@ -869,7 +910,8 @@ async def check_edit_restrictions(
     await state.update_data(
         edit_code=code,
         edit_mode="restrictions",
-        password=check.password,
+        password=bool(check.password),
+        password_changed=False,
         allowed_username=check.allowed_username,
         required_chat_id=check.required_chat_id,
         max_activations=int(check.max_activations or 1),
@@ -925,7 +967,7 @@ async def check_save_restrictions(
             expires_at=expires_at,
             clear_expires=clear_expires,
             note=data.get("note"),
-            set_password=True,
+            set_password=bool(data.get("password_changed", False)),
             set_username=True,
             set_chat=True,
             set_note=True,
@@ -971,14 +1013,14 @@ async def check_send_link(
     me = await callback.bot.me()
     link = _link(me.username or "bot", check.code)
     amount = texts.format_amount(Decimal(str(check.amount)))
-    tip = f"Тебе чек NoriX на {amount} {check.asset_symbol}"
+    tip = f"Тебе чек NORI на {amount} {check.asset_symbol}"
     share = f"https://t.me/share/url?url={quote(link)}&text={quote(tip)}"
     m = marks(settings)
     am = asset_mark(settings, check.asset_symbol)
     text = (
         f"{m.invite} <b>Ссылка на чек</b>\n\n"
         f"{am} <b>{amount} {check.asset_symbol}</b>\n"
-        f"<code>{link}</code>"
+        f"{texts.format_code_lines(link)}"
     )
     await callback.message.answer(  # type: ignore[union-attr]
         text,
@@ -1066,10 +1108,11 @@ async def _finish_claim(
             await callback.message.answer(err, parse_mode="HTML")  # type: ignore[union-attr]
         await callback.answer()
         return
-    done = texts.check_claimed(
+    done = texts.check_claim_status(
         settings,
-        amount=Decimal(str(claimed.amount)),
-        symbol=claimed.asset_symbol,
+        amount=Decimal(str(claimed.quote.amount)),
+        symbol=claimed.check.asset_symbol,
+        status=claimed.status,
     )
     try:
         if callback.message.photo:  # type: ignore[union-attr]
@@ -1078,13 +1121,18 @@ async def _finish_claim(
             await callback.message.edit_text(done, parse_mode="HTML")  # type: ignore[union-attr]
     except Exception:
         await callback.message.answer(done, parse_mode="HTML")  # type: ignore[union-attr]
-    try:
-        from app.bot.stickers import send_brand_sticker
+    if claimed.status == "completed":
+        try:
+            from app.bot.stickers import send_brand_sticker
 
-        await send_brand_sticker(callback.message, settings, "success")  # type: ignore[arg-type]
-    except Exception:
-        pass
-    await callback.answer("Готово")
+            await send_brand_sticker(callback.message, settings, "success")  # type: ignore[arg-type]
+        except Exception:
+            pass
+    await callback.answer(
+        "Заявка отправлена"
+        if claimed.status == "pending_review"
+        else "Статус выплаты обновлён"
+    )
 
 
 @router.callback_query(F.data.startswith("check:claim:"))
@@ -1093,13 +1141,11 @@ async def check_claim_btn(
     state: FSMContext,
     session: AsyncSession,
     settings: Settings,
-    wallet_service: WalletService,
     check_service: CheckService,
 ) -> None:
     code = callback.data.split(":")[-1]  # type: ignore[union-attr]
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     assert user
-    await wallet_service.ensure_user_wallet(user)
     check = await check_service.get_by_code(code)
     if check is None:
         await callback.answer("Чек не найден", show_alert=True)
@@ -1147,7 +1193,6 @@ async def check_claim_password(
     state: FSMContext,
     session: AsyncSession,
     settings: Settings,
-    wallet_service: WalletService,
     check_service: CheckService,
 ) -> None:
     data = await state.get_data()
@@ -1159,7 +1204,6 @@ async def check_claim_password(
         return
     user = await UserRepository(session).get_by_telegram_id(message.from_user.id)  # type: ignore[union-attr]
     assert user
-    await wallet_service.ensure_user_wallet(user)
     check = await check_service.get_by_code(str(code))
     if check is None:
         await message.answer("Чек не найден.")
@@ -1171,17 +1215,18 @@ async def check_claim_password(
             await message.answer(f"{m.fail} Подпишись на канал и попробуй снова.", parse_mode="HTML")
             return
     try:
-        claimed = await check_service.claim_after_channel_ok(
+        claim = await check_service.claim_after_channel_ok(
             check=check, claimer=user, password=pwd
         )
     except Exception as exc:
         await message.answer(f"{m.fail} {exc}", parse_mode="HTML")
         return
     await message.answer(
-        texts.check_claimed(
+        texts.check_claim_status(
             settings,
-            amount=Decimal(str(claimed.amount)),
-            symbol=claimed.asset_symbol,
+            amount=Decimal(str(claim.quote.amount)),
+            symbol=check.asset_symbol,
+            status=claim.status,
         ),
         parse_mode="HTML",
     )
@@ -1200,7 +1245,7 @@ async def show_claimable_check(
         await message.answer("Чек не найден.")
         return
     if check.status != CheckStatus.ACTIVE:
-        await message.answer(f"Чек недоступен ({check.status.value}).")
+        await message.answer(f"Чек недоступен ({status_label(check.status)}).")
         return
     network = await NetworkRepository(session).get_by_id(check.network_id)
     amount = Decimal(str(check.amount))
@@ -1212,7 +1257,11 @@ async def show_claimable_check(
         settings,
         amount=amount,
         symbol=check.asset_symbol,
-        network_name=network.name if network else "—",
+        network_name=network_display_name(
+            network.key,
+            network.name,
+            is_testnet=getattr(network, "is_testnet", None),
+        ) if network else "Сеть",
         network_key=network.key if network else "—",
         code=check.code,
         bot_username=bot_user,
@@ -1298,7 +1347,7 @@ async def inline_check_share(
                         title="Чек недоступен",
                         description="Истёк, отменён или не найден",
                         input_message_content=InputTextMessageContent(
-                            message_text="Этот чек NoriX больше недоступен."
+                            message_text="Этот чек NORI больше недоступен."
                         ),
                     )
                 ],
@@ -1319,7 +1368,7 @@ async def inline_check_share(
             [
                 InlineQueryResultArticle(
                     id="hint",
-                    title="Чек NoriX",
+                    title="Чек NORI",
                     description="10 USDT  ·  или check_CODE",
                     input_message_content=InputTextMessageContent(
                         message_text=f"Создай чек: напиши @{bot} 10 USDT"
@@ -1340,10 +1389,10 @@ async def inline_check_share(
             [
                 InlineQueryResultArticle(
                     id="start",
-                    title="Открой NoriX",
+                    title="Открой NORI",
                     description="Сначала /start в боте",
                     input_message_content=InputTextMessageContent(
-                        message_text="Открой бота NoriX и нажми /start, затем создай чек."
+                        message_text="Открой бота NORI и нажми /start, затем создай чек."
                     ),
                 )
             ],
@@ -1351,7 +1400,13 @@ async def inline_check_share(
         )
         return
     try:
-        wallet = await wallet_service.ensure_user_wallet(user)
+        wallet = await _require_check_wallet(
+            session,
+            wallet_service,
+            user_id=user.id,
+            network_key=network_key,
+            symbol=symbol,
+        )
         check = await check_service.create(
             user=user,
             wallet=wallet,
@@ -1413,7 +1468,7 @@ async def _answer_inline_check(query: InlineQuery, settings: Settings, check, re
     article = InlineQueryResultArticle(
         id=f"a{check.code}"[:64],
         title=f"Чек {amount_fmt} {check.asset_symbol}",
-        description="Отправить чек NoriX",
+        description="Отправить чек NORI",
         input_message_content=InputTextMessageContent(
             message_text=texts.check_share_text(
                 amount=amount_fmt,
@@ -1441,7 +1496,11 @@ async def _answer_inline_check(query: InlineQuery, settings: Settings, check, re
                 timeout=4.0,
             )
         except Exception as exc:
-            log.warning("inline_warm_failed", code=check.code, error=str(exc)[:120])
+            log.warning(
+                "inline_warm_failed",
+                code=check.code,
+                error_category=type(exc).__name__,
+            )
             file_id = None
 
     photo_results: list = []
@@ -1469,7 +1528,7 @@ async def _answer_inline_check(query: InlineQuery, settings: Settings, check, re
                 photo_width=1080,
                 photo_height=640,
                 title=f"Чек {amount_fmt} {check.asset_symbol}",
-                description="NoriX gift check",
+                description="NORI gift check",
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,

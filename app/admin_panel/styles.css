@@ -69,6 +69,13 @@ body {
   border: 1px solid var(--line) !important;
   border-radius: 12px; padding: 10px 14px;
 }
+.sections { display: flex; gap: 8px; overflow-x: auto; margin: 20px 0 12px; }
+.section {
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 12px; padding: 10px 14px; cursor: pointer; font: inherit;
+  white-space: nowrap;
+}
+.section.on { background: rgba(124, 255, 178, 0.16); color: var(--mint); border-color: var(--mint); }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
 .chip {
   border: 1px solid var(--line); background: transparent; color: var(--text);
@@ -88,6 +95,14 @@ body {
 .person { padding: 10px 12px; white-space: nowrap; cursor: pointer; }
 .person small { display: block; color: var(--muted); }
 .list { display: grid; gap: 8px; }
+.pager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0;
+  color: var(--muted);
+}
 .row {
   width: 100%; text-align: left; color: inherit; cursor: pointer;
   display: grid; grid-template-columns: 92px 1fr auto; gap: 12px; align-items: center;
@@ -105,6 +120,50 @@ body {
 .amt b { display: block; font-family: Sora, sans-serif; }
 .amt span { color: var(--muted); font-size: 12px; }
 .empty { color: var(--muted); padding: 28px 8px; }
+.notice {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 18px; padding: 18px; margin-bottom: 12px; line-height: 1.5;
+}
+.notice h2 { margin: 0 0 8px; font-family: Sora, sans-serif; }
+.notice p { margin: 6px 0; color: var(--muted); }
+.fee-manager {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 18px; padding: 18px; margin: 16px 0;
+}
+.fee-manager h2, .fee-manager h3 { margin: 0 0 10px; font-family: Sora, sans-serif; }
+.fee-manager > p { color: var(--muted); line-height: 1.5; }
+.fee-form { display: grid; gap: 12px; margin: 18px 0; }
+.fee-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.fee-fields label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.fee-fields input, .fee-fields select {
+  width: 100%; border: 1px solid var(--line); background: #0b1214;
+  color: var(--text); border-radius: 10px; padding: 10px 12px; font: inherit;
+}
+.fee-fields input[type="checkbox"] { width: auto; justify-self: start; }
+.fee-actions { display: flex; gap: 8px; }
+.fee-actions button, .fee-rule button {
+  border: 1px solid var(--line); background: rgba(124, 255, 178, 0.12);
+  color: var(--mint); border-radius: 10px; padding: 9px 12px;
+  cursor: pointer; font: inherit; font-weight: 700;
+}
+.fee-actions button:disabled, .fee-rule button:disabled { opacity: .5; cursor: not-allowed; }
+.fee-error { color: #ffb4b4; min-height: 1.2em; }
+.fee-rule-list { display: grid; gap: 8px; margin: 12px 0 20px; }
+.fee-rule {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+  background: #0b1214; border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+}
+.fee-rule p { margin: 4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.fee-audit-event {
+  background: #0b1214; border: 1px solid var(--line);
+  border-radius: 12px; padding: 12px; overflow-wrap: anywhere;
+}
+.fee-audit-event p { margin: 0 0 8px; }
+.fee-audit-event summary { color: var(--mint); cursor: pointer; }
+.fee-audit-event pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted);
+}
+.fee-rule button.ghost { background: transparent; }
 .sheet {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55);
   display: grid; justify-items: end; padding: 16px;
@@ -121,4 +180,6 @@ body {
   .search { order: 3; flex-basis: 100%; }
   .stats { grid-template-columns: 1fr 1fr; }
   .row { grid-template-columns: 1fr; }
+  .fee-fields { grid-template-columns: 1fr; }
+  .fee-rule { align-items: flex-start; flex-direction: column; }
 }

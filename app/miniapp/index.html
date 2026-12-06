@@ -2,15 +2,14 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#060a0c" />
   <title>NoriX</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <!-- Absolute paths: relative ./styles.css breaks when Telegram opens /miniapp without trailing slash -->
-  <link rel="stylesheet" href="/miniapp/styles.css?v=mint7" />
+  <link rel="stylesheet" href="/miniapp/styles.css?v=mint8" />
   <style>
     /* Critical mint shell — visible even if external CSS is delayed */
     html, body {
@@ -29,7 +28,8 @@
       color: #06140f !important;
     }
   </style>
-  <script src="/miniapp/app.js?v=mint7" defer></script>
+  <script src="/miniapp/telegram-bootstrap.js?v=mint13" defer></script>
+  <script src="/miniapp/app.js?v=mint14" defer></script>
 </head>
 <body>
   <div class="aurora" aria-hidden="true">
@@ -61,12 +61,12 @@
 
       <div class="hero">
         <div class="hero-glow"></div>
-        <div class="bal-label">доступно</div>
+        <div class="bal-label">зачислено · USD</div>
         <div class="bal-value" id="total">$0.00</div>
         <div class="bal-sub" id="subtitle">загрузка…</div>
         <div class="hero-pills">
           <span class="pill" id="pillLive">·</span>
-          <span class="pill soft">Solana · EVM</span>
+          <span class="pill soft" id="pillNetworks">Solana · EVM · TRON</span>
         </div>
       </div>
 
@@ -91,13 +91,31 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Активы</h2>
+          <h2>Активы on-chain</h2>
           <button type="button" class="link" id="btnZeros">скрыть нули</button>
         </div>
+        <p class="meta">Наблюдаемые остатки в сети; депозит попадёт в баланс Nori после ledger-зачисления.</p>
         <div id="assets" class="assets">
           <div class="skeleton"></div>
           <div class="skeleton"></div>
         </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Баланс Nori</h2>
+        </div>
+        <p class="meta">Внутренний учётный баланс · отдельно от on-chain активов</p>
+        <div id="accountingBalances" class="assets"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Кошельки</h2>
+          <button type="button" class="link" data-go="wallets">Управление</button>
+        </div>
+        <p class="meta">Создавайте отдельный кошелёк для выбранной монеты и сети.</p>
+        <div id="selectedWallet" class="wallet-summary"></div>
       </section>
 
       <section class="panel tip-panel">
@@ -106,6 +124,32 @@
           <strong>Мгновенные переводы</strong>
           <p>Отправляй @username без газа. Чеки — в любой чат одним тапом.</p>
         </div>
+      </section>
+    </section>
+
+    <!-- WALLETS -->
+    <section id="view-wallets" class="view hidden">
+      <header class="navhead">
+        <button type="button" class="back" data-go="home">‹</button>
+        <h1>Кошельки</h1>
+        <button type="button" class="ghost-link" id="btnReloadWallets">↻</button>
+      </header>
+      <p class="lead" id="walletManagementHint">Управляйте своими кошельками.</p>
+      <div id="walletsList" class="wallets-list" aria-live="polite">
+        <div class="empty">загрузка…</div>
+      </div>
+      <section class="send-card wallet-create">
+        <h2>Новый кошелёк</h2>
+        <p class="meta">Каждое подтверждение создаёт один отдельный кошелёк. Доступны только настроенные testnet-маршруты. TRON USDT TRC-20 сейчас недоступен; Mainnet здесь не используется.</p>
+        <label class="field">
+          <span>Монета и сеть</span>
+          <select id="walletCreateRoute" aria-label="Монета и сеть"></select>
+        </label>
+        <label class="field">
+          <span>Название (необязательно)</span>
+          <input id="walletCreateName" type="text" maxlength="64" autocomplete="off" />
+        </label>
+        <button type="button" class="btn primary" id="btnCreateWallet">Создать кошелёк</button>
       </section>
     </section>
 
@@ -138,6 +182,12 @@
         <button type="button" class="btn primary" id="btnCopy">Скопировать адрес</button>
         <p class="warn" id="recvWarn">Только выбранная монета в указанной сети — иначе средства потеряются.</p>
       </div>
+
+      <section id="tronDepositStatus" class="recv-box">
+        <div class="recv-meta" id="tronDepositTitle">TRON Mainnet · проверка статуса…</div>
+        <p class="warn" id="tronDepositNotice">Загрузка статуса депозитов…</p>
+        <ul id="tronDepositItems" class="deposit-list"></ul>
+      </section>
     </section>
 
     <!-- SEND -->
@@ -147,14 +197,14 @@
         <h1>Отправить</h1>
         <span></span>
       </header>
-      <p class="lead" id="sendLead">Перевод в Telegram или на любой кошелёк.</p>
+      <p class="lead" id="sendLead">Создай предварительную квоту; исполнение переводов сейчас отключено.</p>
 
       <div class="mode-tabs" id="sendModeTabs">
         <button type="button" class="mode-tab active" data-send-mode="user">В Telegram</button>
         <button type="button" class="mode-tab" data-send-mode="wallet">На кошелёк</button>
       </div>
 
-      <div class="send-card">
+      <div class="send-card" id="sendForm">
         <div class="pick-section">
           <div class="pick-label">Монета</div>
           <div class="chip-grid" id="sendAssets"></div>
@@ -177,15 +227,25 @@
           </div>
         </label>
         <div class="quick">
-          <button type="button" data-amt="1">$1</button>
-          <button type="button" data-amt="5">$5</button>
-          <button type="button" data-amt="10">$10</button>
-          <button type="button" data-amt="25">$25</button>
+          <button type="button" data-amt="40">$40</button>
+          <button type="button" data-amt="50">$50</button>
+          <button type="button" data-amt="100">$100</button>
         </div>
         <p class="fee-hint" id="sendFeeHint"></p>
-        <button type="button" class="btn primary" id="btnSend">Отправить</button>
+        <button type="button" class="btn primary" id="btnSend">Рассчитать квоту</button>
       </div>
-      <p class="foot" id="sendFoot">Для Telegram: получатель должен хотя бы раз нажать /start в боте.</p>
+      <section id="quoteReview" class="send-card quote-review hidden" aria-live="polite">
+        <h2>Квота перевода</h2>
+        <p id="quoteReviewStatus" class="quote-review-status"></p>
+        <div id="quoteReviewDetails"></div>
+        <button type="button" class="btn primary hidden" id="btnConfirmTransfer">
+          Подтвердить внутренний перевод
+        </button>
+        <button type="button" class="btn secondary" id="btnNewQuote">
+          Новая квота
+        </button>
+      </section>
+      <p class="foot" id="sendFoot">Минимальная сумма principal — $40 USD-эквивалент без учёта комиссий. Квота не является переводом.</p>
     </section>
 
     <!-- CHECKS -->
@@ -198,7 +258,7 @@
       <div class="check-create">
         <div class="check-create-title">Новый чек</div>
         <label class="field">
-          <span>Сумма USDT · Solana</span>
+          <span id="checkAssetLabel">Сумма USDT · Solana</span>
           <div class="amt-row">
             <input id="checkAmount" type="text" inputmode="decimal" placeholder="10" />
             <button type="button" class="max-btn" id="btnCheckMax">MAX</button>
@@ -225,7 +285,12 @@
         <h1>История</h1>
         <button type="button" class="ghost-link" id="btnReloadHistory">↻</button>
       </header>
-      <div id="historyList" class="history"><div class="empty">загрузка…</div></div>
+      <div class="history-filters" aria-label="Фильтр истории">
+        <button type="button" class="chip active" data-history-filter="all">Все</button>
+        <button type="button" class="chip" data-history-filter="deposit">Поступления</button>
+        <button type="button" class="chip" data-history-filter="withdrawal">Расходы</button>
+      </div>
+      <div id="historyList" class="history" aria-live="polite" aria-busy="true"><div class="empty">загрузка…</div></div>
     </section>
   </div>
 
@@ -233,6 +298,10 @@
     <button type="button" class="tab active" data-go="home">
       <span class="tab-ico">◎</span>
       <span>Кошелёк</span>
+    </button>
+    <button type="button" class="tab" data-go="wallets">
+      <span class="tab-ico">▦</span>
+      <span>Кошельки</span>
     </button>
     <button type="button" class="tab" data-go="receive">
       <span class="tab-ico">↓</span>

@@ -6,14 +6,14 @@
   <title>NoriX · Панель</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/panel/styles.css?v=1" />
+  <link rel="stylesheet" href="/panel/styles.css?v=3" />
 </head>
 <body>
   <div id="gate" class="gate">
     <form id="loginForm" class="gate-card">
       <div class="mark">N</div>
       <h1>NoriX</h1>
-      <p>Панель операций. Ключ — <code>API_AUTH_TOKEN</code> из .env.</p>
+      <p>Открой панель из Telegram-аккаунта администратора и введи <code>OPERATOR_PANEL_TOKEN</code>.</p>
       <input id="token" type="password" placeholder="Ключ доступа" autocomplete="current-password" required />
       <button type="submit">Войти</button>
       <div id="gateErr" class="err"></div>
@@ -35,6 +35,20 @@
       <button type="button" id="logout" class="ghost">Выйти</button>
     </header>
 
+    <nav class="sections" id="sections" aria-label="Разделы панели">
+      <button type="button" class="section on" data-view="dashboard">Обзор</button>
+      <button type="button" class="section" data-view="users">Пользователи</button>
+      <button type="button" class="section" data-view="wallets">Кошельки</button>
+      <button type="button" class="section" data-view="transactions">Транзакции</button>
+      <button type="button" class="section" data-view="deposits">Депозиты</button>
+      <button type="button" class="section" data-view="withdrawals">Выводы</button>
+      <button type="button" class="section" data-view="treasury">Treasury</button>
+      <button type="button" class="section" data-view="fees">Комиссии</button>
+      <button type="button" class="section" data-view="audit">Журнал аудита</button>
+      <button type="button" class="section" data-view="search">Поиск</button>
+      <button type="button" class="section" data-view="status">Состояние системы</button>
+    </nav>
+
     <div class="filters" id="filters">
       <button type="button" class="chip on" data-kind="all">Все</button>
       <button type="button" class="chip" data-kind="tx">On-chain</button>
@@ -42,11 +56,16 @@
       <button type="button" class="chip" data-kind="fee">Комиссии</button>
       <button type="button" class="chip" data-kind="check">Чеки</button>
       <button type="button" class="chip" data-kind="invoice">Счета</button>
+      <button type="button" class="chip" data-kind="deposit">Депозиты</button>
+      <button type="button" class="chip" data-kind="withdrawal">Выводы</button>
+      <button type="button" class="chip" data-kind="alerts">Ошибки</button>
+      <button type="button" class="chip" data-kind="people">Пользователи</button>
     </div>
 
     <section class="stats" id="stats"></section>
     <section class="people hidden" id="people"></section>
     <section class="list" id="list"></section>
+    <nav id="pager" class="pager hidden" aria-label="Pagination"></nav>
   </div>
 
   <aside id="sheet" class="sheet hidden">
@@ -56,6 +75,7 @@
     </div>
   </aside>
 
-  <script src="/panel/app.js?v=1"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="/panel/app.js?v=8"></script>
 </body>
 </html>

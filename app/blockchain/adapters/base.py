@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
+
+from app.core.config import Settings
 
 
 @dataclass(frozen=True)
@@ -14,17 +17,25 @@ class FeeEstimate:
     max_priority_fee_per_gas_wei: int
     estimated_fee_native: Decimal
     native_symbol: str
+    estimated_fee_sun: int | None = None
+    bandwidth_required: int | None = None
+    bandwidth_available: int | None = None
+    energy_required: int | None = None
+    energy_available: int | None = None
 
 
 @dataclass(frozen=True)
 class TxInfo:
     tx_hash: str
-    status: str  # pending | success | failed
+    status: str  # pending | success | failed | expired
     block_number: int | None
     confirmations: int
     from_address: str | None
     to_address: str | None
     value_wei: int
+    network_fee: Decimal | None = None
+    block_hash: str | None = None
+    finalized: bool = False
 
 
 @dataclass(frozen=True)
@@ -34,7 +45,7 @@ class BroadcastResult:
 
 class BlockchainAdapter(Protocol):
     network_key: str
-    chain_id: int
+    chain_id: int | None
     native_symbol: str
 
     def validate_address(self, address: str) -> str: ...
@@ -61,6 +72,9 @@ class BlockchainAdapter(Protocol):
         value: Decimal,
         token_contract: str | None = None,
         token_decimals: int = 18,
+        maximum_fee_native: Decimal | None = None,
+        on_signed: Callable[[str, int | None], Awaitable[None]] | None = None,
+        execution_settings: Settings | None = None,
     ) -> BroadcastResult: ...
 
     async def get_transaction(self, tx_hash: str) -> TxInfo | None: ...
@@ -68,6 +82,8 @@ class BlockchainAdapter(Protocol):
     async def get_transaction_status(self, tx_hash: str) -> str: ...
 
     async def get_latest_block(self) -> int: ...
+
+    async def get_block_hash(self, block_number: int) -> str: ...
 
     async def get_native_incoming(
         self, address: str, from_block: int, to_block: int

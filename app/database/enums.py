@@ -31,6 +31,7 @@ class TxStatus(str, enum.Enum):
 class AssetKind(str, enum.Enum):
     NATIVE = "native"
     ERC20 = "erc20"
+    TRC20 = "trc20"
 
 
 class CheckStatus(str, enum.Enum):

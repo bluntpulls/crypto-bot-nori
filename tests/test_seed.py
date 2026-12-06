@@ -1,22 +1,110 @@
 from __future__ import annotations
 
-from app.database.seed import MAINNET_NETWORKS, TESTNET_NETWORKS
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.core.config import Settings, get_settings
+from app.database.enums import AssetKind
+from app.database.models import SupportedNetwork, SupportedToken
+from app.database.seed import TESTNET_NETWORKS, seed_networks
 
 
 def test_testnet_catalog_has_evm_and_solana() -> None:
     keys = {item["key"] for item in TESTNET_NETWORKS}
     assert {"ethereum", "bsc", "polygon", "arbitrum", "base", "solana"} <= keys
-    assert all(item["chain_id"] != 1 or item["key"] != "ethereum" for item in TESTNET_NETWORKS if item["key"] == "ethereum")
+    ethereum = [item for item in TESTNET_NETWORKS if item["key"] == "ethereum"]
+    assert all(item["chain_id"] != 1 for item in ethereum)
     # Sepolia ethereum is not chain 1
     eth = next(item for item in TESTNET_NETWORKS if item["key"] == "ethereum")
     assert eth["chain_id"] != 1
 
 
-def test_mainnet_has_usdt_on_ethereum_and_solana() -> None:
-    eth = next(item for item in MAINNET_NETWORKS if item["key"] == "ethereum")
-    usdt = next(token for token in eth["tokens"] if token["symbol"] == "USDT")
-    assert usdt["contract_address"]
-    assert usdt["contract_address"].startswith("0x")
-    sol = next(item for item in MAINNET_NETWORKS if item["key"] == "solana")
-    sol_usdt = next(token for token in sol["tokens"] if token["symbol"] == "USDT")
-    assert sol_usdt["contract_address"] == "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+def test_tron_catalog_is_shasta_only_and_native_only() -> None:
+    shasta = next(item for item in TESTNET_NETWORKS if item["key"] == "tron_shasta")
+    assert shasta["network_family"] == "tron"
+    assert shasta["chain_id"] is None
+    assert shasta["is_testnet"] is True
+    assert shasta["is_active"] is True
+    assert [(token["symbol"], token["kind"].value) for token in shasta["tokens"]] == [
+        ("TRX", "native")
+    ]
+
+
+def test_shasta_usdt_contract_stays_unconfigured_by_default() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="testnet",
+    )
+    assert settings.tron_shasta_usdt_contract == ""
+
+
+@pytest.mark.asyncio
+async def test_seed_networks_rejects_mainnet_catalog_request() -> None:
+    settings = get_settings().model_copy(update={"network_mode": "mainnet"})
+    with pytest.raises(ValueError, match="Mainnet network seeding is disabled"):
+        await seed_networks(AsyncMock(), settings)
+
+
+@pytest.mark.asyncio
+async def test_seed_networks_preserves_operator_route_configuration() -> None:
+    network = SimpleNamespace(
+        id=1,
+        key="ethereum",
+        name="Operator name",
+        network_family="evm",
+        chain_id=11155111,
+        is_testnet=True,
+        native_symbol="ETH",
+        explorer_url="https://sepolia.etherscan.io",
+        is_active=False,
+        confirmations=12,
+    )
+    token = SimpleNamespace(
+        id=10,
+        network_id=1,
+        symbol="USDT",
+        name="Operator token",
+        kind=AssetKind.ERC20,
+        contract_address="0x" + "1" * 40,
+        decimals=6,
+        coingecko_id="tether",
+        is_active=False,
+    )
+
+    class SeedSession:
+        def __init__(self) -> None:
+            self.networks = {"ethereum": network}
+            self.tokens = {(1, "USDT"): token}
+            self.next_id = 20
+
+        async def scalar(self, statement):
+            entity = statement.column_descriptions[0]["entity"]
+            values = statement.compile().params
+            if entity is SupportedNetwork:
+                return self.networks.get(values["key_1"])
+            return self.tokens.get((values["network_id_1"], values["symbol_1"]))
+
+        def add(self, value) -> None:
+            if isinstance(value, SupportedNetwork):
+                value.id = self.next_id
+                self.next_id += 1
+                self.networks[value.key] = value
+            elif isinstance(value, SupportedToken):
+                value.id = self.next_id
+                self.next_id += 1
+                self.tokens[(value.network_id, value.symbol)] = value
+
+        async def flush(self) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+    await seed_networks(SeedSession(), get_settings())
+
+    assert network.is_active is False
+    assert token.is_active is False
+    assert token.contract_address == "0x" + "1" * 40

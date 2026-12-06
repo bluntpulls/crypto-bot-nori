@@ -1,25 +1,81 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from eth_account import Account
 from web3 import Web3
 
 from app.blockchain.adapters.evm import EvmAdapter
+from app.blockchain.services.registry import AdapterRegistry
+from app.core.config import Settings
 from app.core.security import KeyVault, generate_encryption_key
 from app.services.limits_service import LimitsService
 from app.services.transaction_service import TransactionService
 
 
 def test_validate_address_checksum() -> None:
-    adapter = EvmAdapter("https://example.invalid", chain_id=11155111, native_symbol="ETH")
+    adapter = EvmAdapter(
+        "https://ethereum-sepolia-rpc.publicnode.com",
+        chain_id=11155111,
+        native_symbol="ETH",
+    )
     addr = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
     checksum = adapter.validate_address(addr)
     assert checksum == Web3.to_checksum_address(addr)
     with pytest.raises(ValueError):
         adapter.validate_address("not-an-address")
+
+
+@pytest.mark.asyncio
+async def test_evm_adapter_rejects_rpc_with_wrong_testnet_chain_id() -> None:
+    adapter = EvmAdapter(
+        "https://ethereum-sepolia-rpc.publicnode.com",
+        chain_id=11155111,
+        native_symbol="ETH",
+    )
+    adapter._run = AsyncMock(return_value=1)  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="RPC chain ID"):
+        await adapter.verify_network_identity()
+
+
+@pytest.mark.asyncio
+async def test_evm_adapter_accepts_approved_testnet_chain_id() -> None:
+    adapter = EvmAdapter(
+        "https://ethereum-sepolia-rpc.publicnode.com",
+        chain_id=11155111,
+        native_symbol="ETH",
+    )
+    adapter._run = AsyncMock(return_value=11155111)  # type: ignore[method-assign]
+
+    await adapter.verify_network_identity()
+
+    adapter._run.assert_awaited_once()
+
+
+def test_adapter_registry_dispatches_only_shasta_without_numeric_chain_id() -> None:
+    settings = Settings(
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="testnet",
+        TRON_SHASTA_RPC_URL="https://api.shasta.trongrid.io",
+    )
+    adapter = AdapterRegistry(settings).get("tron_shasta", None, "TRX")
+    assert adapter.network_key == "tron_shasta"
+    with pytest.raises(ValueError, match="does not have a numeric chain ID"):
+        AdapterRegistry(settings).get("unknown", None, "TRX")
+
+
+def test_solana_testnet_configuration_defaults_to_devnet() -> None:
+    settings = Settings(
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="testnet",
+    )
+    assert settings.rpc_for("solana") == "https://api.devnet.solana.com"
+
+    adapter = AdapterRegistry(settings).get("solana", 103, "SOL")
+    assert adapter.expected_testnet is True
 
 
 def test_key_vault_roundtrip() -> None:

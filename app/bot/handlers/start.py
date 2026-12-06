@@ -1,19 +1,30 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bot.branding import marks
 from app.bot.keyboards.menus import main_menu_kb, onboarding_kb, onboarding_setup_kb
 from app.bot.ui import texts
 from app.core.config import Settings
+from app.database.enums import TxDirection, TxStatus
+from app.database.models import Deposit, Transaction, Wallet
 from app.database.repositories import TransactionRepository, UserRepository
 from app.database.seed import seed_networks
 from app.services.balance_service import BalanceService
 from app.services.prefs_service import PrefsService
+from app.services.telegram_access_service import (
+    APPROVED,
+    BLOCKED,
+    TelegramAccessService,
+    get_approved_telegram_user,
+)
 from app.services.wallet_service import WalletService
 
 router = Router(name="start")
@@ -23,9 +34,9 @@ def _split_addresses(wallet) -> tuple[str, str]:
     evm = "—"
     sol = "—"
     for item in wallet.addresses:
-        if item.address.startswith("0x"):
+        if item.network.network_family == "evm":
             evm = item.address
-        else:
+        elif item.network.network_family == "solana":
             sol = item.address
     return evm, sol
 
@@ -42,26 +53,69 @@ async def render_home(
     """Returns (caption, markup, balance_display for banner)."""
     user = await UserRepository(session).get_by_telegram_id(telegram_id)
     assert user is not None
-    wallet = await wallet_service.ensure_user_wallet(user)
-    lines = await balance_service.get_wallet_balances(wallet)
-    total = sum((line.usd or Decimal("0") for line in lines), Decimal("0"))
-    evm, sol = _split_addresses(wallet)
+    wallets = await wallet_service.list_wallets(user.id)
+    wallet = next((item for item in wallets if item.is_selected), None)
+    if wallet is None and len(wallets) == 1:
+        wallet = wallets[0]
+    lines = await balance_service.get_wallet_balances(wallet) if wallet else []
+    accounting_balances, total = (
+        await balance_service.get_wallet_accounting_balances(wallet.id)
+        if wallet
+        else ([], Decimal("0"))
+    )
+    evm, sol = _split_addresses(wallet) if wallet else ("—", "—")
     pending = await TransactionRepository(session).count_open(user.id)
     p = await prefs.get(telegram_id)
-    has_usdt = any(line.symbol == "USDT" and line.amount > 0 for line in lines)
-    tip = texts.smart_tip(total_usd=total, has_usdt=has_usdt, pending=pending)
+    has_usdt = any(
+        symbol.upper() == "USDT" and amount > 0
+        for _, symbol, amount in accounting_balances
+    )
+    tip = texts.smart_tip(
+        settings,
+        total_usd=total,
+        has_usdt=has_usdt,
+        pending=pending,
+    )
     recent = None
-    txs = await TransactionRepository(session).list_for_user(user.id, limit=1)
-    if txs:
-        tx = txs[0]
+    recent_tx = (
+        await session.execute(
+            select(
+                Transaction.direction,
+                Transaction.amount,
+                Transaction.asset_symbol,
+                Wallet.label,
+                Transaction.status,
+                Deposit.ledger_state,
+            )
+            .join(Wallet, Wallet.id == Transaction.wallet_id)
+            .outerjoin(Deposit, Deposit.transaction_id == Transaction.id)
+            .where(Transaction.user_id == user.id)
+            .order_by(Transaction.id.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    if recent_tx:
+        direction, amount, asset_symbol, wallet_label, status, ledger_state = recent_tx
         from app.bot.branding import marks
-        from app.database.enums import TxDirection
 
         m = marks(settings)
-        sign = "+" if tx.direction == TxDirection.DEPOSIT else "−"
+        if direction == TxDirection.DEPOSIT:
+            if ledger_state == "credited":
+                sign, state_label = "+", "зачислено"
+            elif status == TxStatus.CONFIRMING:
+                sign, state_label = "·", "подтверждается"
+            elif status == TxStatus.CONFIRMED:
+                sign, state_label = "·", "подтверждено · ожидает зачисления"
+            elif status == TxStatus.PENDING:
+                sign, state_label = "·", "ожидает подтверждений"
+            else:
+                sign, state_label = "·", "не зачислено"
+        else:
+            sign, state_label = "−", ""
+        state_part = f" · {state_label}" if state_label else ""
         recent = (
-            f"{m.history} {sign}{texts.format_amount(Decimal(str(tx.amount)))} "
-            f"{tx.asset_symbol}"
+            f"{m.history} {sign}{texts.format_amount(Decimal(str(amount)))} "
+            f"{escape(asset_symbol)}{state_part} · {escape(wallet_label)}"
         )
 
     text = texts.wallet_home(
@@ -76,6 +130,7 @@ async def render_home(
         tip=tip,
         recent_line=recent,
         with_banner=True,
+        wallet_name=wallet.label if wallet else None,
     )
     bal = "••••••" if p["hide_balance"] else f"${texts.format_money(total)}"
     return text, main_menu_kb(settings, hide_balance=p["hide_balance"]), bal
@@ -125,7 +180,7 @@ async def present_home(
     )
     # Aggressive Telegram file_id reuse for wallet banner (keyed by balance string).
     file_id = None
-    cache_key = f"norix:wallet_banner:v4:{bal}"
+    cache_key = f"norix:wallet_banner:v5:{bal}"
     if redis is not None:
         try:
             raw = await redis.get(cache_key)
@@ -143,7 +198,7 @@ async def present_home(
             filename="norix_wallet.png",
         )
     else:
-        png = await wallet_banner_png(balance=bal, subtitle="доступно")
+        png = await wallet_banner_png(balance=bal, subtitle="зачислено")
         new_id = await replace_photo(
             target,
             png=png,
@@ -208,9 +263,48 @@ async def cmd_start(
     redis: object = None,
     invoice_service: object = None,
 ) -> None:
-    await seed_networks(session, settings)
-    user, is_new = await _ensure_user(session, message)
     assert message.from_user
+    if message.from_user.id not in settings.admin_id_set:
+        access_status = await TelegramAccessService(session).request_access(
+            message.from_user.id,
+            message.from_user.username,
+            message.from_user.language_code,
+        )
+        await session.commit()
+        if access_status == BLOCKED:
+            await message.answer(
+                f"{marks(settings).fail} Доступ заблокирован. Обратитесь в поддержку.",
+                parse_mode="HTML",
+            )
+            return
+        if access_status != APPROVED:
+            await message.answer(
+                f"{marks(settings).wait} <b>Запрос принят</b>\n\n"
+                "После одобрения администратора снова откройте /start.",
+                parse_mode="HTML",
+            )
+            return
+        user = await get_approved_telegram_user(
+            session,
+            message.from_user.id,
+            settings.admin_id_set,
+        )
+        if user is None:
+            await message.answer(
+                f"{marks(settings).warn} Доступ не активен. Обратитесь к администратору.",
+                parse_mode="HTML",
+            )
+            return
+        await UserRepository(session).touch(
+            user,
+            username=message.from_user.username,
+        )
+        await session.commit()
+        is_new = False
+    else:
+        user, is_new = await _ensure_user(session, message)
+
+    await seed_networks(session, settings)
 
     payload = ""
     if message.text and " " in message.text:
@@ -236,15 +330,16 @@ async def cmd_start(
 
         if not isinstance(invoice_service, InvoiceService):
             invoice_service = InvoiceService(
-                session, wallet_service, balance_service, check_service  # type: ignore[arg-type]
+                session,
+                wallet_service,
+                balance_service,
+                check_service,  # type: ignore[arg-type]
+                settings,
             )
         await show_invoice(
             message, session, settings, invoice_service, payload.split("_", 1)[1]
         )
         return
-
-    # CryptoBot: create wallet first, then hero setup card for new users
-    await wallet_service.ensure_user_wallet(user)
 
     p = await prefs.get(message.from_user.id)
     force_setup = payload.lower() in {"setup", "onboard", "welcome"}
@@ -417,7 +512,7 @@ async def cmd_checks(message: Message, settings: Settings) -> None:
     from app.bot.keyboards.menus import checks_hub_kb
     from app.bot.render_async import banner_png
 
-    png = await banner_png(title="Чеки NoriX", kind="checks")
+    png = await banner_png(title="Чеки NORI", kind="checks")
     await message.answer_photo(
         BufferedInputFile(png, filename="norix_checks.png"),
         caption=texts.checks_hub(settings),

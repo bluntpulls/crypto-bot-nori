@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+
+def _state(value: object | None) -> str:
+    if value is None:
+        return ""
+    return str(getattr(value, "value", value))
+
+
+def reviewed_withdrawal_display_status(
+    review_status: object | None,
+    operation_status: object | None,
+    transaction_status: object | None = None,
+) -> str:
+    review = _state(review_status)
+    operation = _state(operation_status)
+    transaction = _state(transaction_status)
+
+    if review == "pending_review":
+        return "pending_review"
+    if review == "rejected":
+        return "rejected"
+    if operation == "uncertain":
+        return "uncertain"
+    if operation == "succeeded" or transaction == "confirmed":
+        return "completed"
+    if operation == "failed" or transaction == "failed":
+        return "failed"
+    if operation == "cancelled" or transaction == "cancelled":
+        return "cancelled"
+    if transaction in {"pending", "confirming"} and review in {
+        "approved",
+        "legacy_confirmed",
+    }:
+        return "processing"
+    if review in {"approved", "legacy_confirmed"}:
+        return "approved"
+    return operation or transaction or "unknown"
+
+
+def deposit_display_status(
+    transaction_status: object | None,
+    ledger_status: object | None,
+) -> str:
+    transaction = _state(transaction_status)
+    ledger = _state(ledger_status)
+
+    if ledger == "credited":
+        return "completed"
+    if ledger == "review_required":
+        return "review_required"
+    if ledger in {"reversed", "reorged"}:
+        return "reversed"
+    if transaction == "confirmed" and ledger == "pending":
+        return "awaiting_credit"
+    return transaction or ledger or "unknown"

@@ -79,6 +79,7 @@ class ServicesMiddleware(BaseMiddleware):
                 data["wallet_service"],
                 data["balance_service"],
                 data["check_service"],
+                self.settings,
             )
             from app.services.prefs_service import PrefsService
 

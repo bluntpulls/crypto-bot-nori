@@ -85,6 +85,26 @@ body {
 
 .hidden { display: none !important; }
 
+.deposit-list {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+.deposit-list li {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.deposit-list strong { color: var(--text); }
+.deposit-list code { font-size: 10px; }
+
 .view {
   animation: rise 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -336,6 +356,53 @@ body {
   line-height: 1.5; font-weight: 600; text-align: center;
 }
 
+.history-filters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.wallets-list { display: grid; gap: 10px; margin-bottom: 16px; }
+.wallet-card {
+  display: grid; gap: 10px; padding: 14px;
+  border: 1px solid var(--line); border-radius: 16px;
+  background: var(--glass);
+}
+.wallet-card-head, .wallet-card-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.wallet-card-name { font-weight: 800; overflow-wrap: anywhere; }
+.wallet-card-route, .wallet-summary { color: var(--muted); font-size: 12px; }
+.wallet-card-address {
+  overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; color: var(--muted);
+}
+.wallet-card-actions { justify-content: flex-start; }
+.wallet-card-actions button {
+  min-height: 38px; padding: 0 12px; border: 1px solid var(--line);
+  border-radius: 12px; background: rgba(124, 255, 178, 0.08);
+  color: var(--mint); font: inherit; font-size: 12px; font-weight: 800;
+}
+.wallet-card-actions input {
+  min-width: 0; flex: 1; min-height: 38px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: rgba(0, 0, 0, 0.35); color: var(--text);
+  font: inherit; font-size: 13px;
+}
+.wallet-create h2 { margin: 0 0 8px; font-size: 18px; }
+.wallet-create .meta { line-height: 1.45; margin: 0 0 14px; }
+.field select {
+  border: 1px solid var(--line); background: rgba(0, 0, 0, 0.35);
+  border-radius: 14px; min-height: 50px; padding: 0 14px;
+  font-size: 15px; color: var(--text); outline: none;
+  font-family: inherit; font-weight: 700; width: 100%;
+}
+.field select:focus {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 3px rgba(124, 255, 178, 0.15);
+}
+
 .skeleton {
   height: 56px; border-radius: 14px; margin: 8px 0;
   background: linear-gradient(90deg, rgba(255,255,255,0.03), rgba(124,255,178,0.08), rgba(255,255,255,0.03));
@@ -420,6 +487,30 @@ body {
   border-radius: var(--radius);
   padding: 16px;
   box-shadow: var(--shadow);
+}
+.quote-review {
+  margin-top: 14px;
+  line-height: 1.5;
+}
+.quote-review h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+.quote-review p {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.quote-review-status {
+  color: var(--warn);
+  font-weight: 700;
+}
+.quote-review .btn + .btn {
+  margin-top: 8px;
+}
+.btn.secondary {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--line-strong);
+  color: var(--cream);
 }
 .check-create { margin-bottom: 8px; }
 .check-create-title {
@@ -583,7 +674,7 @@ body {
   left: 0; right: 0; bottom: 0;
   z-index: 50;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 2px;
   padding: 8px 8px calc(8px + var(--safe-b));
   background: rgba(6, 10, 12, 0.88);
