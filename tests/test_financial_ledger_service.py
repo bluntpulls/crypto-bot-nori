@@ -2350,6 +2350,9 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0056_testnet_deposit_ledger",
             "0057_testnet_deposit_guard",
             "0059_wallet_scan_bootstrap",
+            "0060_admin_withdrawal_review",
+            "0061_review_guard",
+            "0062_check_reviewed_claims",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"

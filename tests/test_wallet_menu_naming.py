@@ -662,6 +662,11 @@ async def test_receive_card_uses_selected_wallet_balance_and_history(
         "app.bot.receive_card.render_receive_qr",
         lambda **_: b"qr",
     )
+    monkeypatch.setattr(
+        menu,
+        "available_wallet_routes",
+        lambda *_args: [(network, network.tokens[0])],
+    )
 
     await menu._present_receive(
         callback,

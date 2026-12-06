@@ -264,7 +264,7 @@ async def test_miniapp_history_shows_uncertain_status_for_existing_transaction(
         "list_for_user",
         list_transactions,
     )
-    dependencies.session.scalars.side_effect = [[], []]
+    dependencies.session.scalars.side_effect = [[], [], []]
     dependencies.session.execute.side_effect = [
         [(operation, quote, network, token, transaction, wallet)],
         [],
