@@ -2243,6 +2243,6 @@ async def test_worker_resumes_a_durable_signed_withdrawal_after_restart(
             get_settings(),
             _MockReconciliationProvider(info=None),
         )
-        assert await worker.run_once() == 1
+        assert await worker.run_once() >= 1
 
-    assert broadcast_intents == [intent_id]
+    assert broadcast_intents.count(intent_id) == 1

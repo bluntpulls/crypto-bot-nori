@@ -189,7 +189,9 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
     token = SimpleNamespace(symbol="USDT")
     wallet = SimpleNamespace(id=7, label="Primary")
     tron_intent = (
-        SimpleNamespace(status=tron_status) if tron_status is not None else None
+        SimpleNamespace(status=tron_status, transaction_id=None)
+        if tron_status is not None
+        else None
     )
 
     async def no_transactions(*_args, **_kwargs):
