@@ -124,6 +124,50 @@ class Settings(BaseSettings):
         default="",
         alias="TRON_MAINNET_SECONDARY_PROVIDER_ID",
     )
+    ethereum_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="ETHEREUM_MAINNET_RPC_URL",
+    )
+    ethereum_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="ETHEREUM_MAINNET_SECONDARY_RPC_URL",
+    )
+    bsc_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="BSC_MAINNET_RPC_URL",
+    )
+    bsc_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="BSC_MAINNET_SECONDARY_RPC_URL",
+    )
+    polygon_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="POLYGON_MAINNET_RPC_URL",
+    )
+    polygon_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="POLYGON_MAINNET_SECONDARY_RPC_URL",
+    )
+    solana_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="SOLANA_MAINNET_RPC_URL",
+    )
+    solana_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="SOLANA_MAINNET_SECONDARY_RPC_URL",
+    )
+    mainnet_rpc_timeout_seconds: float = Field(
+        default=10.0,
+        ge=0.5,
+        le=30.0,
+        alias="MAINNET_RPC_TIMEOUT_SECONDS",
+    )
+    mainnet_rpc_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=3,
+        alias="MAINNET_RPC_MAX_RETRIES",
+    )
     treasury_tron_mainnet_address: str = Field(
         default="",
         alias="TREASURY_TRON_MAINNET_ADDRESS",
@@ -625,6 +669,40 @@ class Settings(BaseSettings):
             raise ValueError("TRON Mainnet RPC URLs must use explicit HTTPS endpoints")
         return endpoint.rstrip("/")
 
+    @field_validator(
+        "ethereum_mainnet_rpc_url",
+        "ethereum_mainnet_secondary_rpc_url",
+        "bsc_mainnet_rpc_url",
+        "bsc_mainnet_secondary_rpc_url",
+        "polygon_mainnet_rpc_url",
+        "polygon_mainnet_secondary_rpc_url",
+        "solana_mainnet_rpc_url",
+        "solana_mainnet_secondary_rpc_url",
+        mode="before",
+    )
+    @classmethod
+    def _validate_evm_solana_mainnet_rpc_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str) or len(value) > 2048:
+            raise ValueError("Mainnet RPC URLs must be explicit HTTPS endpoints")
+        endpoint = value.strip()
+        try:
+            parsed = urlsplit(endpoint)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("Mainnet RPC URLs must be explicit HTTPS endpoints") from exc
+        if (
+            parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or port not in (None, 443)
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+        ):
+            raise ValueError("Mainnet RPC URLs must be explicit HTTPS endpoints")
+        return endpoint
+
     @property
     def admin_id_set(self) -> set[int]:
         if not self.admin_ids.strip():
@@ -671,6 +749,32 @@ class Settings(BaseSettings):
             raise ValueError(f"RPC URL for {network_key} is not configured")
         assert_testnet_rpc_endpoint(network_key, url)
         return url
+
+    def mainnet_rpc_urls_for(self, network_key: str) -> tuple[str, ...]:
+        settings_by_network = {
+            "ethereum": (
+                self.ethereum_mainnet_rpc_url,
+                self.ethereum_mainnet_secondary_rpc_url,
+            ),
+            "bsc": (self.bsc_mainnet_rpc_url, self.bsc_mainnet_secondary_rpc_url),
+            "polygon": (
+                self.polygon_mainnet_rpc_url,
+                self.polygon_mainnet_secondary_rpc_url,
+            ),
+            "solana": (
+                self.solana_mainnet_rpc_url,
+                self.solana_mainnet_secondary_rpc_url,
+            ),
+        }
+        endpoints = settings_by_network.get(network_key)
+        if endpoints is None:
+            raise ValueError(f"Mainnet RPC access is not available for {network_key}")
+        primary, secondary = (
+            endpoint.get_secret_value().strip() for endpoint in endpoints
+        )
+        if secondary and not primary:
+            raise ValueError(f"Primary Mainnet RPC URL is required for {network_key}")
+        return tuple(endpoint for endpoint in (primary, secondary) if endpoint)
 
 
 @lru_cache

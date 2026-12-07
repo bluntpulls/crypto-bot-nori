@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from app.core.tron_mainnet import (
+    TRON_MAINNET_USDT_CONTRACT,
+    TRON_MAINNET_USDT_DECIMALS,
+)
+
+OperationalStatus = Literal["disabled", "enabled"]
+
+
+@dataclass(frozen=True)
+class MainnetAssetRoute:
+    network_key: str
+    symbol: str
+    kind: Literal["native", "token"]
+    contract_or_mint: str | None
+    decimals: int
+    minimum_withdrawal_base_units: int | None
+    minimum_deposit_base_units: int | None
+    fee_policy: str | None
+    confirmation_threshold: int | None
+    operational_status: OperationalStatus
+
+    @property
+    def production_ready(self) -> bool:
+        return (
+            self.operational_status == "enabled"
+            and self.decimals >= 0
+            and (self.kind == "native" or bool(self.contract_or_mint))
+            and self.minimum_withdrawal_base_units is not None
+            and self.minimum_withdrawal_base_units > 0
+            and self.minimum_deposit_base_units is not None
+            and self.minimum_deposit_base_units > 0
+            and bool(self.fee_policy)
+            and self.confirmation_threshold is not None
+            and self.confirmation_threshold > 0
+        )
+
+    @property
+    def missing_requirements(self) -> tuple[str, ...]:
+        missing: list[str] = []
+        if self.operational_status != "enabled":
+            missing.append("route is disabled")
+        if self.decimals < 0:
+            missing.append("decimal precision")
+        if self.kind == "token" and not self.contract_or_mint:
+            missing.append("contract or mint address")
+        if (
+            self.minimum_withdrawal_base_units is None
+            or self.minimum_withdrawal_base_units <= 0
+        ):
+            missing.append("minimum withdrawal")
+        if (
+            self.minimum_deposit_base_units is None
+            or self.minimum_deposit_base_units <= 0
+        ):
+            missing.append("minimum deposit")
+        if not self.fee_policy:
+            missing.append("fee policy")
+        if (
+            self.confirmation_threshold is None
+            or self.confirmation_threshold <= 0
+        ):
+            missing.append("confirmation threshold")
+        if not self.production_ready:
+            missing.extend(
+                (
+                    "network-specific signing service",
+                    "approved-operation broadcaster",
+                    "ledger reservation and recovery verification",
+                )
+            )
+        return tuple(missing)
+
+
+MAINNET_ASSET_REGISTRY = (
+    MainnetAssetRoute(
+        network_key="ethereum",
+        symbol="ETH",
+        kind="native",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="bsc",
+        symbol="BNB",
+        kind="native",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="polygon",
+        symbol="POL",
+        kind="native",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="tron_mainnet",
+        symbol="TRX",
+        kind="native",
+        contract_or_mint=None,
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="tron_mainnet",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint=TRON_MAINNET_USDT_CONTRACT,
+        decimals=TRON_MAINNET_USDT_DECIMALS,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="solana",
+        symbol="SOL",
+        kind="native",
+        contract_or_mint=None,
+        decimals=9,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+)
+
+
+def assets_for_network(network_key: str) -> tuple[MainnetAssetRoute, ...]:
+    return tuple(
+        route
+        for route in MAINNET_ASSET_REGISTRY
+        if route.network_key == network_key
+    )
