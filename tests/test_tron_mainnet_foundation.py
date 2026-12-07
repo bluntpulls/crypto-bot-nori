@@ -10,6 +10,7 @@ from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
     TronMainnetIdentityError,
+    is_tron_mainnet_network,
     validate_mainnet_usdt_identity,
 )
 from app.core.tron_trc20 import (
@@ -69,9 +70,51 @@ def test_mainnet_usdt_identity_requires_exact_disabled_configuration() -> None:
             validate()
 
 
-def test_mainnet_identity_has_no_registered_runtime_adapter() -> None:
-    with pytest.raises(ValueError, match="does not have a numeric chain ID"):
+def test_mainnet_identity_has_read_only_runtime_adapter_only_in_mainnet_mode() -> None:
+    settings = get_settings().model_copy(
+        update={
+            "network_mode": "mainnet",
+            "tron_mainnet_rpc_url": "https://api.trongrid.io",
+            "tron_mainnet_secondary_rpc_url": "https://tron-secondary.example",
+        }
+    )
+    adapter = AdapterRegistry(settings).get(TRON_MAINNET_NETWORK_KEY, None, "TRX")
+    assert adapter.network_key == TRON_MAINNET_NETWORK_KEY
+    assert not hasattr(adapter, "send_transaction")
+
+    with pytest.raises(ValueError, match="Mainnet mode"):
         AdapterRegistry(get_settings()).get(TRON_MAINNET_NETWORK_KEY, None, "TRX")
+
+
+def test_tron_mainnet_network_identity_is_distinct_from_shasta() -> None:
+    assert is_tron_mainnet_network(
+        type(
+            "Network",
+            (),
+            {
+                "key": "tron_mainnet",
+                "network_family": "tron",
+                "chain_id": None,
+                "native_symbol": "TRX",
+                "is_testnet": False,
+            },
+        )()
+    )
+    for values in (
+        {"key": "tron_shasta", "is_testnet": True},
+        {"key": "tron_mainnet", "is_testnet": True},
+        {"key": "tron_mainnet", "chain_id": 1},
+        {"key": "tron_mainnet", "native_symbol": "USDT"},
+    ):
+        base = {
+            "key": "tron_mainnet",
+            "network_family": "tron",
+            "chain_id": None,
+            "native_symbol": "TRX",
+            "is_testnet": False,
+        }
+        base.update(values)
+        assert not is_tron_mainnet_network(type("Network", (), base)())
 
 
 def test_trc20_transfer_calldata_uses_canonical_address_and_exact_uint256() -> None:

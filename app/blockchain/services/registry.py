@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.blockchain.adapters.ethereum_mainnet_withdrawal import (
+    EthereumMainnetWithdrawalAdapter,
+)
 from app.blockchain.adapters.evm import (
     ArbitrumAdapter,
     BaseAdapter,
@@ -12,14 +15,13 @@ from app.blockchain.adapters.evm import (
     EvmAdapter,
     PolygonAdapter,
 )
-from app.blockchain.adapters.ethereum_mainnet_withdrawal import (
-    EthereumMainnetWithdrawalAdapter,
-)
 from app.blockchain.adapters.solana import SolanaAdapter
 from app.blockchain.adapters.tron import TronAdapter
+from app.blockchain.adapters.tron_mainnet_wallet import TronMainnetWalletAdapter
 from app.core.config import Settings
 from app.core.mainnet_networks import evm_mainnet_identity
 from app.core.rpc_policy import TESTNET_CHAIN_IDS
+from app.core.tron_mainnet import TRON_MAINNET_NETWORK_KEY
 
 _EVM_TYPES: dict[str, type[EvmAdapter]] = {
     "ethereum": EthereumAdapter,
@@ -48,6 +50,12 @@ def build_adapter(
             settings,
             network_key=rpc_network_key,
         )
+    if network_key == TRON_MAINNET_NETWORK_KEY:
+        if chain_id is not None or native_symbol.upper() != "TRX":
+            raise ValueError("Invalid TRON Mainnet network identity")
+        if settings.is_testnet:
+            raise ValueError("TRON Mainnet adapter requires Mainnet mode")
+        return TronMainnetWalletAdapter.from_settings(settings)
     if network_key not in TESTNET_CHAIN_IDS or TESTNET_CHAIN_IDS[network_key] != chain_id:
         raise ValueError(f"Invalid testnet chain identity for '{network_key}'")
     rpc = settings.rpc_for(network_key)
@@ -81,9 +89,11 @@ class AdapterRegistry:
         self._cache: dict[str, Any] = {}
 
     def get(self, network_key: str, chain_id: int | None, native_symbol: str) -> Any:
-        if network_key == "tron_shasta":
+        if network_key in {"tron_shasta", TRON_MAINNET_NETWORK_KEY}:
             if chain_id is not None or native_symbol.upper() != "TRX":
-                raise ValueError("Invalid TRON Shasta network identity")
+                raise ValueError(f"Invalid {network_key} network identity")
+            if network_key == TRON_MAINNET_NETWORK_KEY and self.settings.is_testnet:
+                raise ValueError("TRON Mainnet adapter requires Mainnet mode")
         elif chain_id is None:
             raise ValueError(f"Network '{network_key}' does not have a numeric chain ID")
         if chain_id is None:

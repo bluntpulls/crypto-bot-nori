@@ -316,7 +316,7 @@ def asset_route_identity_matches(
         return kind_value == "native" and contract_address is None
     return (
         route.kind == "token"
-        and kind_value == "erc20"
+        and kind_value in {"erc20", "trc20"}
         and bool(route.contract_or_mint)
         and bool(contract_address)
         and route.contract_or_mint.lower() == contract_address.lower()

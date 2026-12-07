@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.api.routes import wallets as wallets_api
+from app.core.config import get_settings
+from app.core.tron_mainnet import TRON_MAINNET_USDT_CONTRACT
 from app.database.enums import AssetKind, UserStatus, WalletMode
 from app.database.models import User, Wallet
 from app.services import wallet_service as wallet_service_module
@@ -260,6 +262,60 @@ def test_mainnet_wallet_routes_use_mainnet_rpc_and_configured_asset_identity(
     settings.mainnet_rpc_urls_for.assert_called_once_with(rpc_key)
     settings.rpc_for.assert_not_called()
     adapters.get.assert_called_once_with(network_key, chain_id, native_symbol)
+
+
+def test_tron_mainnet_wallet_routes_require_exact_mainnet_assets_and_both_rpcs() -> None:
+    network = SimpleNamespace(
+        id=91,
+        key="tron_mainnet",
+        name="TRON Mainnet",
+        network_family="tron",
+        chain_id=None,
+        native_symbol="TRX",
+        is_testnet=False,
+        is_active=True,
+        tokens=[
+            _token(91, "TRX", decimals=6),
+            _token(
+                92,
+                "USDT",
+                AssetKind.TRC20,
+                contract=TRON_MAINNET_USDT_CONTRACT,
+                decimals=6,
+            ),
+            _token(
+                93,
+                "USDT",
+                AssetKind.TRC20,
+                contract="TwrongContract",
+                decimals=6,
+            ),
+        ],
+    )
+    adapter = MagicMock()
+    adapter.get_balance = AsyncMock()
+    adapter.get_token_balance = AsyncMock()
+    adapter.validate_address = MagicMock(side_effect=lambda address: address)
+    adapters = MagicMock()
+    adapters.get.return_value = adapter
+    settings = get_settings().model_copy(
+        update={
+            "network_mode": "mainnet",
+            "tron_mainnet_rpc_url": "https://api.trongrid.io",
+            "tron_mainnet_secondary_rpc_url": "https://tron-secondary.example",
+        }
+    )
+
+    routes = available_wallet_routes([network], settings, adapters)
+
+    assert [(route.key, token.symbol) for route, token in routes] == [
+        ("tron_mainnet", "TRX"),
+        ("tron_mainnet", "USDT"),
+    ]
+    adapters.get.assert_called_once_with("tron_mainnet", None, "TRX")
+
+    settings.tron_mainnet_secondary_rpc_url = ""
+    assert available_wallet_routes([network], settings, adapters) == []
 
 
 def test_wallet_routes_include_shasta_native_trx_but_not_tron_mainnet() -> None:

@@ -70,3 +70,13 @@ def validate_mainnet_usdt_identity(
     )
     if network_active or token_active:
         raise TronMainnetIdentityError("TRON Mainnet execution and monitoring remain disabled")
+
+
+def is_tron_mainnet_network(network: object) -> bool:
+    return (
+        getattr(network, "key", None) == TRON_MAINNET_NETWORK_KEY
+        and getattr(network, "network_family", None) == "tron"
+        and getattr(network, "chain_id", None) is None
+        and getattr(network, "native_symbol", "").upper() == "TRX"
+        and getattr(network, "is_testnet", True) is False
+    )

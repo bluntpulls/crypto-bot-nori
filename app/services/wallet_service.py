@@ -19,6 +19,10 @@ from app.core.mainnet_networks import (
     is_evm_mainnet_network,
 )
 from app.core.security import KeyVault
+from app.core.tron_mainnet import (
+    TRON_MAINNET_NETWORK_KEY,
+    is_tron_mainnet_network,
+)
 from app.database.enums import AssetKind, UserStatus, WalletMode
 from app.database.models import SupportedNetwork, SupportedToken, User, Wallet, WalletAddress
 from app.database.repositories import AuditRepository, NetworkRepository, WalletRepository
@@ -43,18 +47,26 @@ def available_wallet_routes(
 ) -> list[tuple[SupportedNetwork, SupportedToken]]:
     routes = []
     for network in networks:
+        tron_mainnet = network.key == TRON_MAINNET_NETWORK_KEY
         if (
             not network.is_active
             or network.is_testnet != settings.is_testnet
             or network.network_family not in {"evm", "solana", "tron"}
             or (
                 network.network_family == "tron"
-                and (network.key != "tron_shasta" or network.chain_id is not None)
+                and (
+                    network.key not in {"tron_shasta", TRON_MAINNET_NETWORK_KEY}
+                    or network.chain_id is not None
+                )
             )
             or (
                 network.network_family != "tron"
                 and network.chain_id is None
             )
+        ):
+            continue
+        if tron_mainnet and (
+            settings.is_testnet or not is_tron_mainnet_network(network)
         ):
             continue
         try:
@@ -65,16 +77,34 @@ def available_wallet_routes(
                 rpc_urls = settings.mainnet_rpc_urls_for(mainnet_identity[0])
                 if not rpc_urls:
                     continue
+                adapter = adapters.get(
+                    network.key,
+                    network.chain_id,
+                    network.native_symbol,
+                )
+            elif tron_mainnet:
+                if not settings.tron_mainnet_rpc_url or not settings.tron_mainnet_secondary_rpc_url:
+                    continue
+                adapter = adapters.get(
+                    network.key,
+                    network.chain_id,
+                    network.native_symbol,
+                )
             else:
                 rpc_url = settings.rpc_for(network.key)
-            adapter = adapters.get(
-                network.key,
-                network.chain_id,
-                network.native_symbol,
-            )
+                adapter = adapters.get(
+                    network.key,
+                    network.chain_id,
+                    network.native_symbol,
+                )
         except (KeyError, ValueError):
             continue
-        if (
+        if tron_mainnet:
+            if not callable(getattr(adapter, "get_balance", None)) or not callable(
+                getattr(adapter, "get_token_balance", None)
+            ):
+                continue
+        elif (
             (
                 mainnet_identity is None
                 and not rpc_url
@@ -107,7 +137,7 @@ def available_wallet_routes(
             elif token.kind == AssetKind.TRC20:
                 if (
                     network.network_family != "tron"
-                    or network.key != "tron_shasta"
+                    or network.key not in {"tron_shasta", TRON_MAINNET_NETWORK_KEY}
                     or not token.contract_address
                     or not callable(getattr(adapter, "get_token_balance", None))
                 ):
@@ -121,6 +151,19 @@ def available_wallet_routes(
             if mainnet_identity is not None:
                 asset_route = asset_route_for(
                     mainnet_identity[0],
+                    token.symbol,
+                    settings,
+                )
+                if not asset_route_identity_matches(
+                    asset_route,
+                    kind=token.kind,
+                    contract_address=token.contract_address,
+                    decimals=token.decimals,
+                ):
+                    continue
+            elif tron_mainnet:
+                asset_route = asset_route_for(
+                    network.key,
                     token.symbol,
                     settings,
                 )

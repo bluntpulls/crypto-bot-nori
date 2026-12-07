@@ -160,6 +160,7 @@ class TronMainnetReadOnlyProvider:
             "wallet/getaccount",
             "wallet/getchainparameters",
             "walletsolidity/getaccount",
+            "walletsolidity/getcontract",
             "walletsolidity/triggerconstantcontract",
         }:
             raise ValueError("Unsupported read-only TRON resource method")
@@ -455,6 +456,11 @@ class TronMainnetProviderPair:
         primary_transport: httpx.AsyncBaseTransport | None = None,
         secondary_transport: httpx.AsyncBaseTransport | None = None,
     ) -> TronMainnetProviderPair:
+        primary_host = urlsplit(settings.tron_mainnet_rpc_url).hostname
+        if primary_host is None or primary_host.lower().rstrip(".") != "api.trongrid.io":
+            raise ValueError(
+                "TRON Mainnet primary RPC must use the official TronGrid Mainnet identity endpoint"
+            )
         return cls(
             TronMainnetReadOnlyProvider.from_settings(
                 settings,
