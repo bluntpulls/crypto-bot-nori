@@ -30,6 +30,16 @@ USDT or USDC contract, non-empty on-chain code, and the expected six decimals. C
 are not supplied by defaults and are never inferred from another network. These read-only
 operations do not enable deposit credits or withdrawals.
 
+Migration `0063_ethereum_mainnet` seeds an inactive Ethereum Mainnet network and inactive ETH,
+USDT, and USDC asset records; token contracts and confirmation policy remain unset. The existing
+deposit watcher now recognizes only the `ethereum_mainnet` / chain ID `1` identity, persists
+detected native and explicitly configured ERC-20 events, and rechecks successful receipts against
+the exact recipient, amount, token contract, event index, and canonical block before confirming.
+Persisted observations are rechecked after restarts, and pending Mainnet deposits are checked for
+reorganizations. A missing/zero confirmation threshold cannot confirm a deposit. This is still
+observation and confirmation only: the ledger-credit worker intentionally remains testnet-only,
+so no Ethereum Mainnet deposit becomes available or withdrawable from this stage.
+
 The shared `BalanceService` can append live Ethereum Mainnet balance lines when an Ethereum Mainnet
 RPC endpoint is configured. Those lines use the distinct `ethereum_mainnet` key and represent
 on-chain balances only; they are not ledger available balances and cannot be used as withdrawable
@@ -47,7 +57,7 @@ RPC health results. A healthy RPC result alone cannot make a route production-re
 
 | Network | RPC and identity | Assets in registry | Signing / broadcasting / confirmations / recovery | Production status |
 |---|---|---|---|---|
-| Ethereum Mainnet | Read-only JSON-RPC; verifies chain ID `1`; configurable primary/secondary | ETH; USDT/USDC require explicit contract configuration and on-chain code/decimal verification | Mainnet signer and broadcaster are unavailable; no Mainnet deposit-credit or withdrawal settlement/recovery lifecycle | **Not ready; disabled** |
+| Ethereum Mainnet | Read-only JSON-RPC; verifies chain ID `1`; configurable primary/secondary | ETH; USDT/USDC require explicit contract configuration and on-chain code/decimal verification | Deposit observations, receipt/canonical-block confirmation, and pending-deposit reorg checks are wired; Mainnet ledger credit/reversal, signer, broadcaster, and withdrawal recovery are unavailable | **Not ready; disabled** |
 | BNB Smart Chain Mainnet | Read-only JSON-RPC; verifies chain ID `56`; configurable primary/secondary | BNB only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | Polygon Mainnet | Read-only JSON-RPC; verifies chain ID `137`; configurable primary/secondary | POL only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | TRON Mainnet | Existing paired read-only provider; validates Mainnet-only endpoints and cross-checks provider evidence | Existing configured Mainnet USDT identity; TRX transfers are not implemented | Reviewed-withdrawal reservation checks, external signer/broadcaster HTTP transports, persisted signed payloads, solidified confirmation, settlement, and restart reconciliation are wired for USDT; external services and credentials are not configured | **Not ready; disabled** |
@@ -96,6 +106,7 @@ signature and records broadcast attempts before the transport call.
 
 Mocked unit tests cover JSON-RPC identity checks, wrong-network rejection, read-only method
 allowlisting, health checks, bounded retry-after handling, explicit-provider failover, Ethereum
-balance and fee parsing, token code/decimal checks, and transaction receipt identity. CI runs
-against disposable PostgreSQL; no live Mainnet provider was configured or health-checked here.
-No production database was modified.
+balance and fee parsing, token code/decimal checks, transaction receipt identity, deposit
+confirmation thresholds, and receipt-verified native/token observations. CI runs against
+disposable PostgreSQL; no live Mainnet provider was configured or health-checked here. No
+production database was modified.

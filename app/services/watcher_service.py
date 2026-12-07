@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from aiogram import Bot
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.blockchain.adapters.ethereum_mainnet import EthereumMainnetProvider
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.financial_execution import FinancialExecutionDisabledError
@@ -54,6 +55,7 @@ class WatcherService:
         self._verified_evm_networks: set[
             tuple[str, int | None, str | None]
         ] = set()
+        self._ethereum_mainnet_provider: EthereumMainnetProvider | None = None
 
     async def run_once(self) -> None:
         self._verified_evm_networks = set()
@@ -103,6 +105,25 @@ class WatcherService:
             raise RuntimeError("EVM adapter cannot verify its RPC chain identity")
         await verify_network_identity()
         verified_networks.add(identity)
+
+    def _adapter_for_network(self, network: SupportedNetwork) -> object:
+        if network.key != "ethereum_mainnet":
+            return self.adapters.get(
+                network.key,
+                network.chain_id,
+                network.native_symbol,
+            )
+        if (
+            network.is_testnet
+            or network.network_family != "evm"
+            or network.chain_id != 1
+        ):
+            raise RuntimeError("Ethereum Mainnet network identity is invalid")
+        provider = getattr(self, "_ethereum_mainnet_provider", None)
+        if provider is None:
+            provider = EthereumMainnetProvider.from_settings(self.settings)
+            self._ethereum_mainnet_provider = provider
+        return provider
 
     async def _credit_confirmed_deposits(self, session: AsyncSession) -> None:
         deposits = list(
@@ -226,7 +247,8 @@ class WatcherService:
 
     async def _scan_address(self, session: AsyncSession, wa: WalletAddress) -> None:
         network = wa.network
-        if not network.is_active or not network.is_testnet:
+        is_ethereum_mainnet = network.key == "ethereum_mainnet"
+        if not network.is_active or (not network.is_testnet and not is_ethereum_mainnet):
             return
         scan_state = getattr(wa, "deposit_scan_state", "legacy")
         checkpoint = wa.last_scanned_block
@@ -273,7 +295,7 @@ class WatcherService:
         elif scan_state not in {"bootstrapping", "active"}:
             raise RuntimeError(f"Unknown deposit scan state: {scan_state}")
 
-        adapter = self.adapters.get(network.key, network.chain_id, network.native_symbol)
+        adapter = self._adapter_for_network(network)
         await self._verify_network_identity(network, adapter)
         latest = await adapter.get_latest_block()
         if isinstance(latest, bool) or not isinstance(latest, int) or latest < 0:
@@ -578,7 +600,13 @@ class WatcherService:
                     Transaction.network_id == SupportedNetwork.id,
                 )
                 .where(
-                    SupportedNetwork.is_testnet.is_(True),
+                    or_(
+                        SupportedNetwork.is_testnet.is_(True),
+                        and_(
+                            SupportedNetwork.key == "ethereum_mainnet",
+                            Transaction.direction == TxDirection.DEPOSIT,
+                        ),
+                    ),
                     Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
                     Transaction.tx_hash.is_not(None),
                 )
@@ -589,7 +617,7 @@ class WatcherService:
             network = await session.get(SupportedNetwork, tx.network_id)
             if network is None or not tx.tx_hash:
                 continue
-            adapter = self.adapters.get(network.key, network.chain_id, network.native_symbol)
+            adapter = self._adapter_for_network(network)
             await self._verify_network_identity(network, adapter)
             if network.network_family == "tron" and tx.tx_expiration_ms is not None:
                 info = await adapter.reconcile_transaction(
@@ -637,6 +665,36 @@ class WatcherService:
                             quote_id=str(tx.transfer_quote_id),
                         )
                 continue
+            if (
+                network.key == "ethereum_mainnet"
+                and tx.direction == TxDirection.DEPOSIT
+                and info.status == "success"
+            ):
+                deposit = await session.scalar(
+                    select(Deposit).where(Deposit.transaction_id == tx.id)
+                )
+                token = (
+                    await session.get(SupportedToken, tx.token_id)
+                    if tx.token_id is not None
+                    else None
+                )
+                if deposit is None or token is None:
+                    raise RuntimeError(
+                        "Ethereum Mainnet deposit is missing its persisted asset identity"
+                    )
+                if not await self._verify_ethereum_mainnet_deposit(
+                    adapter,
+                    tx,
+                    deposit,
+                    token,
+                ):
+                    tx.confirmations = 0
+                    tx.status = TxStatus.CONFIRMING
+                    tx.error_message = (
+                        "Ethereum Mainnet deposit did not pass receipt verification"
+                    )
+                    continue
+                tx.error_message = None
             tx.confirmations = info.confirmations
             if info.block_number is not None:
                 tx.block_number = info.block_number
@@ -672,7 +730,8 @@ class WatcherService:
             elif info.status == "success" and (
                 info.finalized
                 if network.network_family == "solana"
-                else info.confirmations >= network.confirmations
+                else network.confirmations > 0
+                and info.confirmations >= network.confirmations
             ):
                 tx.status = TxStatus.CONFIRMED
             elif info.status == "success":
@@ -744,13 +803,72 @@ class WatcherService:
                     quote_id=str(tx.transfer_quote_id),
             )
 
+    @staticmethod
+    async def _verify_ethereum_mainnet_deposit(
+        adapter: object,
+        transaction: Transaction,
+        deposit: Deposit,
+        token: SupportedToken,
+    ) -> bool:
+        amount = Decimal(transaction.amount)
+        if (
+            not transaction.tx_hash
+            or not transaction.to_address
+            or not amount.is_finite()
+            or amount <= 0
+            or not 0 <= token.decimals <= 18
+        ):
+            raise ValueError("Persisted Ethereum Mainnet deposit amount is invalid")
+        amount_base_units = amount.scaleb(token.decimals)
+        if amount_base_units != amount_base_units.to_integral_value():
+            raise ValueError(
+                "Persisted Ethereum Mainnet deposit exceeds asset precision"
+            )
+        if transaction.event_index == -1:
+            if token.kind != AssetKind.NATIVE or deposit.contract_address is not None:
+                return False
+            verify_event = getattr(adapter, "verify_native_transfer_event", None)
+            if not callable(verify_event):
+                raise RuntimeError("Ethereum Mainnet adapter cannot verify native deposits")
+            return await verify_event(
+                transaction_hash=transaction.tx_hash,
+                recipient=transaction.to_address,
+                amount_wei=int(amount_base_units),
+                expected_block_hash=transaction.block_hash,
+            )
+        if (
+            transaction.event_index < 0
+            or token.kind != AssetKind.ERC20
+            or not token.contract_address
+            or deposit.contract_address is None
+            or deposit.contract_address.lower() != token.contract_address.lower()
+        ):
+            return False
+        verify_event = getattr(adapter, "verify_token_transfer_event", None)
+        if not callable(verify_event):
+            raise RuntimeError("Ethereum Mainnet adapter cannot verify token deposits")
+        return await verify_event(
+            transaction_hash=transaction.tx_hash,
+            event_index=transaction.event_index,
+            recipient=transaction.to_address,
+            contract=token.contract_address,
+            amount_base_units=int(amount_base_units),
+            expected_block_hash=transaction.block_hash,
+        )
+
     async def _check_deposit_reorgs(self, session: AsyncSession) -> None:
         rows = await session.execute(
             select(Deposit, Transaction)
             .join(Transaction, Deposit.transaction_id == Transaction.id)
             .join(SupportedNetwork, Transaction.network_id == SupportedNetwork.id)
             .where(
-                SupportedNetwork.is_testnet.is_(True),
+                or_(
+                    SupportedNetwork.is_testnet.is_(True),
+                    and_(
+                        SupportedNetwork.key == "ethereum_mainnet",
+                        Deposit.ledger_state.in_(("pending", "review_required")),
+                    ),
+                ),
                 Transaction.direction == TxDirection.DEPOSIT,
                 Transaction.block_number.is_not(None),
                 Transaction.block_hash.is_not(None),
@@ -765,11 +883,7 @@ class WatcherService:
             network = await session.get(SupportedNetwork, transaction.network_id)
             if network is None:
                 continue
-            adapter = self.adapters.get(
-                network.key,
-                network.chain_id,
-                network.native_symbol,
-            )
+            adapter = self._adapter_for_network(network)
             await self._verify_network_identity(network, adapter)
             get_block_hash = getattr(adapter, "get_block_hash", None)
             if not callable(get_block_hash):

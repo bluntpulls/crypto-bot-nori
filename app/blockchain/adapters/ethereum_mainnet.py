@@ -49,6 +49,11 @@ class EthereumFeeEstimate:
 class EthereumMainnetProvider:
     """Read-only Ethereum Mainnet RPC operations with strict response validation."""
 
+    network_key = "ethereum_mainnet"
+    chain_id = 1
+    native_symbol = "ETH"
+    network_family = "evm"
+
     def __init__(
         self,
         rpc: MainnetReadOnlyRpcPool,
@@ -87,6 +92,13 @@ class EthereumMainnetProvider:
         result = await self.rpc.call("eth_chainId")
         if self._quantity(result, "chain ID") != 1:
             raise MainnetRpcError("ethereum", "network_mismatch")
+
+    async def verify_network_identity(self) -> None:
+        await self.verify_chain_identity()
+
+    @staticmethod
+    def validate_address(address: str) -> str:
+        return EthereumMainnetProvider._address(address)
 
     async def health_check(self) -> MainnetRpcHealth:
         return await self.rpc.health_check()

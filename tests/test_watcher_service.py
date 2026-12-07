@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,7 +13,7 @@ import app.services.watcher_service as watcher_module
 from app.api.dependencies.auth import require_operator_auth
 from app.blockchain.adapters.base import TxInfo
 from app.blockchain.adapters.evm import EvmAdapter
-from app.database.enums import TxDirection, TxStatus, UserStatus
+from app.database.enums import AssetKind, TxDirection, TxStatus, UserStatus
 from app.services.watcher_service import WatcherService
 
 
@@ -125,6 +126,128 @@ async def test_evm_watcher_verifies_rpc_chain_before_scanning() -> None:
 
     assert events[:2] == ["identity", "latest"]
     adapter.get_native_incoming.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("required_confirmations", "observed_confirmations", "expected_status"),
+    [
+        (0, 0, TxStatus.CONFIRMING),
+        (12, 11, TxStatus.CONFIRMING),
+        (12, 12, TxStatus.CONFIRMED),
+    ],
+)
+async def test_ethereum_mainnet_deposit_requires_receipt_and_positive_threshold(
+    required_confirmations,
+    observed_confirmations,
+    expected_status,
+):
+    block_hash = "ab" * 32
+    network = SimpleNamespace(
+        id=1,
+        key="ethereum_mainnet",
+        chain_id=1,
+        native_symbol="ETH",
+        network_family="evm",
+        is_testnet=False,
+        confirmations=required_confirmations,
+    )
+    token = SimpleNamespace(
+        kind=AssetKind.NATIVE,
+        decimals=18,
+        contract_address=None,
+    )
+    deposit = SimpleNamespace(contract_address=None)
+    transaction = SimpleNamespace(
+        id=7,
+        network_id=network.id,
+        token_id=1,
+        tx_hash="0x" + "cd" * 32,
+        to_address="0x" + "33" * 20,
+        amount=Decimal("1"),
+        event_index=-1,
+        block_hash=block_hash,
+        block_number=100,
+        direction=TxDirection.DEPOSIT,
+        status=TxStatus.PENDING,
+        confirmations=0,
+        transfer_quote_id=None,
+        fee_amount=None,
+        network_fee_usd=None,
+        network_fee_is_actual=False,
+        error_message=None,
+    )
+    provider = SimpleNamespace(
+        verify_network_identity=AsyncMock(),
+        get_transaction_info=AsyncMock(
+            return_value=TxInfo(
+                tx_hash=transaction.tx_hash,
+                status="success",
+                block_number=100,
+                confirmations=observed_confirmations,
+                from_address="0x" + "22" * 20,
+                to_address=transaction.to_address,
+                value_wei=10**18,
+                block_hash=block_hash,
+            )
+        ),
+        verify_native_transfer_event=AsyncMock(return_value=True),
+    )
+    watcher = WatcherService.__new__(WatcherService)
+    watcher._ethereum_mainnet_provider = provider
+    watcher._verified_evm_networks = set()
+    session = SimpleNamespace(
+        scalars=AsyncMock(side_effect=[[transaction], []]),
+        get=AsyncMock(side_effect=[network, token]),
+        scalar=AsyncMock(return_value=deposit),
+    )
+
+    await watcher._update_pending(session)
+
+    assert transaction.status == expected_status
+    provider.verify_native_transfer_event.assert_awaited_once_with(
+        transaction_hash=transaction.tx_hash,
+        recipient=transaction.to_address,
+        amount_wei=10**18,
+        expected_block_hash=block_hash,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ethereum_mainnet_token_deposit_revalidates_exact_transfer_identity():
+    contract = "0x" + "11" * 20
+    recipient = "0x" + "33" * 20
+    tx_hash = "0x" + "cd" * 32
+    block_hash = "ab" * 32
+    provider = SimpleNamespace(verify_token_transfer_event=AsyncMock(return_value=True))
+    transaction = SimpleNamespace(
+        tx_hash=tx_hash,
+        to_address=recipient,
+        amount=Decimal("2.500001"),
+        event_index=9,
+        block_hash=block_hash,
+    )
+    deposit = SimpleNamespace(contract_address=contract)
+    token = SimpleNamespace(
+        kind=AssetKind.ERC20,
+        decimals=6,
+        contract_address=contract,
+    )
+
+    assert await WatcherService._verify_ethereum_mainnet_deposit(
+        provider,
+        transaction,
+        deposit,
+        token,
+    )
+    provider.verify_token_transfer_event.assert_awaited_once_with(
+        transaction_hash=tx_hash,
+        event_index=9,
+        recipient=recipient,
+        contract=contract,
+        amount_base_units=2_500_001,
+        expected_block_hash=block_hash,
+    )
 
 
 @pytest.mark.asyncio
