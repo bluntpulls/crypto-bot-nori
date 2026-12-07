@@ -37,7 +37,7 @@ RPC health results. A healthy RPC result alone cannot make a route production-re
 | Ethereum Mainnet | Read-only JSON-RPC; verifies chain ID `1`; configurable primary/secondary | ETH only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | BNB Smart Chain Mainnet | Read-only JSON-RPC; verifies chain ID `56`; configurable primary/secondary | BNB only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | Polygon Mainnet | Read-only JSON-RPC; verifies chain ID `137`; configurable primary/secondary | POL only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
-| TRON Mainnet | Existing read-only paired provider; validates Mainnet-only endpoints and cross-checks provider evidence | TRX and existing configured Mainnet USDT identity | Typed signing, broadcasting, and reconciliation contracts exist, but no live signer or broadcaster transport is configured; fee ceilings and full accounting/recovery lifecycle are not verified for activation | **Not ready; disabled** |
+| TRON Mainnet | Existing paired read-only provider; validates Mainnet-only endpoints and cross-checks provider evidence | Existing configured Mainnet USDT identity; TRX transfers are not implemented | Reviewed-withdrawal reservation checks, external signer/broadcaster HTTP transports, persisted signed payloads, solidified confirmation, settlement, and restart reconciliation are wired for USDT; external services and credentials are not configured | **Not ready; disabled** |
 | Solana Mainnet | Read-only JSON-RPC; verifies Mainnet genesis hash; configurable primary/secondary | SOL only; no SPL mint addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 
 Every registered asset route is explicitly disabled. No minimum deposit, minimum withdrawal,
@@ -51,11 +51,30 @@ the existing TRON Mainnet USDT constant; no new token contract or mint was added
   transaction signer. Wallet signing paths can expose decrypted key material to application code,
   and there is no key-versioned, authenticated, network-specific signer service for these
   Mainnet routes. Do not use it to enable Mainnet signing.
-- The TRON Treasury signer and broadcaster define validated transport contracts, but no live
-  transports are implemented or configured. EVM and Solana do not have equivalent production
-  Mainnet signer/broadcaster integrations.
-- No Mainnet broadcast path is added. Existing reviewed withdrawal and ledger controls remain
-  testnet-only, and the global financial execution gate continues to reject execution.
+- TRON signing and broadcasting now have authenticated, single-attempt HTTPS transports. They
+  use explicit `env://NAME` credential references; other accepted secret-manager schemes need an
+  injected resolver. The signer/broadcaster services must implement the documented versioned
+  request/response contract and are not configured in this environment.
+- The TRON customer withdrawal broadcaster still requires its persisted approved intent, exact
+  signed-transaction identity, and valid ledger reservation before contacting the transport.
+  Submission uncertainty is persisted and must be reconciled using the independent solidified
+  provider pair; there are no automatic broadcast retries.
+- The global financial execution gate continues to reject signing and broadcasting. No Mainnet
+  transaction was submitted. EVM and Solana still have no production signing/broadcast lifecycle.
+- TRX native transfers are not implemented. Mainnet deposit observation, confirmation accounting,
+  reservation settlement, and restart recovery must be verified as one lifecycle before any route
+  can be enabled.
+
+The TRON signer and broadcaster endpoints are configured as HTTPS origins. Each call is a single
+POST with a bearer credential resolved from the configured secret reference, an
+`Idempotency-Key`, and `X-NORI-Protocol-Version: 1`. The signer request uses schema
+`nori.tron.sign-request.v1` and returns the request identity plus the signed transaction hex and
+its SHA-256 fingerprint. The broadcaster request uses schema
+`nori.tron.broadcast-request.v1` and returns the matching provider/network/transaction identity,
+an `accepted`, `rejected`, or `uncertain` outcome, and a 64-character response fingerprint.
+Timeouts, non-success HTTP responses, and malformed replies are treated as uncertain; transports
+never retry signing or broadcasting. The surrounding withdrawal service verifies the returned
+signature and records broadcast attempts before the transport call.
 - Mainnet deposit observation, confirmation accounting, reservation settlement, and restart
   recovery must be verified as one lifecycle before any route can be enabled.
 - Mainnet token routes require authoritative contract/mint configuration, decimals, limits,

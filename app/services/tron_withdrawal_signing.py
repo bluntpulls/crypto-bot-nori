@@ -388,7 +388,34 @@ class TronWithdrawalSigningService:
     ) -> None:
         self.session = session
         self.settings = settings
-        self.signer = signer or UnavailableTronWithdrawalSigner()
+        if signer is None:
+            from app.core.treasury_infrastructure import signer_configuration_present
+
+            if signer_configuration_present(settings):
+                from app.services.tron_production_integrations import (
+                    HttpProductionSignerTransport,
+                    TreasuryProductionSigner,
+                )
+
+                signer = TreasuryProductionSigner(
+                    settings,
+                    HttpProductionSignerTransport(settings),
+                )
+            else:
+                signer = UnavailableTronWithdrawalSigner()
+        self.signer = signer
+        if (
+            unsigned_transaction_provider is None
+            and settings.tron_mainnet_rpc_url
+            and settings.tron_mainnet_secondary_rpc_url
+        ):
+            from app.blockchain.adapters.tron_withdrawal_resources import (
+                TronMainnetTrc20ResourceProvider,
+            )
+
+            unsigned_transaction_provider = (
+                TronMainnetTrc20ResourceProvider.from_settings(settings)
+            )
         self.unsigned_transaction_provider = unsigned_transaction_provider
 
     async def sign_and_persist(

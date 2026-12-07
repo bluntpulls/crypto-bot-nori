@@ -16,6 +16,7 @@ from app.core import financial_execution
 from app.core.treasury_crypto import (
     DEVNET_GENESIS_HASH,
     SEPOLIA_CHAIN_ID,
+    SOLANA_MAINNET_GENESIS_HASH,
     CanonicalSigningField,
     EvmTreasuryTransaction,
     SolanaTreasuryTransaction,
@@ -25,6 +26,8 @@ from app.core.treasury_crypto import (
     encode_tlv,
     recover_evm_treasury_sender,
     validate_evm_transaction,
+    validate_mainnet_evm_transaction,
+    validate_mainnet_solana_transaction,
     validate_solana_transaction,
     verify_solana_ed25519_signature,
 )
@@ -160,6 +163,33 @@ def test_evm_contract_validates_sepolia_and_recovers_fixed_test_key() -> None:
             )
         )
 
+    mainnet_unsigned = b"\x02" + rlp.encode(
+        [
+            (1).to_bytes(1, "big"),
+            (7).to_bytes(1, "big"),
+            (1).to_bytes(1, "big"),
+            (10).to_bytes(1, "big"),
+            (100_000).to_bytes(3, "big"),
+            bytes.fromhex("b" * 40),
+            b"",
+            bytes.fromhex("a9059cbb")
+            + (int("a" * 40, 16)).to_bytes(32, "big")
+            + (20_000_000).to_bytes(32, "big"),
+            [],
+        ]
+    )
+    ethereum_transaction = EvmTreasuryTransaction(
+        **{
+            **tx.__dict__,
+            "chain_id": 1,
+            "unsigned_transaction": mainnet_unsigned,
+            "transaction_digest": hashlib.sha256(mainnet_unsigned).digest(),
+        }
+    )
+    validate_mainnet_evm_transaction(ethereum_transaction, "ethereum")
+    with pytest.raises(ValueError):
+        validate_mainnet_evm_transaction(ethereum_transaction, "bsc")
+
 
 def test_solana_contract_validates_devnet_and_rejects_invalid_signatures() -> None:
     source = Pubkey.from_string("11111111111111111111111111111111")
@@ -220,6 +250,16 @@ def test_solana_contract_validates_devnet_and_rejects_invalid_signatures() -> No
         compute_unit_price_micro_lamports=0,
     )
     validate_solana_transaction(transaction)
+    validate_mainnet_solana_transaction(
+        SolanaTreasuryTransaction(
+            **{
+                **transaction.__dict__,
+                "genesis_hash": SOLANA_MAINNET_GENESIS_HASH,
+            }
+        )
+    )
+    with pytest.raises(ValueError):
+        validate_mainnet_solana_transaction(transaction)
     assert not verify_solana_ed25519_signature(
         b"\x00" * 32,
         transaction.serialized_message,

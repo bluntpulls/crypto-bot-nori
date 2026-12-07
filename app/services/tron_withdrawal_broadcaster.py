@@ -77,7 +77,24 @@ class TronWithdrawalBroadcaster:
     ) -> None:
         self.session = session
         self.settings = settings
-        self.client = client or UnavailableTronBroadcastClient()
+        if client is None:
+            from app.core.treasury_infrastructure import (
+                broadcaster_configuration_present,
+            )
+
+            if broadcaster_configuration_present(settings):
+                from app.services.tron_production_integrations import (
+                    HttpProductionBroadcasterTransport,
+                    TreasuryProductionBroadcaster,
+                )
+
+                client = TreasuryProductionBroadcaster(
+                    settings,
+                    HttpProductionBroadcasterTransport(settings),
+                )
+            else:
+                client = UnavailableTronBroadcastClient()
+        self.client = client
 
     async def broadcast(self, *, intent_id: UUID) -> TronWithdrawalBroadcastAttempt:
         financial_execution.assert_financial_execution_allowed(

@@ -23,6 +23,11 @@ from solders.pubkey import Pubkey
 from spl.token.instructions import get_associated_token_address
 from web3 import Web3
 
+from app.core.mainnet_networks import (
+    EVM_MAINNET_CHAIN_IDS,
+    SOLANA_MAINNET_GENESIS_HASH,
+)
+
 FORMAT_ID = b"TCS"
 FORMAT_VERSION = 1
 DOMAIN = b"TREASURY_SIGN_REQUEST/v1"
@@ -302,8 +307,25 @@ def decode_tlv(
 
 
 def validate_evm_transaction(transaction: EvmTreasuryTransaction) -> None:
-    if transaction.chain_id != SEPOLIA_CHAIN_ID:
-        raise ValueError("Treasury EVM signing is restricted to Sepolia")
+    _validate_evm_transaction(transaction, SEPOLIA_CHAIN_ID)
+
+
+def validate_mainnet_evm_transaction(
+    transaction: EvmTreasuryTransaction,
+    network_key: str,
+) -> None:
+    expected_chain_id = EVM_MAINNET_CHAIN_IDS.get(network_key)
+    if expected_chain_id is None:
+        raise ValueError("Unsupported Mainnet EVM network")
+    _validate_evm_transaction(transaction, expected_chain_id)
+
+
+def _validate_evm_transaction(
+    transaction: EvmTreasuryTransaction,
+    expected_chain_id: int,
+) -> None:
+    if transaction.chain_id != expected_chain_id:
+        raise ValueError("EVM transaction chain ID does not match expected network")
     if transaction.transaction_type not in (0, 1, 2):
         raise ValueError("Unsupported EVM transaction type")
     if transaction.nonce < 0:
@@ -526,8 +548,21 @@ def recover_evm_treasury_sender(
 
 
 def validate_solana_transaction(transaction: SolanaTreasuryTransaction) -> None:
-    if transaction.genesis_hash != DEVNET_GENESIS_HASH:
-        raise ValueError("Treasury Solana signing is restricted to Devnet")
+    _validate_solana_transaction(transaction, DEVNET_GENESIS_HASH)
+
+
+def validate_mainnet_solana_transaction(
+    transaction: SolanaTreasuryTransaction,
+) -> None:
+    _validate_solana_transaction(transaction, SOLANA_MAINNET_GENESIS_HASH)
+
+
+def _validate_solana_transaction(
+    transaction: SolanaTreasuryTransaction,
+    expected_genesis_hash: str,
+) -> None:
+    if transaction.genesis_hash != expected_genesis_hash:
+        raise ValueError("Solana transaction genesis hash does not match expected network")
     if not transaction.serialized_message:
         raise ValueError("Solana serialized message is required")
     try:

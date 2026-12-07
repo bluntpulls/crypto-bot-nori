@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
+import httpx
+from pydantic import SecretStr
 from tronpy.proto.transaction import calculate_txid_from_raw_data
 
 from app.core.config import Settings
@@ -36,6 +40,18 @@ from app.services.tron_withdrawal_signing import TronSignerUnavailable
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _SIGNED_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+\Z")
 _MAX_SIGNED_TRANSACTION_BYTES = 128 * 1024
+_ENV_SECRET_NAME = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+
+
+class TronProductionTransportError(RuntimeError):
+    """A production signing or broadcast service returned no safe outcome."""
+
+
+class TronProductionTransportUncertain(TronProductionTransportError):
+    """A remote signing or broadcast request may have completed."""
+
+
+SecretResolver = Callable[[str], SecretStr | str]
 
 
 @dataclass(frozen=True)
@@ -219,6 +235,254 @@ class ProductionBroadcasterTransport(Protocol):
         self,
         request: ProductionBroadcastRequest,
     ) -> ProductionBroadcastResponse: ...
+
+
+def resolve_environment_secret(reference: str) -> SecretStr:
+    if not isinstance(reference, str) or not reference.startswith("env://"):
+        raise RuntimeError("Only env:// production secret references are supported")
+    name = reference.removeprefix("env://")
+    if _ENV_SECRET_NAME.fullmatch(name) is None:
+        raise RuntimeError("Production secret reference is malformed")
+    value = os.environ.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError("Production secret reference is unavailable")
+    return SecretStr(value)
+
+
+class _AuthenticatedJsonTransport:
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        credentials_reference: str,
+        timeout_seconds: float,
+        transport: httpx.AsyncBaseTransport | None,
+        secret_resolver: SecretResolver,
+    ) -> None:
+        try:
+            parsed = urlsplit(endpoint)
+            valid_endpoint = (
+                parsed.scheme.lower() == "https"
+                and parsed.hostname is not None
+                and parsed.port in (None, 443)
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path in ("", "/")
+                and not parsed.query
+                and not parsed.fragment
+            )
+        except ValueError:
+            valid_endpoint = False
+        if not valid_endpoint:
+            raise ValueError("Production endpoint must be an explicit HTTPS origin")
+        if not 0.5 <= timeout_seconds <= 15:
+            raise ValueError("Production request timeout is outside the safe bound")
+        if not credentials_reference:
+            raise ValueError("Production credentials reference is required")
+        self.endpoint = endpoint.rstrip("/")
+        self.credentials_reference = credentials_reference
+        self.timeout_seconds = timeout_seconds
+        self.transport = transport
+        self.secret_resolver = secret_resolver
+
+    async def _post_once(
+        self,
+        payload: dict[str, object],
+        *,
+        idempotency_key: str,
+    ) -> dict[str, object]:
+        try:
+            credential = self.secret_resolver(self.credentials_reference)
+            token = (
+                credential.get_secret_value()
+                if isinstance(credential, SecretStr)
+                else credential
+            )
+        except Exception:
+            raise TronProductionTransportError(
+                "Production service credentials are unavailable"
+            ) from None
+        if not isinstance(token, str) or not token.strip():
+            raise TronProductionTransportError(
+                "Production service credentials are unavailable"
+            )
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                follow_redirects=False,
+                transport=self.transport,
+            ) as client:
+                response = await client.post(
+                    self.endpoint,
+                    json=payload,
+                    headers={
+                        "Accept": "application/json",
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "Idempotency-Key": idempotency_key,
+                        "X-NORI-Protocol-Version": "1",
+                    },
+                )
+        except (httpx.RequestError, TimeoutError):
+            raise TronProductionTransportUncertain(
+                "Production service request outcome is uncertain"
+            ) from None
+
+        if not response.is_success:
+            raise TronProductionTransportUncertain(
+                "Production service returned an inconclusive HTTP response"
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            raise TronProductionTransportUncertain(
+                "Production service returned an invalid response"
+            ) from None
+        if not isinstance(data, dict):
+            raise TronProductionTransportUncertain(
+                "Production service returned an invalid response"
+            )
+        return data
+
+
+class HttpProductionSignerTransport(_AuthenticatedJsonTransport):
+    """Authenticated, one-shot transport for the external TRON signer contract."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        secret_resolver: SecretResolver = resolve_environment_secret,
+    ) -> None:
+        super().__init__(
+            endpoint=settings.treasury_signer_endpoint,
+            credentials_reference=settings.treasury_signer_credentials_ref,
+            timeout_seconds=settings.treasury_signer_request_timeout_seconds,
+            transport=transport,
+            secret_resolver=secret_resolver,
+        )
+
+    async def sign_once(
+        self,
+        request: ProductionSigningRequest,
+    ) -> ProductionSigningResponse:
+        data = await self._post_once(
+            {
+                "schema": "nori.tron.sign-request.v1",
+                "provider_id": request.provider_id,
+                "signer_id": request.signer_id,
+                "network_key": request.network_key,
+                "treasury_address": request.treasury_address,
+                "intent_id": str(request.intent_id),
+                "intent_fingerprint": request.intent_fingerprint,
+                "transaction_fingerprint": request.transaction_fingerprint,
+                "idempotency_key": request.idempotency_key,
+                "recipient_address": request.recipient_address,
+                "amount_base_units": request.amount_base_units,
+                "maximum_fee_sun": request.maximum_fee_sun,
+                "unsigned_transaction": dict(request.unsigned_transaction),
+                "requested_at": request.requested_at.isoformat(),
+            },
+            idempotency_key=request.idempotency_key,
+        )
+        provider_id = data.get("provider_id")
+        signer_id = data.get("signer_id")
+        network_key = data.get("network_key")
+        treasury_address = data.get("treasury_address")
+        transaction_id = data.get("transaction_id")
+        transaction_fingerprint = data.get("transaction_fingerprint")
+        idempotency_key = data.get("idempotency_key")
+        signed_transaction_hex = data.get("signed_transaction_hex")
+        signed_payload_fingerprint = data.get("signed_payload_fingerprint")
+        if not all(
+            isinstance(value, str)
+            for value in (
+                provider_id,
+                signer_id,
+                network_key,
+                treasury_address,
+                transaction_id,
+                transaction_fingerprint,
+                idempotency_key,
+                signed_transaction_hex,
+                signed_payload_fingerprint,
+            )
+        ):
+            raise TronProductionTransportUncertain(
+                "External signer response is incomplete"
+            )
+        return ProductionSigningResponse(
+            provider_id=provider_id,
+            signer_id=signer_id,
+            network_key=network_key,
+            treasury_address=treasury_address,
+            transaction_id=transaction_id,
+            transaction_fingerprint=transaction_fingerprint,
+            idempotency_key=idempotency_key,
+            signed_transaction_hex=signed_transaction_hex,
+            signed_payload_fingerprint=signed_payload_fingerprint,
+        )
+
+
+class HttpProductionBroadcasterTransport(_AuthenticatedJsonTransport):
+    """Authenticated, single-attempt transport for a TRON broadcaster service."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        secret_resolver: SecretResolver = resolve_environment_secret,
+    ) -> None:
+        super().__init__(
+            endpoint=settings.treasury_broadcaster_endpoint,
+            credentials_reference=settings.treasury_broadcaster_credentials_ref,
+            timeout_seconds=settings.treasury_broadcaster_request_timeout_seconds,
+            transport=transport,
+            secret_resolver=secret_resolver,
+        )
+
+    async def broadcast_once(
+        self,
+        request: ProductionBroadcastRequest,
+    ) -> ProductionBroadcastResponse:
+        data = await self._post_once(
+            {
+                "schema": "nori.tron.broadcast-request.v1",
+                "provider_id": request.provider_id,
+                "network_key": request.network_key,
+                "transaction_id": request.transaction_id,
+                "idempotency_key": request.idempotency_key,
+                "signed_transaction_hex": request.signed_transaction_hex,
+                "signed_payload_fingerprint": request.signed_payload_fingerprint,
+            },
+            idempotency_key=request.idempotency_key,
+        )
+        provider_id = data.get("provider_id")
+        network_key = data.get("network_key")
+        transaction_id = data.get("transaction_id")
+        outcome = data.get("outcome")
+        response_fingerprint = data.get("response_fingerprint")
+        if (
+            not isinstance(provider_id, str)
+            or not isinstance(network_key, str)
+            or not isinstance(transaction_id, str)
+            or not isinstance(outcome, str)
+            or outcome not in {"accepted", "rejected", "uncertain"}
+            or not isinstance(response_fingerprint, str)
+        ):
+            raise TronProductionTransportUncertain(
+                "Broadcaster response is incomplete"
+            )
+        return ProductionBroadcastResponse(
+            provider_id=provider_id,
+            network_key=network_key,
+            transaction_id=transaction_id,
+            outcome=outcome,
+            response_fingerprint=response_fingerprint,
+        )
 
 
 class TreasuryProductionBroadcaster(TronBroadcastClient):

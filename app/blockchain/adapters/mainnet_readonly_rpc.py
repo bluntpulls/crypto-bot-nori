@@ -13,15 +13,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings
+from app.core.mainnet_networks import (
+    EVM_MAINNET_CHAIN_IDS,
+    SOLANA_MAINNET_GENESIS_HASH,
+)
 
 MainnetRpcNetwork = Literal["ethereum", "bsc", "polygon", "solana"]
-
-EVM_MAINNET_CHAIN_IDS: Mapping[str, int] = {
-    "ethereum": 1,
-    "bsc": 56,
-    "polygon": 137,
-}
-SOLANA_MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 
 _EVM_READ_ONLY_METHODS = frozenset(
     {
