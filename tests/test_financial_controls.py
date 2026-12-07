@@ -298,7 +298,11 @@ async def test_zero_fee_reviewed_withdrawal_needs_no_fee_journal() -> None:
     setattr(ledger, "_assert_journal", AsyncMock())
     setattr(ledger, "_account_balance", AsyncMock(return_value=Decimal("1")))
     setattr(ledger, "_get_assessment", AsyncMock(return_value=None))
-    setattr(ledger.session, "get", AsyncMock())
+    setattr(
+        ledger.session,
+        "get",
+        AsyncMock(return_value=SimpleNamespace(id=quote.network_id, key="ethereum")),
+    )
 
     await ledger.assert_reviewed_withdrawal_reservation(
         operation_id=operation.id,
@@ -311,7 +315,8 @@ async def test_zero_fee_reviewed_withdrawal_needs_no_fee_journal() -> None:
         "withdrawal_release",
         "reservation",
     ]
-    ledger.session.get.assert_not_awaited()
+    ledger.session.get.assert_awaited_once()
+    assert ledger.session.get.await_args.args[1] == quote.network_id
 
 
 @pytest.mark.asyncio
@@ -353,7 +358,12 @@ async def test_reviewed_withdrawal_reservation_rejects_missing_fee_journal() -> 
     setattr(
         ledger.session,
         "get",
-        AsyncMock(return_value=SimpleNamespace(id=quote.fee_token_id)),
+        AsyncMock(
+            side_effect=[
+                SimpleNamespace(id=quote.network_id, key="ethereum"),
+                SimpleNamespace(id=quote.fee_token_id),
+            ]
+        ),
     )
 
     with pytest.raises(FinancialLedgerConflict, match="fee reservation is missing"):

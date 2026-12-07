@@ -106,6 +106,7 @@ _PANEL_SCHEMA_REVISION_ORDER = {
     "0062_check_reviewed_claims": 62,
     "0063_ethereum_mainnet": 63,
     "0064_ethereum_withdrawal_recovery": 64,
+    "0065_ethereum_mainnet_deposit_guard": 65,
 }
 
 

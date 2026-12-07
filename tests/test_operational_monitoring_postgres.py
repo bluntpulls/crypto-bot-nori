@@ -797,6 +797,7 @@ async def test_database_outage_is_reported_without_leaking_error_text() -> None:
         "0062_check_reviewed_claims",
         "0063_ethereum_mainnet",
         "0064_ethereum_withdrawal_recovery",
+        "0065_ethereum_mainnet_deposit_guard",
     ],
 )
 async def test_supported_migration_revisions_are_healthy(

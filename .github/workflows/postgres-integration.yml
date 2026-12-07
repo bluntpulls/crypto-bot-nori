@@ -180,14 +180,19 @@ jobs:
           run_alembic "$shared_template_url" upgrade 0061_review_guard
           clone_database nori_ci_template_0059 nori_ci_migration_0061
           clone_database nori_ci_template_0059 stage352_test_nori_r2
-          run_alembic "$shared_template_url" upgrade 0064_ethereum_withdrawal_recovery
+          run_alembic "$shared_template_url" upgrade 0065_ethereum_mainnet_deposit_guard
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
           ledger_test_url="$(runner_url stage25_ledger_test)"
-          echo "Upgrading stage25_ledger_test to 0064_ethereum_withdrawal_recovery"
-          run_alembic "$ledger_test_url" upgrade 0064_ethereum_withdrawal_recovery
+          echo "Upgrading stage25_ledger_test to 0065_ethereum_mainnet_deposit_guard"
+          run_alembic "$ledger_test_url" upgrade 0065_ethereum_mainnet_deposit_guard
           run_alembic "$ledger_test_url" check
+
+          operations_test_url="$(runner_url operations_test_nori_r2)"
+          echo "Upgrading operations_test_nori_r2 to 0065_ethereum_mainnet_deposit_guard"
+          run_alembic "$operations_test_url" upgrade 0065_ethereum_mainnet_deposit_guard
+          run_alembic "$operations_test_url" check
 
           migrate_database nori_ci_clean_upgrade head
           clean_url="$(runner_url nori_ci_clean_upgrade)"
@@ -198,8 +203,8 @@ jobs:
             nori_ci_migration_0060 \
             nori_ci_migration_0061; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0064_ethereum_withdrawal_recovery"
-            run_alembic "$url" upgrade 0064_ethereum_withdrawal_recovery
+            echo "Upgrading $database to 0065_ethereum_mainnet_deposit_guard"
+            run_alembic "$url" upgrade 0065_ethereum_mainnet_deposit_guard
             run_alembic "$url" check
             revision="$(
               PGPASSWORD="$runner_password" psql --no-psqlrc \
@@ -207,7 +212,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0064_ethereum_withdrawal_recovery" ]]; then
+            if [[ "$revision" != "0065_ethereum_mainnet_deposit_guard" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi

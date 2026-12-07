@@ -991,7 +991,6 @@ class FinancialLedgerService:
         quote_id: UUID,
     ) -> None:
         operation, quote, _ = await self._load_operation(operation_id)
-        network = await self.session.get(SupportedNetwork, quote.network_id)
         if (
             operation.operation_type != "withdrawal"
             or operation.status not in {"reserved", "uncertain"}
@@ -1037,6 +1036,9 @@ class FinancialLedgerService:
             raise FinancialLedgerConflict(
                 "Withdrawal principal reservation is missing"
             )
+        network = await self.session.get(SupportedNetwork, quote.network_id)
+        if network is None:
+            raise FinancialLedgerConflict("Withdrawal network is missing")
         expected_reservation = [
             (wallet_account.id, "debit", amount),
             (reserved_account.id, "credit", amount),

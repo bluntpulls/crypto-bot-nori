@@ -67,16 +67,64 @@ async def recovery_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession]
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0064_ethereum_withdrawal_recovery":
+        if revision != "0065_ethereum_mainnet_deposit_guard":
             pytest.fail(
-                "Expected schema 0064_ethereum_withdrawal_recovery, "
+                "Expected schema 0065_ethereum_mainnet_deposit_guard, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with sessions() as session:
         await session.execute(text("TRUNCATE TABLE users CASCADE"))
+        network = await session.scalar(
+            select(SupportedNetwork).where(
+                SupportedNetwork.key == "ethereum_mainnet"
+            )
+        )
+        assert network is not None
+        eth = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "ETH",
+            )
+        )
+        usdt = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "USDT",
+            )
+        )
+        assert eth is not None and usdt is not None
+        network_state = (network.is_active, network.confirmations)
+        token_states = (eth.is_active, usdt.is_active)
+        network.is_active = True
+        network.confirmations = 1
+        eth.is_active = True
+        usdt.is_active = True
         await session.commit()
     yield sessions
+    async with sessions() as session:
+        network = await session.scalar(
+            select(SupportedNetwork).where(
+                SupportedNetwork.key == "ethereum_mainnet"
+            )
+        )
+        assert network is not None
+        eth = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "ETH",
+            )
+        )
+        usdt = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "USDT",
+            )
+        )
+        assert eth is not None and usdt is not None
+        network.is_active, network.confirmations = network_state
+        eth.is_active, usdt.is_active = token_states
+        await session.commit()
     await engine.dispose()
 
 
