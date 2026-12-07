@@ -3,22 +3,34 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import base58
 import httpx
 import pytest
+from tronpy.proto.transaction import calculate_txid_from_raw_data
 
 from app.core.config import Settings
+from app.core.tron_mainnet import TRON_MAINNET_NATIVE_CONTRACT_MARKER
+from app.services.tron_execution_core import (
+    CustomerWithdrawalSource,
+    TreasuryPayoutSource,
+    TronSigningAuthorization,
+)
 from app.services.tron_production_integrations import (
     HttpProductionBroadcasterTransport,
     HttpProductionSignerTransport,
     ProductionBroadcastRequest,
     ProductionSigningRequest,
+    ProductionSigningResponse,
     TronProductionTransportUncertain,
     TreasuryProductionBroadcaster,
     TreasuryProductionSigner,
 )
+from app.services.tron_wallet import generate_tron_keypair
+from app.services.tron_withdrawal import TronNativeCall
 from app.services.tron_withdrawal_broadcaster import TronWithdrawalBroadcaster
 from app.services.tron_withdrawal_signing import TronWithdrawalSigningService
 
@@ -214,3 +226,99 @@ def test_withdrawal_services_wire_configured_transports_without_network_access()
         broadcaster.client.transport,
         HttpProductionBroadcasterTransport,
     )
+
+
+def test_treasury_signer_accepts_a_mocked_native_trx_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings().model_copy(update={"treasury_signing_enabled": True})
+
+    def allow_mock_validation(candidate: Settings) -> None:
+        assert candidate is settings
+
+    monkeypatch.setattr(
+        "app.services.tron_production_integrations.validate_treasury_production_configuration",
+        allow_mock_validation,
+    )
+    _, owner = generate_tron_keypair()
+    _, recipient = generate_tron_keypair()
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    call = TronNativeCall(
+        network_key="tron_mainnet",
+        recipient_address=recipient,
+        amount_base_units=1_000_000,
+        intent_fingerprint="a" * 64,
+    )
+    unsigned_transaction = {
+        "raw_data": {
+            "ref_block_bytes": "00af",
+            "ref_block_hash": "0123456789abcdef",
+            "expiration": now_ms + 60_000,
+            "timestamp": now_ms - 1_000,
+            "contract": [
+                {
+                    "type": "TransferContract",
+                    "parameter": {
+                        "type_url": "type.googleapis.com/protocol.TransferContract",
+                        "value": {
+                            "owner_address": base58.b58decode(owner)[:-4].hex(),
+                            "to_address": base58.b58decode(recipient)[:-4].hex(),
+                            "amount": call.amount_base_units,
+                        },
+                    },
+                }
+            ],
+        }
+    }
+    transaction_fingerprint = calculate_txid_from_raw_data(
+        unsigned_transaction["raw_data"]
+    )
+    intent_id = uuid4()
+    authorization = TronSigningAuthorization(
+        source=CustomerWithdrawalSource(intent_id=intent_id),
+        intent_id=intent_id,
+        intent_fingerprint=call.intent_fingerprint,
+        unsigned_transaction_hash=transaction_fingerprint,
+        network_key="tron_mainnet",
+        contract_address=TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+        sender_address=owner,
+        recipient_address=recipient,
+        amount_base_units=call.amount_base_units,
+        call=call,
+        maximum_fee_sun=100_000,
+    )
+
+    class MockTransport:
+        async def sign_once(
+            self,
+            request: ProductionSigningRequest,
+        ) -> ProductionSigningResponse:
+            signed_bytes = bytes.fromhex("ab")
+            return ProductionSigningResponse(
+                provider_id=request.provider_id,
+                signer_id=request.signer_id,
+                network_key=request.network_key,
+                treasury_address=request.treasury_address,
+                transaction_id=request.transaction_fingerprint,
+                transaction_fingerprint=request.transaction_fingerprint,
+                idempotency_key=request.idempotency_key,
+                signed_transaction_hex=signed_bytes.hex(),
+                signed_payload_fingerprint=hashlib.sha256(signed_bytes).hexdigest(),
+            )
+
+    signer = TreasuryProductionSigner(settings, transport=MockTransport())
+    result = asyncio.run(
+        signer.sign_transaction(
+            authorization=authorization,
+            unsigned_transaction=unsigned_transaction,
+        )
+    )
+
+    assert result.signed_transaction_hex == "ab"
+    with pytest.raises(ValueError, match="approved Mainnet TRX or USDT intent"):
+        TreasuryProductionSigner._validate_authorization(
+            replace(
+                authorization,
+                source=TreasuryPayoutSource(fee_payout_id=uuid4()),
+            )
+        )

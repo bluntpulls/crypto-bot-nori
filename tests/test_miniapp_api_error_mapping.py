@@ -152,12 +152,14 @@ async def test_miniapp_check_cancellation_does_not_convert_unexpected_errors_to_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("review_status", "operation_status", "expected_status"),
+    ("review_status", "operation_status", "tron_status", "expected_status"),
     [
-        ("pending_review", "reserved", "pending_review"),
-        ("rejected", "failed", "rejected"),
-        ("approved", "uncertain", "uncertain"),
-        ("approved", "reserved", "approved"),
+        ("pending_review", "reserved", None, "pending_review"),
+        ("rejected", "failed", None, "rejected"),
+        ("approved", "uncertain", None, "uncertain"),
+        ("approved", "reserved", None, "approved"),
+        ("approved", "reserved", "UNCERTAIN", "uncertain"),
+        ("approved", "reserved", "SIGNED", "signed"),
     ],
 )
 async def test_miniapp_history_includes_reviewed_withdrawal_state(
@@ -165,6 +167,7 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
     miniapp_check_route_dependencies: SimpleNamespace,
     review_status: str,
     operation_status: str,
+    tron_status: str | None,
     expected_status: str,
 ) -> None:
     dependencies = miniapp_check_route_dependencies
@@ -185,6 +188,9 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
     network = SimpleNamespace(name="Sepolia")
     token = SimpleNamespace(symbol="USDT")
     wallet = SimpleNamespace(id=7, label="Primary")
+    tron_intent = (
+        SimpleNamespace(status=tron_status) if tron_status is not None else None
+    )
 
     async def no_transactions(*_args, **_kwargs):
         return []
@@ -192,7 +198,7 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
     monkeypatch.setattr(TransactionRepository, "list_for_user", no_transactions)
     dependencies.session.scalars.side_effect = [[], [], []]
     dependencies.session.execute.side_effect = [
-        [(operation, quote, network, token, None, wallet)],
+        [(operation, quote, network, token, None, wallet, tron_intent)],
         [],
         [],
         [],
@@ -200,23 +206,24 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
 
     result = await miniapp.miniapp_history()
 
-    assert result["items"] == [
-        {
-            "kind": "reviewed_withdrawal",
-            "direction": "withdrawal",
-            "amount": "40",
-            "symbol": "USDT",
-            "network": "Sepolia",
-            "status": expected_status,
-            "ref": "quote-123",
-            "transaction_id": None,
-            "operation_id": "operation-123",
-            "quote_id": "quote-123",
-            "wallet": "Primary #7",
-            "fees": [],
-            "at": created_at.isoformat(),
-        }
-    ]
+    expected_item = {
+        "kind": "reviewed_withdrawal",
+        "direction": "withdrawal",
+        "amount": "40",
+        "symbol": "USDT",
+        "network": "Sepolia",
+        "status": expected_status,
+        "ref": "quote-123",
+        "transaction_id": None,
+        "operation_id": "operation-123",
+        "quote_id": "quote-123",
+        "wallet": "Primary #7",
+        "fees": [],
+        "at": created_at.isoformat(),
+    }
+    if tron_status is not None:
+        expected_item["withdrawal_status"] = tron_status
+    assert result["items"] == [expected_item]
 
 
 @pytest.mark.asyncio
@@ -283,7 +290,7 @@ async def test_miniapp_history_projects_withdrawal_execution_status(
     )
     dependencies.session.scalars.side_effect = [[], [execution], [], []]
     dependencies.session.execute.side_effect = [
-        [(operation, quote, network, token, transaction, wallet)],
+        [(operation, quote, network, token, transaction, wallet, None)],
         [],
         [],
         [],

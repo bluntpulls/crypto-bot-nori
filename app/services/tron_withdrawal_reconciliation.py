@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import financial_execution
 from app.blockchain.adapters.tron_mainnet_readonly import (
     TronBlock,
     TronMainnetProviderPair,
@@ -89,20 +90,27 @@ class TronWithdrawalReconciliationWorker:
     async def _run_once(self, *, limit: int) -> tuple[int, int]:
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("Reconciliation batch size must be from 1 to 500")
+        from app.services.tron_withdrawal_broadcaster import (
+            TronBroadcastError,
+            TronBroadcastUncertain,
+            TronWithdrawalBroadcaster,
+        )
+
+        eligible_statuses = (
+            "SIGNING",
+            "SUBMITTED",
+            "CONFIRMING",
+            "UNCERTAIN",
+            "MANUAL_REVIEW",
+        )
+        if financial_execution.FINANCIAL_EXECUTION_ENABLED:
+            eligible_statuses = ("SIGNED", *eligible_statuses)
         intent_ids = list(
             (
                 await self.session.scalars(
                     select(TronWithdrawalIntent.id)
                     .where(
-                        TronWithdrawalIntent.status.in_(
-                            (
-                                "SIGNING",
-                                "SUBMITTED",
-                                "CONFIRMING",
-                                "UNCERTAIN",
-                                "MANUAL_REVIEW",
-                            )
-                        ),
+                        TronWithdrawalIntent.status.in_(eligible_statuses),
                     )
                     .order_by(TronWithdrawalIntent.updated_at, TronWithdrawalIntent.id)
                     .limit(limit)
@@ -115,6 +123,18 @@ class TronWithdrawalReconciliationWorker:
         failures = 0
         for intent_id in intent_ids:
             try:
+                intent = await self.session.get(TronWithdrawalIntent, intent_id)
+                if intent is not None and intent.status == "SIGNED":
+                    try:
+                        await TronWithdrawalBroadcaster(
+                            self.session,
+                            self.settings,
+                        ).broadcast(intent_id=intent_id)
+                    except TronBroadcastUncertain:
+                        processed += 1
+                        continue
+                    processed += 1
+                    continue
                 await self.reconcile(intent_id=intent_id)
             except TronProviderDisagreement as exc:
                 failures += 1
@@ -125,8 +145,13 @@ class TronWithdrawalReconciliationWorker:
                         {"reason": "provider_disagreement", "detail": str(exc)}
                     ),
                 )
-            except (TronProviderError, TimeoutError, OSError):
-                # Provider availability failures are retried on the next worker pass.
+            except (
+                TronProviderError,
+                TimeoutError,
+                OSError,
+                TronBroadcastError,
+            ):
+                # Provider or broadcast failures are retried on the next worker pass.
                 failures += 1
                 continue
             processed += 1

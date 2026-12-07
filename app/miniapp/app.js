@@ -313,8 +313,78 @@ function renderQuoteReview(quote) {
     quote.operation_type === "withdrawal" &&
     quote.network === "tron_mainnet" &&
     ["TRX", "USDT"].includes(String(quote.asset || "").toUpperCase());
+  const tronStatus = String(quote.withdrawal_status || "").toUpperCase();
+  const tronStatusLabels = {
+    AWAITING_CONFIRMATION: "Awaiting user confirmation",
+    RESERVED: "Pending admin review",
+    APPROVED: "Approved · execution disabled",
+    SIGNING: "Signing",
+    SIGNED: "Signed · not broadcast",
+    SUBMITTED: "Broadcast · awaiting confirmation",
+    CONFIRMING: "Confirming",
+    COMPLETED: "Completed",
+    REJECTED: "Rejected",
+    FAILED: "Failed",
+    UNCERTAIN: "Manual review required",
+    MANUAL_REVIEW: "Manual review required",
+    CANCELLED: "Cancelled",
+    EXPIRED: "Expired",
+  };
+  const tronStatusMessages = {
+    AWAITING_CONFIRMATION:
+      "Review the quote and confirm to reserve funds. No transaction is broadcast.",
+    RESERVED:
+      "Funds are reserved and awaiting admin review. No transaction has been broadcast.",
+    APPROVED:
+      "Admin review is complete, but signing and broadcast remain disabled.",
+    SIGNING:
+      "Signing is in progress. Do not submit a duplicate withdrawal.",
+    SIGNED:
+      "The signed transaction is durably stored but has not been broadcast. Do not retry.",
+    SUBMITTED:
+      "A broadcast attempt is recorded. Wait for Mainnet confirmation; do not retry.",
+    CONFIRMING:
+      "The transaction is being checked against solidified Mainnet evidence.",
+    COMPLETED:
+      "The transaction was verified and settled in the financial ledger.",
+    REJECTED:
+      "The withdrawal was rejected and its reserved funds were released.",
+    FAILED:
+      "The on-chain withdrawal failed. Its ledger settlement is being reconciled.",
+    UNCERTAIN:
+      "The broadcast outcome is uncertain. Do not retry; manual reconciliation is required.",
+    MANUAL_REVIEW:
+      "Manual reconciliation is required. Do not submit another withdrawal.",
+    CANCELLED:
+      "The withdrawal was cancelled. No transaction was broadcast.",
+    EXPIRED:
+      "This quote expired. No transaction was broadcast.",
+  };
   const isReviewedWithdrawal = quote.review_required === true;
-  const isCompleted = quote.execution_status === "completed";
+  const isCompleted =
+    quote.execution_status === "completed" || tronStatus === "COMPLETED";
+  let statusLabel;
+  if (isTronWithdrawal && tronStatusLabels[tronStatus]) {
+    statusLabel = tronStatusLabels[tronStatus];
+  } else if (isCompleted) {
+    statusLabel = "Completed · posted to Nori ledger";
+  } else if (quote.execution_status === "processing") {
+    statusLabel = "Processing";
+  } else if (quote.execution_status === "pending_review") {
+    statusLabel = "Pending admin review";
+  } else if (quote.execution_status === "failed") {
+    statusLabel = "Failed";
+  } else if (quote.execution_status === "manual_review") {
+    statusLabel = "Manual review required";
+  } else if (quote.status === "expired") {
+    statusLabel = "Expired";
+  } else if (isReviewedWithdrawal) {
+    statusLabel = "Awaiting admin review";
+  } else if (isInternal) {
+    statusLabel = "Awaiting confirmation";
+  } else {
+    statusLabel = "Quote · not executed";
+  }
   const recipient = quote.recipient?.type === "address"
     ? quote.recipient.address
     : quote.recipient?.username
@@ -322,28 +392,7 @@ function renderQuoteReview(quote) {
       : `NoriX user #${quote.recipient?.user_id ?? "?"}`;
   const networkFee = quote.network_fee;
   const rows = [
-    [
-      "Status",
-      isCompleted
-        ? "Completed · posted to Nori ledger"
-        : quote.execution_status === "processing"
-          ? "Processing"
-        : quote.execution_status === "pending_review"
-          ? "Pending admin review"
-        : quote.execution_status === "failed"
-          ? "Failed"
-          : quote.execution_status === "manual_review"
-            ? "Manual review required"
-            : quote.status === "expired"
-              ? "Expired"
-              : isTronWithdrawal
-                ? (quote.withdrawal_status || "Awaiting confirmation")
-              : isReviewedWithdrawal
-                ? "Awaiting admin review"
-              : isInternal
-                ? "Awaiting confirmation"
-                : "Quote · not executed",
-    ],
+    ["Status", statusLabel],
     ["Recipient", recipient],
     ["Network / asset", `${quote.network} · ${quote.asset}`],
     ["Principal", `${quote.amount} ${quote.asset}`],
@@ -386,7 +435,9 @@ function renderQuoteReview(quote) {
     row.textContent = `${debit.amount} ${debit.asset}`;
     details.append(row);
   }
-  if (isCompleted) {
+  if (isTronWithdrawal && tronStatusMessages[tronStatus]) {
+    status.textContent = tronStatusMessages[tronStatus];
+  } else if (isCompleted) {
     status.textContent =
       "The internal transfer is committed in the financial journal. No on-chain transaction was created.";
   } else if (quote.execution_status === "manual_review") {
@@ -1607,7 +1658,10 @@ async function loadHistory() {
       reversed: "отменена после сверки",
       pending_review: "ожидает проверки",
       approved: "одобрена · исполнение ожидает",
+      signed: "подписана · ожидает отправки",
+      awaiting_confirmation: "ожидает подтверждения пользователя",
       rejected: "отклонена",
+      expired: "истекла",
     };
     const depositConfirmationLabels = {
       pending: "ожидает подтверждения",
@@ -1631,8 +1685,10 @@ async function loadHistory() {
       pending_review: "ожидает проверки",
       approved: "одобрен · исполнение ожидает",
       signing: "подписывается",
+      signed: "подписана · ожидает отправки",
       broadcast: "отправлен в сеть",
       confirming: "подтверждается сетью",
+      awaiting_confirmation: "ожидает подтверждения пользователя",
       confirmed: "подтверждён",
       processing: "обрабатывается",
       uncertain: "проверяется · не отправляйте повторно",
@@ -1640,6 +1696,7 @@ async function loadHistory() {
       rejected: "отклонён",
       failed: "не выполнен",
       cancelled: "отменён",
+      expired: "истёк",
     };
     box.innerHTML = visibleHistory
       .map((item) => {

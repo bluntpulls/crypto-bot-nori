@@ -2209,3 +2209,40 @@ async def test_postgres_partial_release_failure_rolls_back_without_unbalanced_jo
 
 async def _async_value(value: str) -> str:
     return value
+
+
+@pytest.mark.asyncio
+async def test_worker_resumes_a_durable_signed_withdrawal_after_restart(
+    withdrawal_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent_id, _, _ = await _create_signed_intent(
+        withdrawal_sessions,
+        final_state="SIGNED",
+    )
+    broadcast_intents: list[UUID] = []
+
+    class MockBroadcaster:
+        def __init__(self, session: AsyncSession, settings: object) -> None:
+            del session, settings
+
+        async def broadcast(self, *, intent_id: UUID) -> None:
+            broadcast_intents.append(intent_id)
+
+    monkeypatch.setattr(
+        "app.core.financial_execution.FINANCIAL_EXECUTION_ENABLED",
+        True,
+    )
+    monkeypatch.setattr(
+        "app.services.tron_withdrawal_broadcaster.TronWithdrawalBroadcaster",
+        MockBroadcaster,
+    )
+    async with withdrawal_sessions() as session:
+        worker = TronWithdrawalReconciliationWorker(
+            session,
+            get_settings(),
+            _MockReconciliationProvider(info=None),
+        )
+        assert await worker.run_once() == 1
+
+    assert broadcast_intents == [intent_id]

@@ -66,6 +66,7 @@ from app.services.transfer_quote_service import (
     TransferQuoteIntegrityError,
     TransferQuoteService,
     enforce_minimum_policy,
+    validate_tron_mainnet_fee_reserve,
 )
 from app.services.wallet_service import WalletService
 from app.services.watcher_service import WatcherService
@@ -284,6 +285,39 @@ def test_other_transfers_keep_the_usd_equivalent_minimum() -> None:
         network_key="tron_mainnet",
         symbol="USDT",
     )
+
+
+def test_tron_mainnet_quote_requires_the_maximum_trx_fee_reserve() -> None:
+    usdt_reserve = validate_tron_mainnet_fee_reserve(
+        asset_symbol="USDT",
+        principal=Decimal("40"),
+        maximum_network_fee=Decimal("1"),
+        available_trx=Decimal("1"),
+    )
+    assert usdt_reserve["required"] == "1"
+
+    trx_reserve = validate_tron_mainnet_fee_reserve(
+        asset_symbol="TRX",
+        principal=Decimal("40"),
+        maximum_network_fee=Decimal("1"),
+        available_trx=Decimal("41"),
+    )
+    assert trx_reserve["required"] == "41"
+
+    with pytest.raises(ValueError, match="reserved network fee"):
+        validate_tron_mainnet_fee_reserve(
+            asset_symbol="USDT",
+            principal=Decimal("40"),
+            maximum_network_fee=Decimal("1"),
+            available_trx=Decimal("0.999999"),
+        )
+    with pytest.raises(ValueError, match="principal plus reserved network fee"):
+        validate_tron_mainnet_fee_reserve(
+            asset_symbol="TRX",
+            principal=Decimal("40"),
+            maximum_network_fee=Decimal("1"),
+            available_trx=Decimal("40.999999"),
+        )
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ from app.database.models import (
     SupportedToken,
     Transaction,
     TransferQuote,
+    TronWithdrawalIntent,
     User,
     Wallet,
     WalletAddress,
@@ -39,6 +40,7 @@ from app.services.fee_policy_service import (
     calculate_service_fee_usd,
     validate_fee_configuration,
 )
+from app.services.financial_history import tron_withdrawal_execution_status
 from app.services.ledger_service import LedgerService
 from app.services.price_service import PriceService, VerifiedPrice
 from app.services.wallet_service import WalletService
@@ -82,6 +84,45 @@ def enforce_minimum_policy(
         return
     if amount_usd < MINIMUM_TRANSFER_USD:
         raise ValueError("Transfer amount must be at least 40 USD equivalent")
+
+
+def validate_tron_mainnet_fee_reserve(
+    *,
+    asset_symbol: str,
+    principal: Decimal,
+    maximum_network_fee: Decimal | None,
+    available_trx: Decimal,
+) -> dict[str, object]:
+    symbol = asset_symbol.upper()
+    if (
+        symbol not in {"TRX", "USDT"}
+        or maximum_network_fee is None
+        or not principal.is_finite()
+        or principal <= 0
+        or not maximum_network_fee.is_finite()
+        or maximum_network_fee <= 0
+        or not available_trx.is_finite()
+        or available_trx < 0
+    ):
+        raise ValueError("TRON Mainnet withdrawal fee reserve is invalid")
+    required = maximum_network_fee + (
+        principal if symbol == "TRX" else Decimal("0")
+    )
+    if available_trx < required:
+        reserve_description = (
+            "principal plus reserved network fee"
+            if symbol == "TRX"
+            else "reserved network fee"
+        )
+        raise ValueError(
+            f"Insufficient posted TRX balance for {reserve_description}"
+        )
+    return {
+        "asset": "TRX",
+        "required": format(required, "f"),
+        "available": format(available_trx, "f"),
+        "sources": ["financial_journal"],
+    }
 
 
 class TransferQuoteUnavailable(RuntimeError):
@@ -744,28 +785,20 @@ class TransferQuoteService:
                     "Insufficient posted USDT balance for principal plus platform fee"
                 )
             fee_balance = (available, Decimal("0"), ["financial_journal"])
-            if token.symbol.upper() == "TRX":
-                trx_available = next(
-                    (
-                        balance
-                        for network_key, asset_symbol, balance in ledger_balances
-                        if network_key == network.key and asset_symbol.upper() == "TRX"
-                    ),
-                    Decimal("0"),
-                )
-                trx_required = amount + (maximum_network_fee or Decimal("0"))
-                if trx_available < trx_required:
-                    raise ValueError(
-                        "Insufficient posted TRX balance for principal plus reserved network fee"
-                    )
-                provenance_resource_balance = {
-                    "asset": "TRX",
-                    "required": self._decimal_text(trx_required),
-                    "available": self._decimal_text(trx_available),
-                    "sources": ["financial_journal"],
-                }
-            else:
-                provenance_resource_balance = None
+            trx_available = next(
+                (
+                    balance
+                    for network_key, asset_symbol, balance in ledger_balances
+                    if network_key == network.key and asset_symbol.upper() == "TRX"
+                ),
+                Decimal("0"),
+            )
+            provenance_resource_balance = validate_tron_mainnet_fee_reserve(
+                asset_symbol=token.symbol,
+                principal=amount,
+                maximum_network_fee=maximum_network_fee,
+                available_trx=trx_available,
+            )
         elif (
             operation_type == "withdrawal"
             and token.id != fee_token.id
@@ -1031,6 +1064,20 @@ class TransferQuoteService:
         transaction = await self.session.scalar(
             select(Transaction).where(Transaction.transfer_quote_id == quote.id)
         )
+        tron_intent = (
+            await self.session.scalar(
+                select(TronWithdrawalIntent).where(
+                    TronWithdrawalIntent.quote_id == quote.id
+                )
+            )
+            if network.key == "tron_mainnet"
+            else None
+        )
+        tron_execution_status = (
+            tron_withdrawal_execution_status(tron_intent.status)
+            if tron_intent is not None
+            else None
+        )
         with localcontext() as context:
             context.prec = 50
             total_cost_usd = self._usd(
@@ -1071,7 +1118,9 @@ class TransferQuoteService:
                 operation.review_status if operation is not None else None
             ),
             "execution_status": (
-                "pending_review"
+                tron_execution_status
+                if tron_execution_status is not None
+                else "pending_review"
                 if operation is not None
                 and operation.review_status == "pending_review"
                 else "failed"
@@ -1086,6 +1135,11 @@ class TransferQuoteService:
                 }.get(operation.status)
                 if operation is not None
                 else None
+            ),
+            **(
+                {"withdrawal_status": tron_intent.status}
+                if tron_intent is not None
+                else {}
             ),
             "transaction": (
                 {

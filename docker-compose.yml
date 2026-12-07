@@ -103,5 +103,19 @@ services:
       start_period: 60s
       retries: 3
 
+  tron-withdrawal-reconciliation:
+    build: .
+    command: python -m app.workers.tron_withdrawal_reconciliation
+    profiles: ["tron-withdrawal-reconciliation"]
+    restart: unless-stopped
+    env_file:
+      - ${NORIX_ENV_FILE:-.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wallet_bot}
+      TRON_WITHDRAWAL_RECONCILIATION_ENABLED: ${TRON_WITHDRAWAL_RECONCILIATION_ENABLED:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:

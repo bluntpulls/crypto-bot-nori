@@ -6,6 +6,8 @@ from app.services.financial_history import (
     deposit_display_status,
     reviewed_withdrawal_display_status,
     tron_deposit_display_status,
+    tron_withdrawal_display_status,
+    tron_withdrawal_execution_status,
 )
 
 
@@ -95,3 +97,29 @@ def test_tron_deposit_history_status_projection(
     expected: str,
 ) -> None:
     assert tron_deposit_display_status(state) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "history_status", "execution_status"),
+    [
+        ("AWAITING_CONFIRMATION", "awaiting_confirmation", None),
+        ("RESERVED", "pending_review", "pending_review"),
+        ("APPROVED", "approved", "approved"),
+        ("SIGNING", "signing", "signing"),
+        ("SIGNED", "signed", "signed"),
+        ("SUBMITTED", "broadcast", "broadcast"),
+        ("CONFIRMING", "confirming", "confirming"),
+        ("COMPLETED", "completed", "completed"),
+        ("UNCERTAIN", "uncertain", "manual_review"),
+        ("MANUAL_REVIEW", "uncertain", "manual_review"),
+        ("REJECTED", "rejected", "rejected"),
+        ("FAILED", "failed", "failed"),
+    ],
+)
+def test_tron_withdrawal_status_projection(
+    state: str,
+    history_status: str,
+    execution_status: str | None,
+) -> None:
+    assert tron_withdrawal_display_status(state) == history_status
+    assert tron_withdrawal_execution_status(state) == execution_status

@@ -455,8 +455,10 @@ Critical:
 - `TRON_WITHDRAWAL_MAX_FEE_SUN` defaults to `0`, so TRC-20 withdrawal resource estimates fail
   closed until an explicit fee cap is configured; this setting does not activate Mainnet.
 - `TRON_WITHDRAWAL_RESOURCE_MAX_AGE_SECONDS` bounds resource-estimate freshness.
-- `TRON_WITHDRAWAL_RECONCILIATION_ENABLED` defaults to `false`; explicitly enabling it starts
-  read-only transaction reconciliation in the standalone worker, not withdrawal execution.
+- `TRON_WITHDRAWAL_RECONCILIATION_ENABLED` defaults to `false`; the
+  `tron-withdrawal-reconciliation` Compose profile runs the standalone durable reconciliation
+  worker when explicitly enabled. Signed-state resumption is guarded by the global
+  financial-execution gate and remains disabled while `FINANCIAL_EXECUTION_ENABLED=False`.
 - `TRON_WITHDRAWAL_RECONCILIATION_POLL_INTERVAL_SECONDS` sets its polling interval.
 - `TRON_DEPOSIT_*` settings configure the disabled-by-default observer worker and bounded scan
   behavior; the worker does not activate the network/token or credit balances

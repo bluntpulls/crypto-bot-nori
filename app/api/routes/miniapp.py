@@ -43,6 +43,7 @@ from app.database.models import (
     Transaction,
     TransferQuote,
     TronDepositObservation,
+    TronWithdrawalIntent,
     User,
     Wallet,
     WalletAddress,
@@ -54,6 +55,7 @@ from app.services.check_service import payment_check_claim_status
 from app.services.financial_history import (
     deposit_display_status,
     reviewed_withdrawal_display_status,
+    tron_withdrawal_display_status,
 )
 from app.services.miniapp_operation_service import (
     MiniAppOperationConflict,
@@ -627,6 +629,7 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                 SupportedToken,
                 Transaction,
                 Wallet,
+                TronWithdrawalIntent,
             )
             .join(
                 TransferQuote,
@@ -649,6 +652,10 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                 Transaction,
                 Transaction.transfer_quote_id == TransferQuote.id,
             )
+            .outerjoin(
+                TronWithdrawalIntent,
+                TronWithdrawalIntent.operation_id == FinancialOperation.id,
+            )
             .where(
                 TransferQuote.user_id == user.id,
                 TransferQuote.operation_type == "withdrawal",
@@ -663,7 +670,15 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
         )
         reviewed_withdrawal_metadata: dict[UUID, dict] = {}
         reviewed_withdrawal_items: list[dict] = []
-        for operation, quote, network, token, transaction, wallet in reviewed_withdrawals:
+        for (
+            operation,
+            quote,
+            network,
+            token,
+            transaction,
+            wallet,
+            tron_intent,
+        ) in reviewed_withdrawals:
             execution = (
                 execution_by_transaction.get(transaction.id)
                 if transaction is not None
@@ -675,6 +690,11 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                 transaction.status if transaction is not None else None,
                 execution.recovery_status if execution is not None else None,
             )
+            tron_status = None
+            if tron_intent is not None:
+                tron_status = tron_withdrawal_display_status(tron_intent.status)
+                if tron_status != "unknown":
+                    status = tron_status
             fees = []
             if Decimal(str(getattr(quote, "platform_fee_usd", 0) or 0)) > 0:
                 fees.append(
@@ -695,6 +715,11 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                     "status": status,
                     "fees": fees,
                     "wallet": f"{wallet.label} #{wallet.id}",
+                    **(
+                        {"withdrawal_status": tron_intent.status}
+                        if tron_intent is not None
+                        else {}
+                    ),
                 }
                 continue
             reviewed_withdrawal_items.append(
@@ -705,12 +730,21 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                     "symbol": token.symbol,
                     "network": network.name,
                     "status": status,
-                    "ref": str(quote.id),
+                    "ref": (
+                        tron_intent.transaction_id
+                        if tron_intent is not None and tron_intent.transaction_id
+                        else str(quote.id)
+                    ),
                     "transaction_id": None,
                     "operation_id": str(operation.id),
                     "quote_id": str(quote.id),
                     "wallet": f"{wallet.label} #{wallet.id}",
                     "fees": fees,
+                    **(
+                        {"withdrawal_status": tron_intent.status}
+                        if tron_intent is not None
+                        else {}
+                    ),
                     "at": (
                         operation.created_at.isoformat()
                         if operation.created_at is not None
@@ -798,6 +832,12 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                         )
                     ),
                     "fees": fees,
+                    **(
+                        {"withdrawal_status": operation_data["withdrawal_status"]}
+                        if operation_data is not None
+                        and "withdrawal_status" in operation_data
+                        else {}
+                    ),
                     "deposit_ledger_state": (
                         deposit.ledger_state if deposit is not None else None
                     ),

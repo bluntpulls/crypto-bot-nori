@@ -19,10 +19,12 @@ from app.core.treasury_infrastructure import (
     validate_treasury_production_configuration,
 )
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
     TRON_MAINNET_USDT_CONTRACT,
 )
 from app.services.tron_execution_core import (
+    CustomerWithdrawalSource,
     TronBroadcastClient,
     TronBroadcastResult,
     TronSignedPayload,
@@ -32,7 +34,8 @@ from app.services.tron_execution_core import (
 )
 from app.services.tron_wallet import validate_tron_address
 from app.services.tron_withdrawal import (
-    TronTrc20TransactionBuilder,
+    TronNativeCall,
+    validate_unsigned_tron_transfer,
     TronWithdrawalError,
 )
 from app.services.tron_withdrawal_signing import TronSignerUnavailable
@@ -131,7 +134,7 @@ class TreasuryProductionSigner(TronWithdrawalSigner):
         if transaction_fingerprint != authorization.unsigned_transaction_hash:
             raise ValueError("Unsigned transaction fingerprint differs from its authorization")
         try:
-            TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            validate_unsigned_tron_transfer(
                 unsigned_transaction,
                 owner_address=authorization.sender_address,
                 call=authorization.call,
@@ -165,9 +168,31 @@ class TreasuryProductionSigner(TronWithdrawalSigner):
 
     @staticmethod
     def _validate_authorization(authorization: TronSigningAuthorization) -> None:
+        native_transfer = isinstance(authorization.call, TronNativeCall)
         if (
             authorization.network_key != TRON_MAINNET_NETWORK_KEY
-            or authorization.contract_address != TRON_MAINNET_USDT_CONTRACT
+            or (
+                native_transfer
+                and not isinstance(authorization.source, CustomerWithdrawalSource)
+            )
+            or (
+                isinstance(authorization.source, CustomerWithdrawalSource)
+                and authorization.source.intent_id != authorization.intent_id
+            )
+            or authorization.contract_address
+            != (
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                if native_transfer
+                else TRON_MAINNET_USDT_CONTRACT
+            )
+            or authorization.call.contract_address != authorization.contract_address
+            or authorization.call.network_key != authorization.network_key
+            or authorization.call.recipient_address
+            != authorization.recipient_address
+            or authorization.call.amount_base_units
+            != authorization.amount_base_units
+            or authorization.call.intent_fingerprint
+            != authorization.intent_fingerprint
             or not _HASH.fullmatch(authorization.intent_fingerprint)
             or not _HASH.fullmatch(authorization.unsigned_transaction_hash)
             or type(authorization.amount_base_units) is not int
@@ -176,15 +201,15 @@ class TreasuryProductionSigner(TronWithdrawalSigner):
             or authorization.maximum_fee_sun <= 0
         ):
             raise ValueError(
-                "Signing authorization does not identify an approved Mainnet USDT intent"
+                "Signing authorization does not identify an approved Mainnet TRX or USDT intent"
             )
-        for address in (
-            authorization.sender_address,
-            authorization.recipient_address,
-            authorization.contract_address,
-        ):
+        for address in (authorization.sender_address, authorization.recipient_address):
             if validate_tron_address(address) != address:
                 raise ValueError("Signing authorization contains a noncanonical TRON address")
+        if not native_transfer and validate_tron_address(
+            authorization.contract_address
+        ) != authorization.contract_address:
+            raise ValueError("Signing authorization contains a noncanonical TRON contract")
 
     def _validate_response(
         self,

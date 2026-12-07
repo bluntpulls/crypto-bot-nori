@@ -58,6 +58,45 @@ def reviewed_withdrawal_display_status(
     return operation or transaction or "unknown"
 
 
+def tron_withdrawal_execution_status(status: object | None) -> str | None:
+    value = _state(status).upper()
+    return {
+        "RESERVED": "pending_review",
+        "APPROVED": "approved",
+        "SIGNING": "signing",
+        "SIGNED": "signed",
+        "SUBMITTED": "broadcast",
+        "CONFIRMING": "confirming",
+        "COMPLETED": "completed",
+        "REJECTED": "rejected",
+        "FAILED": "failed",
+        "UNCERTAIN": "manual_review",
+        "MANUAL_REVIEW": "manual_review",
+        "CANCELLED": "cancelled",
+        "EXPIRED": "expired",
+    }.get(value)
+
+
+def tron_withdrawal_display_status(status: object | None) -> str:
+    value = _state(status).upper()
+    return {
+        "AWAITING_CONFIRMATION": "awaiting_confirmation",
+        "RESERVED": "pending_review",
+        "APPROVED": "approved",
+        "SIGNING": "signing",
+        "SIGNED": "signed",
+        "SUBMITTED": "broadcast",
+        "CONFIRMING": "confirming",
+        "COMPLETED": "completed",
+        "REJECTED": "rejected",
+        "FAILED": "failed",
+        "UNCERTAIN": "uncertain",
+        "MANUAL_REVIEW": "uncertain",
+        "CANCELLED": "cancelled",
+        "EXPIRED": "expired",
+    }.get(value, "unknown")
+
+
 def deposit_display_status(
     transaction_status: object | None,
     ledger_status: object | None,

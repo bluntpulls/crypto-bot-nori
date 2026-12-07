@@ -140,6 +140,34 @@ test("Reviewed EVM and Solana quotes can only be submitted for admin review", ()
   assert.equal(context.state.activeQuoteId, null);
 });
 
+test("TRON quote review displays uncertain persisted state without allowing retry", () => {
+  const { context, classes, status } = makeQuoteReviewContext();
+  context.renderQuoteReview({
+    quote_id: "tron-quote-123",
+    operation_type: "withdrawal",
+    review_required: true,
+    execution_status: "manual_review",
+    withdrawal_status: "UNCERTAIN",
+    status: "confirmed",
+    network: "tron_mainnet",
+    asset: "TRX",
+    recipient: { type: "address", address: "TRecipient" },
+    amount: "1",
+    recipient_amount: "1",
+    platform_fee: { amount: "0", asset: "TRX", usd: "0" },
+    network_fee: { amount: "0.1", asset: "TRX", usd: "0.1" },
+    total_cost_usd: "0.1",
+    expires_at: "2026-01-02T00:00:00Z",
+    policy_version: "test",
+    total_debit_by_asset: [],
+  });
+
+  assert.match(status.textContent, /outcome is uncertain/i);
+  assert.match(status.textContent, /do not retry/i);
+  assert.equal(classes.has("hidden"), true);
+  assert.equal(context.state.activeQuoteId, null);
+});
+
 function makeHistoryContext(fetchMiniAppJson) {
   const attributes = {};
   const writes = [];
@@ -880,6 +908,30 @@ test("reviewed withdrawal history displays its current administrative status", a
   assert.match(box.innerHTML, /Sepolia/);
   assert.match(box.innerHTML, /ожидает проверки/);
   assert.equal(attributes["aria-busy"], "false");
+});
+
+test("TRON withdrawal history displays uncertain state without inviting a retry", async () => {
+  const { context, box } = makeHistoryContext(async () => ({
+    response: { ok: true },
+    data: {
+      items: [
+        {
+          kind: "reviewed_withdrawal",
+          direction: "withdrawal",
+          amount: "1",
+          symbol: "TRX",
+          network: "TRON Mainnet",
+          status: "uncertain",
+          withdrawal_status: "UNCERTAIN",
+        },
+      ],
+    },
+  }));
+  context.state.historyFilter = "withdrawal";
+
+  await context.loadHistory();
+
+  assert.match(box.innerHTML, /проверяется · не отправляйте повторно/);
 });
 
 test("Mini App history labels ledger fees and uncertain transactions accurately", async () => {
