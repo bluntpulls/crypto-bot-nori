@@ -3,8 +3,8 @@
 Production-oriented Telegram wallet over **real** EVM blockchains (not a simulated balance ledger).
 
 Only the approved testnet RPC endpoints are supported. `NETWORK_MODE=mainnet` and custom RPC
-endpoints are rejected by settings and adapters. Financial execution is separately disabled in
-application code; no runtime setting or environment variable can enable sends or ledger settlement.
+endpoints are rejected by settings and adapters. Mainnet execution remains disabled in application
+code. The separate testnet execution path is development-only and requires explicit opt-in.
 
 ## What it does
 
@@ -72,11 +72,12 @@ delete, or modify existing user or wallet data.
 - Tokens: native + USDT/USDC (testnet ERC-20 contracts optional via DB)
 
 Solana uses the approved Devnet RPC endpoint and verifies its genesis hash before RPC operations.
-Solana address provisioning remains testnet-only. TRON support is limited to native TRX on
-Shasta testnet: the background watcher can detect incoming native transfers, persist their
-transaction status, and notify the owner. TRC-20 and mainnet operations are not implemented.
-The Shasta watcher does not credit the internal financial ledger; ledger credit and sending
-remain disabled by application policy.
+Solana address provisioning remains testnet-only. TRON's operational adapter is restricted to
+Shasta testnet. Its background watcher observes native TRX transfers, while adapter-level TRC-20
+balance, event-scan, and transfer methods are not exposed as supported generic wallet routes.
+The Shasta watcher does not credit the internal financial ledger; ledger credit and withdrawal
+execution remain disabled. A separate TRON Mainnet provider is read-only and supplies observation
+evidence only; it does not sign, broadcast, or settle transactions.
 TRON transactions use `tronpy[offline]==0.8.0` with an explicit Shasta HTTPS endpoint.
 Native transfer fees are estimated from current account Bandwidth resources and Shasta chain
 parameters. `TRON_MAX_FEE_SUN` limits that estimate only; native `TransferContract` transactions
