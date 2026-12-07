@@ -70,9 +70,9 @@ async def recovery_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession]
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0065_ethereum_mainnet_deposit_guard":
+        if revision != "0066_bsc_polygon_mainnet":
             pytest.fail(
-                "Expected schema 0065_ethereum_mainnet_deposit_guard, "
+                "Expected schema 0066_bsc_polygon_mainnet, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -129,6 +129,69 @@ async def recovery_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession]
         eth.is_active, usdt.is_active = token_states
         await session.commit()
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bsc_polygon_migration_seeds_inactive_isolated_networks(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    async with recovery_sessions() as session:
+        networks = list(
+            await session.scalars(
+                select(SupportedNetwork).where(
+                    SupportedNetwork.key.in_(
+                        ("bsc_mainnet", "polygon_mainnet")
+                    )
+                )
+            )
+        )
+        assert {
+            network.key: (
+                network.chain_id,
+                network.native_symbol,
+                network.is_testnet,
+                network.is_active,
+            )
+            for network in networks
+        } == {
+            "bsc_mainnet": (56, "BNB", False, False),
+            "polygon_mainnet": (137, "POL", False, False),
+        }
+
+        network_ids = {network.id for network in networks}
+        tokens = list(
+            await session.scalars(
+                select(SupportedToken).where(
+                    SupportedToken.network_id.in_(network_ids)
+                )
+            )
+        )
+        assert {
+            (token.network_id, token.symbol, token.decimals, token.is_active)
+            for token in tokens
+        } == {
+            (network.id, symbol, decimals, False)
+            for network in networks
+            for symbol, decimals in (
+                (("BNB", 18), ("USDT", 18), ("USDC", 18))
+                if network.key == "bsc_mainnet"
+                else (("POL", 18), ("USDT", 6), ("USDC", 6))
+            )
+        }
+        assert all(token.contract_address is None for token in tokens)
+
+        chain_constraint = await session.scalar(
+            text(
+                "SELECT pg_get_constraintdef(oid) "
+                "FROM pg_constraint "
+                "WHERE conrelid = "
+                "'public.ethereum_withdrawal_executions'::regclass "
+                "AND conname = 'ck_ethereum_withdrawal_execution_chain'"
+            )
+        )
+        assert chain_constraint is not None
+        assert "56" in chain_constraint
+        assert "137" in chain_constraint
 
 
 class StaticRecoveryAdapter:
@@ -296,7 +359,7 @@ class StaticWalletService:
 
 def _allow_isolated_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
     def allow_execution(action: str) -> None:
-        assert "Ethereum Mainnet" in action
+        assert "EVM Mainnet" in action
 
     def allow_test_route(
         route: object | None,
@@ -307,7 +370,7 @@ def _allow_isolated_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
     ) -> bool:
         return (
             route is not None
-            and getattr(route, "symbol", None) == "ETH"
+            and getattr(route, "symbol", None) in {"ETH", "BNB", "POL"}
             and getattr(route, "kind", None) == "native"
             and getattr(kind, "value", kind) == "native"
             and contract_address is None
@@ -332,15 +395,16 @@ async def _seed_withdrawal(
     attempt_count: int = 1,
     attempted_at: datetime | None = None,
     operation_status: str = "uncertain",
+    network_key: str = "ethereum_mainnet",
 ) -> SimpleNamespace:
     network = await session.scalar(
-        select(SupportedNetwork).where(SupportedNetwork.key == "ethereum_mainnet")
+        select(SupportedNetwork).where(SupportedNetwork.key == network_key)
     )
     assert network is not None
     eth = await session.scalar(
         select(SupportedToken).where(
             SupportedToken.network_id == network.id,
-            SupportedToken.symbol == "ETH",
+            SupportedToken.symbol == network.native_symbol,
         )
     )
     usdt = await session.scalar(
@@ -350,13 +414,19 @@ async def _seed_withdrawal(
         )
     )
     assert eth is not None and usdt is not None
+    network_state_before = (network.is_active, network.confirmations)
+    native_token_active_before = eth.is_active
+    if network_key != "ethereum_mainnet":
+        network.is_active = True
+        network.confirmations = max(network.confirmations, 1)
+        eth.is_active = True
     suffix = uuid4().hex
     sender = "0x" + "1" * 40
     recipient = "0x" + "2" * 40
     now = datetime.now(UTC)
     user = User(
         telegram_id=70_000_000_000 + int(suffix[:8], 16),
-        username=f"eth_recovery_{suffix[:12]}",
+        username=f"evm_recovery_{suffix[:12]}",
         language="en",
         status=UserStatus.ACTIVE,
     )
@@ -365,7 +435,7 @@ async def _seed_withdrawal(
         network_id=network.id,
         asset_token_id=eth.id,
         mode=WalletMode.CUSTODIAL,
-        label=f"eth-recovery-{suffix[:8]}",
+        label=f"{network_key}-{suffix[:8]}",
         status="active",
         wallet_type="custodial",
         is_selected=False,
@@ -387,7 +457,7 @@ async def _seed_withdrawal(
         direction=TxDirection.DEPOSIT,
         status=TxStatus.CONFIRMED,
         amount=Decimal("0.25"),
-        asset_symbol="ETH",
+        asset_symbol=network.native_symbol,
         from_address="0x" + "4" * 40,
         to_address=sender,
         tx_hash="0x" + "d" * 64,
@@ -501,7 +571,7 @@ async def _seed_withdrawal(
         service_fee_token_id=usdt.id,
         service_fee_amount=Decimal("0"),
         service_fee_usd=Decimal("0"),
-        asset_symbol="ETH",
+        asset_symbol=network.native_symbol,
         from_address=sender,
         to_address=recipient,
         tx_hash=signed_hash,
@@ -515,7 +585,7 @@ async def _seed_withdrawal(
         transaction_id=transaction.id,
         network_id=network.id,
         sender_address=sender,
-        chain_id=1,
+        chain_id=network.chain_id,
         nonce=7 if attempt_count else None,
         signed_transaction_hash=signed_hash if attempt_count else None,
         signer_id="isolated-test-signer" if attempt_count else None,
@@ -545,6 +615,8 @@ async def _seed_withdrawal(
         sender=sender,
         recipient=recipient,
         signed_hash=signed_hash,
+        network_state_before=network_state_before,
+        native_token_active_before=native_token_active_before,
     )
 
 
@@ -697,11 +769,14 @@ def _observation(
 
 async def _prepare_broadcast_intent(
     session: AsyncSession,
+    *,
+    network_key: str = "ethereum_mainnet",
 ) -> SimpleNamespace:
     data = await _seed_withdrawal(
         session,
         attempt_count=0,
         operation_status="reserved",
+        network_key=network_key,
     )
     session.add(
         WithdrawalReviewDecision(
@@ -822,6 +897,64 @@ async def test_ethereum_broadcaster_persists_nonce_before_single_fake_broadcast(
         assert data.execution.broadcast_status == "accepted"
         assert data.execution.broadcast_response_hash == tx_hash
         assert data.execution.recovery_status == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("network_key", "chain_id", "native_symbol"),
+    (
+        ("bsc_mainnet", 56, "BNB"),
+        ("polygon_mainnet", 137, "POL"),
+    ),
+)
+async def test_bsc_polygon_broadcaster_persists_chain_specific_execution(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    network_key: str,
+    chain_id: int,
+    native_symbol: str,
+) -> None:
+    _allow_isolated_broadcast(monkeypatch)
+
+    async def assert_reservation(
+        _ledger: FinancialLedgerService,
+        *,
+        operation_id: UUID,
+        quote_id: UUID,
+    ) -> None:
+        assert operation_id.int > 0
+        assert quote_id.int > 0
+
+    monkeypatch.setattr(
+        FinancialLedgerService,
+        "assert_reviewed_withdrawal_reservation",
+        assert_reservation,
+    )
+    tx_hash = "0x" + ("b" if network_key == "bsc_mainnet" else "c") * 64
+    async with recovery_sessions() as session:
+        data = await _prepare_broadcast_intent(
+            session,
+            network_key=network_key,
+        )
+        try:
+            adapter = StaticBroadcastAdapter(tx_hash=tx_hash)
+
+            result = await _broadcast(session, data, adapter)
+
+            assert result.tx_hash == tx_hash
+            assert adapter.calls == 1
+            assert data.network.chain_id == chain_id
+            assert data.eth.symbol == native_symbol
+            assert data.execution.chain_id == chain_id
+            assert data.execution.broadcast_attempt_count == 1
+            assert data.execution.signed_transaction_hash == tx_hash
+        finally:
+            (
+                data.network.is_active,
+                data.network.confirmations,
+            ) = data.network_state_before
+            data.eth.is_active = data.native_token_active_before
+            await session.commit()
 
 
 @pytest.mark.asyncio

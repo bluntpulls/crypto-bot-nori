@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.mainnet_networks import is_evm_mainnet_network
 from app.database.enums import AssetKind, CheckStatus, UserStatus
 from app.database.models import (
     FinancialOperation,
@@ -57,7 +58,7 @@ USD_QUANTUM = Decimal("0.000000000000000001")
 NATIVE_PRICE_IDS_BY_SYMBOL = {
     "BNB": "binancecoin",
     "ETH": "ethereum",
-    "POL": "matic-network",
+    "POL": "polygon-ecosystem-token",
     "SOL": "solana",
     "TRX": "tron",
 }
@@ -195,12 +196,22 @@ class TransferQuoteService:
             and not network.is_testnet
             and not network.is_active
         )
+        is_evm_mainnet_preview = (
+            network is not None
+            and operation_type == "withdrawal"
+            and is_evm_mainnet_network(network)
+            and not network.is_active
+            and self.settings.is_testnet
+        )
         if (
             network is None
-            or (not network.is_active and not is_tron_mainnet_preview)
+            or (
+                not network.is_active
+                and not (is_tron_mainnet_preview or is_evm_mainnet_preview)
+            )
             or (
                 network.is_testnet != self.settings.is_testnet
-                and not is_tron_mainnet_preview
+                and not (is_tron_mainnet_preview or is_evm_mainnet_preview)
             )
         ):
             raise ValueError("Unknown or inactive network")

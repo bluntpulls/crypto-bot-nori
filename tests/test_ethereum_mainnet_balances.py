@@ -71,7 +71,18 @@ def _service(
         network_family="evm",
         chain_id=chain_id,
         is_testnet=is_testnet,
-        name="Ethereum Mainnet" if not is_testnet else "Ethereum Sepolia",
+        native_symbol={
+            "ethereum": "ETH",
+            "ethereum_mainnet": "ETH",
+            "bsc_mainnet": "BNB",
+            "polygon_mainnet": "POL",
+        }.get(network_key, "ETH"),
+        name={
+            "ethereum": "Ethereum Sepolia",
+            "ethereum_mainnet": "Ethereum Mainnet",
+            "bsc_mainnet": "BNB Chain Mainnet",
+            "polygon_mainnet": "Polygon Mainnet",
+        }.get(network_key, "Ethereum Sepolia"),
     )
     service = BalanceService(
         _Session(network),  # type: ignore[arg-type]
@@ -136,6 +147,59 @@ def test_mainnet_network_record_uses_mainnet_balance_provider() -> None:
         ("ethereum_mainnet", "USDT"),
         ("ethereum_mainnet", "USDC"),
     }
+
+
+def test_bsc_and_polygon_mainnet_balances_use_separate_provider_routes() -> None:
+    for network_key, chain_id, native_symbol, rpc_key, contract_fields in (
+        (
+            "bsc_mainnet",
+            56,
+            "BNB",
+            "bsc",
+            {
+                "BSC_MAINNET_USDT_CONTRACT": "0x" + "11" * 20,
+                "BSC_MAINNET_USDC_CONTRACT": "0x" + "22" * 20,
+            },
+        ),
+        (
+            "polygon_mainnet",
+            137,
+            "POL",
+            "polygon",
+            {
+                "POLYGON_MAINNET_USDT_CONTRACT": "0x" + "33" * 20,
+                "POLYGON_MAINNET_USDC_CONTRACT": "0x" + "44" * 20,
+            },
+        ),
+    ):
+        settings = Settings(
+            _env_file=None,
+            TELEGRAM_BOT_TOKEN="123456789:test",
+            **contract_fields,
+        )
+        service = _service(
+            settings,
+            network_key=network_key,
+            chain_id=chain_id,
+            is_testnet=False,
+        )
+        service._evm_mainnet_providers[rpc_key] = _MainnetProvider()
+        wallet = SimpleNamespace(
+            network_id=None,
+            asset_token_id=None,
+            addresses=[SimpleNamespace(network_id=1, address=_ADDRESS)],
+        )
+
+        lines = asyncio.run(
+            service._evm_mainnet_lines(wallet)  # type: ignore[arg-type]
+        )
+
+        assert {(line.network_key, line.symbol) for line in lines} == {
+            (network_key, native_symbol),
+            (network_key, "USDT"),
+            (network_key, "USDC"),
+        }
+        assert all(line.amount == 1 for line in lines)
 
 
 def test_unconfigured_mainnet_rpc_does_not_make_mainnet_requests() -> None:

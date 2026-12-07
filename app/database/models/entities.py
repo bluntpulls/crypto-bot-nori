@@ -434,7 +434,7 @@ class EthereumWithdrawalExecution(Base):
     __tablename__ = "ethereum_withdrawal_executions"
     __table_args__ = (
         CheckConstraint(
-            "chain_id = 1",
+            "chain_id IN (1, 56, 137)",
             name="ck_ethereum_withdrawal_execution_chain",
         ),
         CheckConstraint(

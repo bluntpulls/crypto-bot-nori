@@ -12,6 +12,10 @@ from sqlalchemy.orm import selectinload
 from app.blockchain.services.registry import AdapterRegistry
 from app.core import financial_execution
 from app.core.config import Settings
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.database.enums import CheckStatus, TxStatus
 from app.database.models import (
     EthereumWithdrawalExecution,
@@ -211,12 +215,9 @@ class ReviewedWithdrawalService:
                         SupportedNetwork,
                         quote.network_id,
                     )
-                    mainnet_ethereum = (
+                    mainnet_evm = (
                         network is not None
-                        and network.key == "ethereum_mainnet"
-                        and network.network_family == "evm"
-                        and network.chain_id == 1
-                        and not network.is_testnet
+                        and is_evm_mainnet_network(network)
                         and not self.settings.is_testnet
                     )
                     testnet = (
@@ -234,12 +235,17 @@ class ReviewedWithdrawalService:
                     if (
                         network is None
                         or not network.is_active
-                        or not (mainnet_ethereum or testnet)
+                        or not (mainnet_evm or testnet)
                     ):
                         raise FinancialLedgerConflict(
                             "Only supported active withdrawal networks can be approved"
                         )
-                    if mainnet_ethereum:
+                    if mainnet_evm:
+                        network_identity = evm_mainnet_identity(network.key)
+                        if network_identity is None:
+                            raise FinancialLedgerConflict(
+                                "Unsupported EVM Mainnet network"
+                            )
                         asset = await self.session.get(
                             SupportedToken,
                             quote.asset_token_id,
@@ -262,7 +268,7 @@ class ReviewedWithdrawalService:
                             or network_fee_token is None
                             or not asset_route_matches(
                                 asset_route_for(
-                                    "ethereum",
+                                    network_identity[0],
                                     asset.symbol,
                                     self.settings,
                                 ),
@@ -272,7 +278,7 @@ class ReviewedWithdrawalService:
                             )
                             or not asset_route_matches(
                                 asset_route_for(
-                                    "ethereum",
+                                    network_identity[0],
                                     fee_token.symbol,
                                     self.settings,
                                 ),
@@ -282,7 +288,7 @@ class ReviewedWithdrawalService:
                             )
                             or not asset_route_matches(
                                 asset_route_for(
-                                    "ethereum",
+                                    network_identity[0],
                                     network_fee_token.symbol,
                                     self.settings,
                                 ),
@@ -290,13 +296,14 @@ class ReviewedWithdrawalService:
                                 contract_address=network_fee_token.contract_address,
                                 decimals=network_fee_token.decimals,
                             )
-                            or network_fee_token.symbol.upper() != "ETH"
+                            or network_fee_token.symbol.upper()
+                            != network.native_symbol.upper()
                         ):
                             raise FinancialLedgerConflict(
-                                "Ethereum Mainnet assets or fees are not configured"
+                                "EVM Mainnet assets or fees are not configured"
                             )
                         financial_execution.assert_financial_execution_allowed(
-                            "Ethereum Mainnet withdrawal approval"
+                            "EVM Mainnet withdrawal approval"
                         )
                     else:
                         financial_execution.assert_testnet_execution_allowed(
@@ -442,11 +449,11 @@ class ReviewedWithdrawalService:
                             == operation.id
                         )
                     )
-                    if network.key == "ethereum_mainnet"
+                    if is_evm_mainnet_network(network)
                     else None
                 )
                 if (
-                    network.key != "ethereum_mainnet"
+                    not is_evm_mainnet_network(network)
                     or (
                         execution is not None
                         and execution.broadcast_attempt_count == 1

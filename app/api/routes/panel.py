@@ -106,7 +106,7 @@ _PANEL_SCHEMA_REVISION_ORDER = {
     "0062_check_reviewed_claims": 62,
     "0063_ethereum_mainnet": 63,
     "0064_ethereum_withdrawal_recovery": 64,
-    "0065_ethereum_mainnet_deposit_guard": 65,
+    "0066_bsc_polygon_mainnet": 66,
 }
 
 
@@ -1519,34 +1519,34 @@ async def _transactions(
         if execution is not None:
             fields.extend(
                 [
-                    ("Статус исполнения Ethereum", execution.recovery_status),
-                    ("Ethereum chain ID", execution.chain_id),
-                    ("Ethereum sender nonce", execution.nonce if execution.nonce is not None else "—"),
+                    ("Статус исполнения EVM Mainnet", execution.recovery_status),
+                    ("EVM Mainnet chain ID", execution.chain_id),
+                    ("EVM sender nonce", execution.nonce if execution.nonce is not None else "—"),
                     (
-                        "Подписанный Ethereum hash",
+                        "Подписанный EVM hash",
                         execution.signed_transaction_hash or "—",
                     ),
                     (
-                        "Ethereum broadcast state",
+                        "EVM broadcast state",
                         execution.broadcast_status or "not started",
                     ),
                     (
-                        "Ethereum broadcast attempts",
+                        "EVM broadcast attempts",
                         execution.broadcast_attempt_count,
                     ),
                     (
-                        "Ethereum broadcast attempted",
+                        "EVM broadcast attempted",
                         _iso(execution.broadcast_attempted_at)
                         if execution.broadcast_attempted_at
                         else "—",
                     ),
                     (
-                        "Ethereum replacement hash",
+                        "EVM replacement hash",
                         execution.replacement_tx_hash or "—",
                     ),
-                    ("Ethereum recovery state", execution.recovery_status),
+                    ("EVM recovery state", execution.recovery_status),
                     (
-                        "Ethereum recovery details",
+                        "EVM recovery details",
                         execution.recovery_error or "—",
                     ),
                 ]

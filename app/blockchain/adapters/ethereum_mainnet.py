@@ -16,6 +16,7 @@ from app.blockchain.adapters.mainnet_readonly_rpc import (
     MainnetRpcHealth,
 )
 from app.core.config import Settings
+from app.core.mainnet_networks import EVM_MAINNET_CHAIN_IDS
 from app.services.mainnet_asset_registry import (
     MainnetAssetRoute,
     assets_for_network,
@@ -47,7 +48,7 @@ class EthereumFeeEstimate:
 
 
 class EthereumMainnetProvider:
-    """Read-only Ethereum Mainnet RPC operations with strict response validation."""
+    """Read-only EVM Mainnet RPC operations with strict response validation."""
 
     network_key = "ethereum_mainnet"
     chain_id = 1
@@ -60,16 +61,24 @@ class EthereumMainnetProvider:
         *,
         assets: tuple[MainnetAssetRoute, ...] | None = None,
     ) -> None:
-        if rpc.network_key != "ethereum":
-            raise ValueError("Ethereum Mainnet provider requires Ethereum RPC")
+        if rpc.network_key not in {"ethereum", "bsc", "polygon"}:
+            raise ValueError("EVM Mainnet provider requires a supported EVM RPC")
         self.rpc = rpc
+        self.rpc_network_key = rpc.network_key
+        self.chain_id = EVM_MAINNET_CHAIN_IDS[rpc.network_key]
+        self.native_symbol = {
+            "ethereum": "ETH",
+            "bsc": "BNB",
+            "polygon": "POL",
+        }[rpc.network_key]
+        self.network_key = f"{rpc.network_key}_mainnet"
         configured_assets = (
-            assets_for_network("ethereum") if assets is None else assets
+            assets_for_network(rpc.network_key) if assets is None else assets
         )
         self.assets = {
             asset.symbol: asset
             for asset in configured_assets
-            if asset.network_key == "ethereum"
+            if asset.network_key == rpc.network_key
         }
 
     @classmethod
@@ -77,21 +86,24 @@ class EthereumMainnetProvider:
         cls,
         settings: Settings,
         *,
+        network_key: str = "ethereum",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> EthereumMainnetProvider:
+        if network_key not in EVM_MAINNET_CHAIN_IDS:
+            raise ValueError("Unsupported EVM Mainnet provider network")
         return cls(
             MainnetReadOnlyRpcPool.from_settings(
-                "ethereum",
+                network_key,
                 settings,
                 transport=transport,
             ),
-            assets=assets_for_network("ethereum", settings),
+            assets=assets_for_network(network_key, settings),
         )
 
     async def verify_chain_identity(self) -> None:
         result = await self.rpc.call("eth_chainId")
-        if self._quantity(result, "chain ID") != 1:
-            raise MainnetRpcError("ethereum", "network_mismatch")
+        if self._quantity(result, "chain ID") != self.chain_id:
+            raise MainnetRpcError(self.rpc_network_key, "network_mismatch")
 
     async def verify_network_identity(self) -> None:
         await self.verify_chain_identity()
@@ -133,7 +145,7 @@ class EthereumMainnetProvider:
         asset: MainnetAssetRoute,
     ) -> int:
         registered_asset = self._registered_asset(asset)
-        if registered_asset.symbol == "ETH":
+        if registered_asset.kind == "native":
             return await self.get_native_balance_wei(address)
         if registered_asset.kind != "token" or not registered_asset.contract_or_mint:
             raise EthereumMainnetDataError(
@@ -154,8 +166,11 @@ class EthereumMainnetProvider:
     ) -> int:
         owner = self._address(address)
         contract = self._address(contract_address)
-        if type(expected_decimals) is not int or expected_decimals != 6:
-            raise EthereumMainnetDataError("Unsupported Ethereum token decimals")
+        if (
+            type(expected_decimals) is not int
+            or not 0 <= expected_decimals <= 18
+        ):
+            raise EthereumMainnetDataError("Unsupported EVM token decimals")
         await self._validate_token_contract(contract, expected_decimals)
         call_data = "0x70a08231" + owner[2:].lower().rjust(64, "0")
         result = await self.rpc.call(
@@ -177,8 +192,11 @@ class EthereumMainnetProvider:
         if not isinstance(returned_hash, str) or returned_hash.lower() != tx_hash.lower():
             raise EthereumMainnetDataError("Transaction hash does not match the query")
         chain_id = transaction.get("chainId")
-        if chain_id is not None and self._quantity(chain_id, "transaction chain ID") != 1:
-            raise EthereumMainnetDataError("Transaction is not on Ethereum Mainnet")
+        if (
+            chain_id is not None
+            and self._quantity(chain_id, "transaction chain ID") != self.chain_id
+        ):
+            raise EthereumMainnetDataError("Transaction is on a different EVM network")
         block_number = transaction.get("blockNumber")
         if block_number is not None:
             self._quantity(block_number, "transaction block number")
@@ -595,7 +613,6 @@ class EthereumMainnetProvider:
             != receipt_block_number
             or self._abi_uint256(log.get("data"), "token transfer amount")
             != amount_base_units
-            or route.decimals != 6
         ):
             return False
         return True
@@ -702,13 +719,11 @@ class EthereumMainnetProvider:
         sender = self._address(from_address)
         recipient = self._address(to_address)
         registered_asset = self._registered_asset(asset)
-        if registered_asset.symbol == "ETH":
+        if registered_asset.kind == "native":
             value_wei = amount_base_units
             data = "0x"
         elif (
             registered_asset.kind == "token"
-            and registered_asset.symbol in {"USDT", "USDC"}
-            and registered_asset.decimals == 6
             and registered_asset.contract_or_mint
         ):
             contract = self._address(registered_asset.contract_or_mint)
@@ -802,7 +817,7 @@ class EthereumMainnetProvider:
         registered = self.assets.get(asset.symbol)
         if (
             registered is None
-            or asset.network_key != "ethereum"
+            or asset.network_key != self.rpc_network_key
             or asset.kind != registered.kind
             or asset.decimals != registered.decimals
             or asset.contract_or_mint != registered.contract_or_mint
@@ -874,3 +889,6 @@ class EthereumMainnetProvider:
         ):
             raise EthereumMainnetDataError(f"RPC returned an invalid {label}")
         return value
+
+
+EvmMainnetProvider = EthereumMainnetProvider

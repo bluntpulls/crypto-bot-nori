@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.blockchain.adapters.ethereum_mainnet import EthereumMainnetProvider
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
-from app.core.mainnet_networks import EVM_MAINNET_CHAIN_IDS
-from app.core.rpc_policy import TESTNET_CHAIN_IDS
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.database.enums import AssetKind
 from app.database.models import SupportedNetwork, SupportedToken, Wallet
 from app.database.repositories import NetworkRepository
@@ -83,6 +85,7 @@ class BalanceService:
         self.redis = redis
         self.networks = NetworkRepository(session)
         self.ethereum_mainnet_provider = ethereum_mainnet_provider
+        self._evm_mainnet_providers: dict[str, EthereumMainnetBalanceProvider] = {}
 
     async def get_wallet_balances(self, wallet: Wallet) -> list[BalanceLine]:
         networks = await self.networks.list_active(self.settings.is_testnet)
@@ -122,10 +125,12 @@ class BalanceService:
                 )
             )
 
-        mainnet_lines = await self._ethereum_mainnet_lines(wallet)
+        mainnet_lines = await self._evm_mainnet_lines(wallet)
         lines.extend(mainnet_lines)
         mainnet_price_ids = {
             "ETH": "ethereum",
+            "BNB": "binancecoin",
+            "POL": "polygon-ecosystem-token",
             "USDT": "tether",
             "USDC": "usd-coin",
         }
@@ -145,6 +150,12 @@ class BalanceService:
                 ("ethereum_mainnet", "ETH"): "ethereum",
                 ("ethereum_mainnet", "USDT"): "tether",
                 ("ethereum_mainnet", "USDC"): "usd-coin",
+                ("bsc_mainnet", "BNB"): "binancecoin",
+                ("polygon_mainnet", "POL"): "polygon-ecosystem-token",
+                ("bsc_mainnet", "USDT"): "tether",
+                ("bsc_mainnet", "USDC"): "usd-coin",
+                ("polygon_mainnet", "USDT"): "tether",
+                ("polygon_mainnet", "USDC"): "usd-coin",
             }
         )
         for line in lines:
@@ -154,19 +165,17 @@ class BalanceService:
         return lines
 
     async def _ethereum_mainnet_lines(self, wallet: Wallet) -> list[BalanceLine]:
-        if self.ethereum_mainnet_provider is None:
-            rpc_setting = getattr(self.settings, "ethereum_mainnet_rpc_url", None)
-            if rpc_setting is None:
-                return []
-            get_secret_value = getattr(rpc_setting, "get_secret_value", None)
-            if not callable(get_secret_value):
-                raise TypeError("Ethereum Mainnet RPC setting must be a SecretStr")
-            if not get_secret_value().strip():
-                return []
-            self.ethereum_mainnet_provider = EthereumMainnetProvider.from_settings(
-                self.settings
-            )
+        return await self._evm_mainnet_lines(
+            wallet,
+            network_keys={"ethereum_mainnet"},
+        )
 
+    async def _evm_mainnet_lines(
+        self,
+        wallet: Wallet,
+        *,
+        network_keys: set[str] | None = None,
+    ) -> list[BalanceLine]:
         addresses = [
             address
             for address in wallet.addresses
@@ -179,31 +188,6 @@ class BalanceService:
             select(SupportedNetwork).where(SupportedNetwork.id.in_(network_ids))
         )
         network_by_id = {network.id: network for network in network_rows}
-        eligible_addresses = []
-        for address in addresses:
-            network = network_by_id.get(address.network_id)
-            if (
-                network is None
-                or network.key not in {"ethereum", "ethereum_mainnet"}
-                or network.network_family != "evm"
-            ):
-                continue
-            if network.key == "ethereum_mainnet":
-                if (
-                    network.is_testnet
-                    or network.chain_id != EVM_MAINNET_CHAIN_IDS["ethereum"]
-                ):
-                    continue
-            elif network.is_testnet:
-                if network.chain_id != TESTNET_CHAIN_IDS["ethereum"]:
-                    continue
-            elif network.chain_id != EVM_MAINNET_CHAIN_IDS["ethereum"]:
-                continue
-            eligible_addresses.append(address)
-        if not eligible_addresses:
-            return []
-
-        routes = assets_for_network("ethereum", self.settings)
         selected_token = None
         if wallet.asset_token_id is not None:
             selected_token = await self.session.get(
@@ -211,18 +195,50 @@ class BalanceService:
                 wallet.asset_token_id,
             )
             if selected_token is None:
-                raise LookupError("Wallet references a missing Ethereum asset")
-            routes = tuple(
-                route
-                for route in routes
-                if route.symbol.upper() == selected_token.symbol.upper()
-            )
-            if not routes:
-                raise ValueError("Wallet asset is not registered for Ethereum Mainnet")
+                raise LookupError("Wallet references a missing Mainnet EVM asset")
 
         lines: list[BalanceLine] = []
-        for address in eligible_addresses:
+        for address in addresses:
             network = network_by_id[address.network_id]
+            identity = evm_mainnet_identity(network.key)
+            if (
+                identity is None
+                or not is_evm_mainnet_network(network)
+                or (network_keys is not None and network.key not in network_keys)
+            ):
+                continue
+            rpc_network_key = identity[0]
+            if network.key == "ethereum_mainnet":
+                provider = self.ethereum_mainnet_provider
+                if provider is None:
+                    if not self.settings.mainnet_rpc_urls_for(rpc_network_key):
+                        continue
+                    provider = EthereumMainnetProvider.from_settings(self.settings)
+                    self.ethereum_mainnet_provider = provider
+            else:
+                provider = self._evm_mainnet_providers.get(rpc_network_key)
+                if provider is None:
+                    if not self.settings.mainnet_rpc_urls_for(rpc_network_key):
+                        continue
+                    provider = EthereumMainnetProvider.from_settings(
+                        self.settings,
+                        network_key=rpc_network_key,
+                    )
+                    self._evm_mainnet_providers[rpc_network_key] = provider
+
+            routes = assets_for_network(rpc_network_key, self.settings)
+            if selected_token is not None:
+                if selected_token.network_id != network.id:
+                    continue
+                routes = tuple(
+                    route
+                    for route in routes
+                    if route.symbol.upper() == selected_token.symbol.upper()
+                )
+                if not routes:
+                    raise ValueError(
+                        f"Wallet asset is not registered for {network.name}"
+                    )
             for route in routes:
                 if route.kind == "token" and not route.contract_or_mint:
                     continue
@@ -236,24 +252,25 @@ class BalanceService:
                         ) != (route.kind == "native")
                     ):
                         raise ValueError(
-                            "Wallet asset identity does not match Ethereum Mainnet registry"
+                        "Wallet asset identity does not match EVM Mainnet registry"
                         )
                     if (
                         not network.is_testnet
                         and selected_token.contract_address != route.contract_or_mint
                     ):
                         raise ValueError(
-                            "Database token contract differs from Ethereum Mainnet configuration"
+                            "Database token contract differs from EVM Mainnet configuration"
                         )
                 amount = await self._ethereum_mainnet_amount(
-                    self.ethereum_mainnet_provider,
+                    provider,
                     address.address,
                     route,
+                    network_key=network.key,
                 )
                 lines.append(
                     BalanceLine(
-                        network_key="ethereum_mainnet",
-                        network_name="Ethereum Mainnet",
+                        network_key=network.key,
+                        network_name=network.name,
                         symbol=route.symbol,
                         amount=amount,
                         usd=None,
@@ -269,10 +286,12 @@ class BalanceService:
         provider: EthereumMainnetBalanceProvider,
         address: str,
         asset: MainnetAssetRoute,
+        *,
+        network_key: str = "ethereum_mainnet",
     ) -> Decimal:
         asset_identity = asset.contract_or_mint or "native"
         cache_key = (
-            f"bal:ethereum_mainnet:{address}:{asset.symbol}:{asset_identity.lower()}"
+            f"bal:{network_key}:{address}:{asset.symbol}:{asset_identity.lower()}"
         )
         now = time.monotonic()
         hit = _MEM.get(cache_key)
@@ -287,12 +306,12 @@ class BalanceService:
                 cached.decode() if isinstance(cached, bytes) else cached
             )
             if not amount.is_finite() or amount < 0:
-                raise ValueError("Ethereum Mainnet balance cache contains invalid data")
+                raise ValueError("EVM Mainnet balance cache contains invalid data")
             _MEM[cache_key] = (now, amount)
             return amount
         base_units = await provider.get_asset_balance(address, asset)
         if type(base_units) is not int or base_units < 0:
-            raise ValueError("Ethereum Mainnet provider returned an invalid balance")
+            raise ValueError("EVM Mainnet provider returned an invalid balance")
         amount = Decimal(base_units).scaleb(-asset.decimals)
         _MEM[cache_key] = (now, amount)
         ttl = max(120, int(self.settings.balance_cache_ttl_seconds))

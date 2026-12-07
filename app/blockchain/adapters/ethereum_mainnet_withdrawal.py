@@ -15,10 +15,11 @@ from eth_account import Account
 from web3 import Web3
 from web3.exceptions import TransactionNotFound
 
-from app.blockchain.adapters.base import BroadcastResult
+from app.blockchain.adapters.base import BroadcastResult, FeeEstimate
 from app.blockchain.adapters.evm import EvmAdapter
 from app.core import financial_execution
 from app.core.config import Settings
+from app.core.mainnet_networks import EVM_MAINNET_NETWORKS
 from app.database.enums import AssetKind
 from app.services.mainnet_asset_registry import (
     asset_route_for,
@@ -45,7 +46,7 @@ class EthereumWithdrawalObservation:
 
 
 class EthereumMainnetWithdrawalAdapter(EvmAdapter):
-    """EVM signing and one-shot broadcasting for chain-1 reviewed withdrawals."""
+    """EVM signing and one-shot broadcasting for reviewed Mainnet withdrawals."""
 
     network_key = "ethereum_mainnet"
     chain_id = 1
@@ -55,20 +56,46 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         self,
         settings: Settings,
         signing_provider: EthereumSigningProvider | None = None,
+        *,
+        network_key: str = "ethereum",
     ) -> None:
-        endpoints = settings.mainnet_rpc_urls_for("ethereum")
+        network_identity = next(
+            (
+                (db_key, chain_id, native_symbol)
+                for db_key, (
+                    rpc_key,
+                    chain_id,
+                    native_symbol,
+                ) in EVM_MAINNET_NETWORKS.items()
+                if rpc_key == network_key
+            ),
+            None,
+        )
+        if network_identity is None:
+            raise ValueError("Unsupported EVM Mainnet withdrawal network")
+        db_key, chain_id, native_symbol = network_identity
+        endpoints = settings.mainnet_rpc_urls_for(network_key)
         if not endpoints:
-            raise ValueError("Ethereum Mainnet primary RPC is not configured")
+            raise ValueError(f"{db_key} primary RPC is not configured")
         self.settings = settings
+        self.rpc_network_key = network_key
+        self.network_key = db_key
         self._rpc_endpoints = endpoints
         self.signing_provider = (
             signing_provider
             if signing_provider is not None
-            else RemoteEthereumSigningProvider.from_settings(settings)
+            else (
+                RemoteEthereumSigningProvider.from_settings(settings)
+                if network_key == "ethereum"
+                else RemoteEthereumSigningProvider.from_evm_settings(
+                    settings,
+                    network_key,
+                )
+            )
         )
         self.rpc_url = endpoints[0]
-        self.chain_id = 1
-        self.native_symbol = "ETH"
+        self.chain_id = chain_id
+        self.native_symbol = native_symbol
         self._w3 = Web3(
             Web3.HTTPProvider(
                 self.rpc_url,
@@ -89,14 +116,34 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         )
 
     def _run(self, func, *args, **kwargs):
-        if self._rpc_endpoints != self.settings.mainnet_rpc_urls_for("ethereum"):
-            raise RuntimeError("Ethereum Mainnet RPC configuration changed")
+        if self._rpc_endpoints != self.settings.mainnet_rpc_urls_for(
+            self.rpc_network_key
+        ):
+            raise RuntimeError("EVM Mainnet RPC configuration changed")
         return asyncio.to_thread(func, *args, **kwargs)
 
     async def verify_network_identity(self) -> None:
         chain_id = await self._run(lambda: self._w3.eth.chain_id)
-        if chain_id != 1:
-            raise RuntimeError("Ethereum Mainnet RPC returned the wrong chain ID")
+        if chain_id != self.chain_id:
+            raise RuntimeError("EVM Mainnet RPC returned the wrong chain ID")
+
+    async def estimate_fee(
+        self,
+        *,
+        from_address: str,
+        to_address: str,
+        value: Decimal,
+        token_contract: str | None = None,
+        token_decimals: int = 18,
+    ) -> FeeEstimate:
+        await self.verify_network_identity()
+        return await super().estimate_fee(
+            from_address=from_address,
+            to_address=to_address,
+            value=value,
+            token_contract=token_contract,
+            token_decimals=token_decimals,
+        )
 
     async def observe_withdrawal(
         self,
@@ -106,8 +153,10 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         signed_transaction_hash: str,
         broadcast_start_block: int | None,
     ) -> EthereumWithdrawalObservation:
-        if self._rpc_endpoints != self.settings.mainnet_rpc_urls_for("ethereum"):
-            raise RuntimeError("Ethereum Mainnet RPC configuration changed")
+        if self._rpc_endpoints != self.settings.mainnet_rpc_urls_for(
+            self.rpc_network_key
+        ):
+            raise RuntimeError("EVM Mainnet RPC configuration changed")
         sender = self.validate_address(sender)
         if (
             isinstance(nonce, bool)
@@ -115,7 +164,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             or nonce < 0
             or not _HASH32.fullmatch(signed_transaction_hash)
         ):
-            raise ValueError("Persisted Ethereum transaction recovery identity is invalid")
+            raise ValueError("Persisted EVM transaction recovery identity is invalid")
         await self.verify_network_identity()
         original = await self._get_transaction(
             self._w3,
@@ -204,9 +253,9 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         secondary_chain_id = await asyncio.to_thread(
             lambda: self._secondary_w3.eth.chain_id
         )
-        if secondary_chain_id != 1:
+        if secondary_chain_id != self.chain_id:
             raise RuntimeError(
-                "Configured secondary Ethereum RPC returned the wrong chain ID"
+                "Configured secondary EVM RPC returned the wrong chain ID"
             )
         secondary_original = await self._get_transaction(
             self._secondary_w3,
@@ -312,19 +361,19 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         execution_settings: Settings | None = None,
     ) -> BroadcastResult:
         financial_execution.assert_financial_execution_allowed(
-            "Ethereum Mainnet withdrawal broadcast"
+            "EVM Mainnet withdrawal broadcast"
         )
         if (
             execution_settings is None
-            or execution_settings.mainnet_rpc_urls_for("ethereum")[0]
+            or execution_settings.mainnet_rpc_urls_for(self.rpc_network_key)[0]
             != self.rpc_url
         ):
-            raise ValueError("Ethereum Mainnet execution settings do not match")
+            raise ValueError("EVM Mainnet execution settings do not match")
         if not callable(on_signed) or not callable(on_broadcast_attempt):
             raise ValueError("Persisted signing and broadcast callbacks are required")
         if self.signing_provider is None:
             raise RuntimeError(
-                "External Ethereum signing service is not configured"
+                "External EVM signing service is not configured"
             )
         if (
             not isinstance(value, Decimal)
@@ -334,7 +383,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             or not maximum_fee_native.is_finite()
             or maximum_fee_native < 0
         ):
-            raise ValueError("Ethereum Mainnet withdrawal amounts are invalid")
+            raise ValueError("EVM Mainnet withdrawal amounts are invalid")
 
         sender = self.validate_address(from_address)
         recipient = self.validate_address(to_address)
@@ -345,7 +394,10 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             route = next(
                 (
                     asset
-                    for asset in assets_for_network("ethereum", self.settings)
+                    for asset in assets_for_network(
+                        self.rpc_network_key,
+                        self.settings,
+                    )
                     if asset_route_matches(
                         asset,
                         kind=AssetKind.ERC20,
@@ -356,7 +408,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
                 None,
             )
             if route is None:
-                raise ValueError("Ethereum token is not an enabled configured asset")
+                raise ValueError("EVM token is not an enabled configured asset")
             code = await self._run(self._w3.eth.get_code, contract)
             if not code:
                 raise ValueError("Configured Ethereum token has no contract code")
@@ -374,11 +426,11 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             )
             actual_decimals = await self._run(token.functions.decimals().call)
             if actual_decimals != token_decimals:
-                raise ValueError("Ethereum token decimals do not match configuration")
+                raise ValueError("EVM token decimals do not match configuration")
         else:
             route = asset_route_for(
-                "ethereum",
-                "ETH",
+                self.rpc_network_key,
+                self.native_symbol,
                 self.settings,
             )
             if (
@@ -389,7 +441,9 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
                     decimals=token_decimals,
                 )
             ):
-                raise ValueError("Ethereum Mainnet ETH route is not production-ready")
+                raise ValueError(
+                    "EVM Mainnet native asset is not production-ready"
+                )
 
         value_base_units = value.scaleb(token_decimals)
         if value_base_units != value_base_units.to_integral_value():
@@ -412,7 +466,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             or not fee.estimated_fee_native.is_finite()
             or fee.estimated_fee_native > maximum_fee_native
         ):
-            raise ValueError("Ethereum Mainnet network fee exceeds the approved limit")
+            raise ValueError("EVM Mainnet network fee exceeds the approved limit")
 
         nonce = await self._run(
             self._w3.eth.get_transaction_count,
@@ -420,18 +474,20 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             "pending",
         )
         if isinstance(nonce, bool) or not isinstance(nonce, int) or nonce < 0:
-            raise RuntimeError("Ethereum Mainnet RPC returned an invalid nonce")
+            raise RuntimeError("EVM Mainnet RPC returned an invalid nonce")
 
         native_balance = await self.get_balance(sender)
         if contract is None:
             if native_balance < value + fee.estimated_fee_native:
-                raise ValueError("Insufficient ETH balance for amount and network fee")
+                raise ValueError(
+                    f"Insufficient {self.native_symbol} balance for amount and network fee"
+                )
             tx: dict[str, Any] = {
                 "from": sender,
                 "to": recipient,
                 "value": amount,
                 "nonce": nonce,
-                "chainId": 1,
+                "chainId": self.chain_id,
                 "gas": fee.gas_limit,
                 **self._transaction_fee_fields(fee),
             }
@@ -444,7 +500,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             if token_balance < value:
                 raise ValueError("Insufficient token balance")
             if native_balance < fee.estimated_fee_native:
-                raise ValueError("Insufficient ETH balance for gas")
+                raise ValueError(f"Insufficient {self.native_symbol} balance for gas")
             token_contract_obj = self._w3.eth.contract(
                 address=contract,
                 abi=[
@@ -467,7 +523,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
                 {
                     "from": sender,
                     "nonce": nonce,
-                    "chainId": 1,
+                    "chainId": self.chain_id,
                     "gas": fee.gas_limit,
                     **self._transaction_fee_fields(fee),
                 }
@@ -489,7 +545,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             not _HASH32.fullmatch(signed_hash)
             or Account.recover_transaction(raw_transaction).lower() != sender.lower()
         ):
-            raise RuntimeError("Signed Ethereum transaction failed identity validation")
+            raise RuntimeError("Signed EVM transaction failed identity validation")
 
         await self.verify_network_identity()
         await on_signed(signed_hash, nonce, signed.signer_id)
@@ -499,11 +555,11 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             or not isinstance(broadcast_start_block, int)
             or broadcast_start_block < 0
         ):
-            raise RuntimeError("Ethereum Mainnet RPC returned an invalid block number")
+            raise RuntimeError("EVM Mainnet RPC returned an invalid block number")
         await on_broadcast_attempt(broadcast_start_block)
         broadcast_hash = await self._broadcast_once(raw_transaction)
         if broadcast_hash.lower() != signed_hash.lower():
-            raise RuntimeError("Ethereum Mainnet broadcast hash did not match signature")
+            raise RuntimeError("EVM Mainnet broadcast hash did not match signature")
         return BroadcastResult(tx_hash=signed_hash)
 
     @staticmethod
@@ -585,8 +641,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
                 else bytes(expected_data_value)
             )
             if (
-                chain_id != 1
-                or chain_id != expected_transaction.get("chainId")
+                chain_id != expected_transaction.get("chainId")
                 or nonce != expected_transaction.get("nonce")
                 or gas != expected_transaction.get("gas")
                 or to_bytes != expected_to
@@ -604,7 +659,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
                 )
         except (rlp.DecodingError, TypeError, ValueError, KeyError) as exc:
             raise ValueError(
-                "External Ethereum signer returned a transaction that failed validation"
+                "External EVM signer returned a transaction that failed validation"
             ) from exc
 
     async def _broadcast_once(self, raw_transaction: bytes) -> str:
@@ -626,7 +681,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             result = response.json()
         except (httpx.RequestError, RuntimeError, ValueError):
             raise RuntimeError(
-                "Ethereum Mainnet broadcast outcome is uncertain; reconcile by hash"
+                "EVM Mainnet broadcast outcome is uncertain; reconcile by hash"
             ) from None
         if (
             not isinstance(result, dict)
@@ -635,11 +690,11 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             or result.get("error") is not None
         ):
             raise RuntimeError(
-                "Ethereum Mainnet broadcast outcome is uncertain; reconcile by hash"
+                "EVM Mainnet broadcast outcome is uncertain; reconcile by hash"
             )
         tx_hash = result.get("result")
         if not isinstance(tx_hash, str) or not _HASH32.fullmatch(tx_hash):
             raise RuntimeError(
-                "Ethereum Mainnet broadcast outcome is uncertain; reconcile by hash"
+                "EVM Mainnet broadcast outcome is uncertain; reconcile by hash"
             )
         return tx_hash

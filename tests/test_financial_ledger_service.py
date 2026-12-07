@@ -121,9 +121,9 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0065_ethereum_mainnet_deposit_guard":
+        if version != "0066_bsc_polygon_mainnet":
             pytest.fail(
-                "Expected schema 0065_ethereum_mainnet_deposit_guard, "
+                "Expected schema 0066_bsc_polygon_mainnet, "
                 f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -2356,7 +2356,7 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0062_check_reviewed_claims",
             "0063_ethereum_mainnet",
             "0064_ethereum_withdrawal_recovery",
-            "0065_ethereum_mainnet_deposit_guard",
+            "0066_bsc_polygon_mainnet",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"
@@ -3641,9 +3641,19 @@ async def test_concurrent_duplicate_destination_approvals_are_idempotent(
 
 
 @pytest.mark.asyncio
-async def test_ethereum_mainnet_deposit_credit_and_reorg_reversal_are_idempotent(
+@pytest.mark.parametrize(
+    ("network_key", "native_symbol"),
+    (
+        ("ethereum_mainnet", "ETH"),
+        ("bsc_mainnet", "BNB"),
+        ("polygon_mainnet", "POL"),
+    ),
+)
+async def test_evm_mainnet_deposit_credit_and_reorg_reversal_are_idempotent(
     ledger_sessions: async_sessionmaker[AsyncSession],
     allow_financial_execution: None,
+    network_key: str,
+    native_symbol: str,
 ) -> None:
     from app.core.config import Settings
     from app.database.enums import TxDirection, TxStatus
@@ -3651,16 +3661,14 @@ async def test_ethereum_mainnet_deposit_credit_and_reorg_reversal_are_idempotent
 
     async with ledger_sessions() as session:
         network = await session.scalar(
-                select(SupportedNetwork).where(
-                    SupportedNetwork.key == "ethereum_mainnet"
-                )
+            select(SupportedNetwork).where(SupportedNetwork.key == network_key)
         )
         assert network is not None
         token = await session.scalar(
-                select(SupportedToken).where(
-                    SupportedToken.network_id == network.id,
-                    SupportedToken.symbol == "ETH",
-                )
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == native_symbol,
+            )
         )
         assert token is not None
         previous_network_state = (network.is_active, network.confirmations)
@@ -3671,53 +3679,53 @@ async def test_ethereum_mainnet_deposit_credit_and_reorg_reversal_are_idempotent
 
         suffix = uuid4().hex
         user = User(
-                telegram_id=50_000_000_000 + int(suffix[:8], 16),
-                username=f"eth_mainnet_{suffix[:12]}",
-                language="en",
-                status=UserStatus.ACTIVE,
+            telegram_id=50_000_000_000 + int(suffix[:8], 16),
+            username=f"evm_mainnet_{suffix[:12]}",
+            language="en",
+            status=UserStatus.ACTIVE,
         )
         wallet = Wallet(
-                user=user,
-                network_id=network.id,
-                asset_token_id=token.id,
-                mode=WalletMode.CUSTODIAL,
-                label=f"eth-mainnet-{suffix[:8]}",
-                status="active",
-                wallet_type="custodial",
-                is_selected=False,
-                is_active=True,
+            user=user,
+            network_id=network.id,
+            asset_token_id=token.id,
+            mode=WalletMode.CUSTODIAL,
+            label=f"{network_key}-{suffix[:8]}",
+            status="active",
+            wallet_type="custodial",
+            is_selected=False,
+            is_active=True,
         )
         session.add_all((user, wallet))
         await session.flush()
         address = WalletAddress(
-                wallet_id=wallet.id,
-                network_id=network.id,
-                address="0x" + suffix[:32].rjust(40, "0"),
-                last_scanned_block=123,
+            wallet_id=wallet.id,
+            network_id=network.id,
+            address="0x" + suffix[:32].rjust(40, "0"),
+            last_scanned_block=123,
         )
         transaction = Transaction(
-                user_id=user.id,
-                wallet_id=wallet.id,
-                network_id=network.id,
-                token_id=token.id,
-                direction=TxDirection.DEPOSIT,
-                status=TxStatus.CONFIRMED,
-                amount=Decimal("0.25"),
-                asset_symbol="ETH",
-                from_address="0x" + ("1" * 40),
-                to_address=address.address,
-                tx_hash="0x" + ("a" * 64),
-                block_number=123,
-                block_hash="b" * 64,
-                event_index=-1,
-                confirmations=2,
+            user_id=user.id,
+            wallet_id=wallet.id,
+            network_id=network.id,
+            token_id=token.id,
+            direction=TxDirection.DEPOSIT,
+            status=TxStatus.CONFIRMED,
+            amount=Decimal("0.25"),
+            asset_symbol=native_symbol,
+            from_address="0x" + ("1" * 40),
+            to_address=address.address,
+            tx_hash="0x" + (suffix * 2),
+            block_number=123,
+            block_hash=suffix[::-1] * 2,
+            event_index=-1,
+            confirmations=2,
         )
         session.add_all((address, transaction))
         await session.flush()
         deposit = Deposit(
-                transaction_id=transaction.id,
-                notified=False,
-                contract_address=None,
+            transaction_id=transaction.id,
+            notified=False,
+            contract_address=None,
         )
         session.add(deposit)
         await session.flush()
@@ -3727,35 +3735,44 @@ async def test_ethereum_mainnet_deposit_credit_and_reorg_reversal_are_idempotent
                 _env_file=None,
                 TELEGRAM_BOT_TOKEN="123456789:test",
         )
-        credit = await ledger.credit_ethereum_mainnet_deposit(
+        credit = await ledger.credit_evm_mainnet_deposit(
                 deposit.id,
                 settings=settings,
+                network_key=network_key,
         )
-        duplicate_credit = await ledger.credit_ethereum_mainnet_deposit(
+        duplicate_credit = await ledger.credit_evm_mainnet_deposit(
                 deposit.id,
                 settings=settings,
+                network_key=network_key,
         )
         assert duplicate_credit.id == credit.id
         assert await ledger.wallet_account_balances(wallet.id) == [
-                ("ethereum_mainnet", "ETH", Decimal("0.250000000000000000"))
+                (
+                    network_key,
+                    native_symbol,
+                    Decimal("0.250000000000000000"),
+                )
         ]
 
-        canonical_hash = "c" * 64
-        reversal = await ledger.reverse_ethereum_mainnet_deposit(
+        old_block_hash = suffix[::-1] * 2
+        canonical_hash = "c" * 32 + suffix
+        reversal = await ledger.reverse_evm_mainnet_deposit(
                 deposit.id,
-                old_block_hash="b" * 64,
+                old_block_hash=old_block_hash,
                 canonical_block_hash=canonical_hash,
+                network_key=network_key,
         )
-        duplicate_reversal = await ledger.reverse_ethereum_mainnet_deposit(
+        duplicate_reversal = await ledger.reverse_evm_mainnet_deposit(
                 deposit.id,
-                old_block_hash="b" * 64,
+                old_block_hash=old_block_hash,
                 canonical_block_hash=canonical_hash,
+                network_key=network_key,
         )
         assert duplicate_reversal.id == reversal.id
         assert deposit.ledger_state == "reversed"
         assert transaction.status == TxStatus.FAILED
         assert await ledger.wallet_account_balances(wallet.id) == [
-                ("ethereum_mainnet", "ETH", Decimal("0E-18"))
+            (network_key, native_symbol, Decimal("0E-18"))
         ]
 
         network.is_active, network.confirmations = previous_network_state

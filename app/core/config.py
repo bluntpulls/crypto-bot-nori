@@ -146,6 +146,20 @@ class Settings(BaseSettings):
         le=30.0,
         alias="ETHEREUM_SIGNING_SERVICE_TIMEOUT_SECONDS",
     )
+    evm_mainnet_signing_service_url: str = Field(
+        default="",
+        alias="EVM_MAINNET_SIGNING_SERVICE_URL",
+    )
+    evm_mainnet_signing_service_token: SecretStr = Field(
+        default=SecretStr(""),
+        alias="EVM_MAINNET_SIGNING_SERVICE_TOKEN",
+    )
+    evm_mainnet_signing_service_timeout_seconds: float = Field(
+        default=10.0,
+        ge=0.5,
+        le=30.0,
+        alias="EVM_MAINNET_SIGNING_SERVICE_TIMEOUT_SECONDS",
+    )
     ethereum_withdrawal_drop_timeout_seconds: int = Field(
         default=3600,
         ge=60,
@@ -201,6 +215,22 @@ class Settings(BaseSettings):
     ethereum_mainnet_usdc_contract: str = Field(
         default="",
         alias="ETHEREUM_MAINNET_USDC_CONTRACT",
+    )
+    bsc_mainnet_usdt_contract: str = Field(
+        default="",
+        alias="BSC_MAINNET_USDT_CONTRACT",
+    )
+    bsc_mainnet_usdc_contract: str = Field(
+        default="",
+        alias="BSC_MAINNET_USDC_CONTRACT",
+    )
+    polygon_mainnet_usdt_contract: str = Field(
+        default="",
+        alias="POLYGON_MAINNET_USDT_CONTRACT",
+    )
+    polygon_mainnet_usdc_contract: str = Field(
+        default="",
+        alias="POLYGON_MAINNET_USDC_CONTRACT",
     )
     treasury_tron_mainnet_address: str = Field(
         default="",
@@ -577,6 +607,13 @@ class Settings(BaseSettings):
                 "ETHEREUM_SIGNING_SERVICE_URL and "
                 "ETHEREUM_SIGNING_SERVICE_TOKEN must be configured together"
             )
+        if bool(self.evm_mainnet_signing_service_url.strip()) != bool(
+            self.evm_mainnet_signing_service_token.get_secret_value().strip()
+        ):
+            raise ValueError(
+                "EVM_MAINNET_SIGNING_SERVICE_URL and "
+                "EVM_MAINNET_SIGNING_SERVICE_TOKEN must be configured together"
+            )
         if self.deployment_environment == "production":
             if not self.database_url:
                 raise ValueError("DATABASE_URL is required in production")
@@ -665,6 +702,26 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "ETHEREUM_SIGNING_SERVICE_URL must be an HTTPS URL without "
+                "embedded credentials, query, or fragment"
+            )
+        return value.strip().rstrip("/")
+
+    @field_validator("evm_mainnet_signing_service_url")
+    @classmethod
+    def _validate_evm_mainnet_signing_service_url(cls, value: object) -> object:
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "EVM_MAINNET_SIGNING_SERVICE_URL must be an HTTPS URL without "
                 "embedded credentials, query, or fragment"
             )
         return value.strip().rstrip("/")
@@ -769,17 +826,21 @@ class Settings(BaseSettings):
     @field_validator(
         "ethereum_mainnet_usdt_contract",
         "ethereum_mainnet_usdc_contract",
+        "bsc_mainnet_usdt_contract",
+        "bsc_mainnet_usdc_contract",
+        "polygon_mainnet_usdt_contract",
+        "polygon_mainnet_usdc_contract",
         mode="before",
     )
     @classmethod
-    def _validate_ethereum_mainnet_token_contract(cls, value: object) -> object:
+    def _validate_evm_mainnet_token_contract(cls, value: object) -> object:
         if value is None or value == "":
             return ""
         if not isinstance(value, str):
-            raise ValueError("Ethereum Mainnet token contracts must be EVM addresses")
+            raise ValueError("EVM Mainnet token contracts must be EVM addresses")
         contract = value.strip()
         if not re.fullmatch(r"0x[0-9a-fA-F]{40}", contract):
-            raise ValueError("Ethereum Mainnet token contracts must be EVM addresses")
+            raise ValueError("EVM Mainnet token contracts must be EVM addresses")
         return contract
 
     @property

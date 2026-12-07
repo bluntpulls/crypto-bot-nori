@@ -64,11 +64,11 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0062_check_reviewed_claims",
         "0063_ethereum_mainnet",
         "0064_ethereum_withdrawal_recovery",
-        "0065_ethereum_mainnet_deposit_guard",
+        "0066_bsc_polygon_mainnet",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0065_ethereum_mainnet_deposit_guard"
+    "0044_worker_instance_monitoring through 0066_bsc_polygon_mainnet"
 )
 ALERT_TYPES = frozenset(
     {

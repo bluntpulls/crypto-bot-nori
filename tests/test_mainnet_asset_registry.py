@@ -24,7 +24,7 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
     assert all(route.confirmation_threshold is None for route in MAINNET_ASSET_REGISTRY)
 
     token_routes = [route for route in MAINNET_ASSET_REGISTRY if route.kind == "token"]
-    assert len(token_routes) == 3
+    assert len(token_routes) == 7
     tron_usdt = next(
         route for route in token_routes if route.network_key == "tron_mainnet"
     )
@@ -39,6 +39,21 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
     assert set(ethereum_tokens) == {"USDT", "USDC"}
     assert all(route.contract_or_mint is None for route in ethereum_tokens.values())
     assert all(route.decimals == 6 for route in ethereum_tokens.values())
+    assert {
+        route.symbol: route.decimals
+        for route in token_routes
+        if route.network_key == "bsc"
+    } == {"USDT": 18, "USDC": 18}
+    assert {
+        route.symbol: route.decimals
+        for route in token_routes
+        if route.network_key == "polygon"
+    } == {"USDT": 6, "USDC": 6}
+    assert all(
+        route.contract_or_mint is None
+        for route in token_routes
+        if route.network_key in {"bsc", "polygon"}
+    )
 
 
 def test_ethereum_token_contracts_are_explicit_and_never_auto_enabled() -> None:
@@ -66,6 +81,40 @@ def test_ethereum_token_contract_configuration_rejects_non_addresses() -> None:
             _env_file=None,
             TELEGRAM_BOT_TOKEN="123456789:test",
             ETHEREUM_MAINNET_USDT_CONTRACT="not-an-address",
+        )
+
+
+def test_bsc_and_polygon_contract_configuration_never_activates_token_routes() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        BSC_MAINNET_USDT_CONTRACT="0x" + "33" * 20,
+        POLYGON_MAINNET_USDC_CONTRACT="0x" + "44" * 20,
+    )
+
+    bsc_usdt = next(
+        route
+        for route in assets_for_network("bsc", settings)
+        if route.symbol == "USDT"
+    )
+    polygon_usdc = next(
+        route
+        for route in assets_for_network("polygon", settings)
+        if route.symbol == "USDC"
+    )
+
+    assert bsc_usdt.contract_or_mint == "0x" + "33" * 20
+    assert polygon_usdc.contract_or_mint == "0x" + "44" * 20
+    assert not bsc_usdt.production_ready
+    assert not polygon_usdc.production_ready
+
+
+def test_bsc_token_contract_configuration_rejects_non_addresses() -> None:
+    with pytest.raises(ValueError, match="must be EVM addresses"):
+        Settings(
+            _env_file=None,
+            TELEGRAM_BOT_TOKEN="123456789:test",
+            BSC_MAINNET_USDT_CONTRACT="not-an-address",
         )
 
 

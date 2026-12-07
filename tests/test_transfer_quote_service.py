@@ -89,9 +89,9 @@ async def quote_session():
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0065_ethereum_mainnet_deposit_guard":
+        if version != "0066_bsc_polygon_mainnet":
             pytest.fail(
-                "Expected Stage 28 schema 0065_ethereum_mainnet_deposit_guard, "
+                "Expected Stage 28 schema 0066_bsc_polygon_mainnet, "
                 f"found {version!r}"
             )
 

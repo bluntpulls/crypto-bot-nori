@@ -38,12 +38,16 @@ class RemoteEthereumSigningProvider:
         service_url: str,
         bearer_token: str,
         timeout_seconds: float,
+        network_key: str = "ethereum",
     ) -> None:
         if not service_url.startswith("https://") or not bearer_token.strip():
-            raise ValueError("External Ethereum signing service is not configured")
+            raise ValueError("External EVM signing service is not configured")
+        if network_key not in {"ethereum", "bsc", "polygon"}:
+            raise ValueError("External EVM signing service network is unsupported")
         self.service_url = service_url.rstrip("/")
         self._bearer_token = bearer_token
         self.timeout_seconds = timeout_seconds
+        self.network_key = network_key
 
     async def sign_transaction(
         self,
@@ -57,33 +61,37 @@ class RemoteEthereumSigningProvider:
             "sender": sender.lower(),
             "transaction": self._json_value(transaction),
         }
+        endpoint = "/v1/ethereum/sign"
+        if self.network_key != "ethereum":
+            payload["network_key"] = self.network_key
+            endpoint = "/v1/evm/sign"
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 follow_redirects=False,
             ) as client:
                 response = await client.post(
-                    f"{self.service_url}/v1/ethereum/sign",
+                    f"{self.service_url}{endpoint}",
                     headers={"Authorization": f"Bearer {self._bearer_token}"},
                     json=payload,
                 )
         except httpx.RequestError:
             raise RuntimeError(
-                "External Ethereum signing service could not be reached"
+                "External EVM signing service could not be reached"
             ) from None
         if not response.is_success:
             raise RuntimeError(
-                f"External Ethereum signing service returned HTTP {response.status_code}"
+                f"External EVM signing service returned HTTP {response.status_code}"
             )
         try:
             result = response.json()
         except ValueError:
             raise RuntimeError(
-                "External Ethereum signing service returned invalid JSON"
+                "External EVM signing service returned invalid JSON"
             ) from None
         if not isinstance(result, dict):
             raise RuntimeError(
-                "External Ethereum signing service returned an invalid response"
+                "External EVM signing service returned an invalid response"
             )
         raw_transaction = result.get("raw_transaction")
         signer_id = result.get("signer_id")
@@ -95,7 +103,7 @@ class RemoteEthereumSigningProvider:
             or len(signer_id) > 128
         ):
             raise RuntimeError(
-                "External Ethereum signing service returned an invalid signature"
+                "External EVM signing service returned an invalid signature"
             )
         return SignedEthereumTransaction(
             raw_transaction=bytes.fromhex(raw_transaction[2:]),
@@ -115,6 +123,23 @@ class RemoteEthereumSigningProvider:
             service_url=service_url,
             bearer_token=token,
             timeout_seconds=settings.ethereum_signing_service_timeout_seconds,
+        )
+
+    @classmethod
+    def from_evm_settings(
+        cls,
+        settings: Settings,
+        network_key: str,
+    ) -> RemoteEthereumSigningProvider | None:
+        service_url = settings.evm_mainnet_signing_service_url.strip()
+        token = settings.evm_mainnet_signing_service_token.get_secret_value().strip()
+        if not service_url and not token:
+            return None
+        return cls(
+            service_url=service_url,
+            bearer_token=token,
+            timeout_seconds=settings.evm_mainnet_signing_service_timeout_seconds,
+            network_key=network_key,
         )
 
     @classmethod

@@ -654,6 +654,9 @@ async def list_transaction_status(
                 "ethereum_execution_status": (
                     execution.recovery_status if execution is not None else None
                 ),
+                "evm_execution_status": (
+                    execution.recovery_status if execution is not None else None
+                ),
                 "deposit_ledger_state": (
                     deposit.ledger_state if deposit is not None else None
                 ),

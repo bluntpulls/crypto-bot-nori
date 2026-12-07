@@ -19,6 +19,10 @@ from app.blockchain.adapters.tron_treasury_liquidity import (
 from app.core import financial_execution
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.core.tron_mainnet import (
     TRON_MAINNET_NETWORK_KEY,
     TRON_MAINNET_USDT_CONTRACT,
@@ -67,6 +71,7 @@ from app.services.fee_payout_fingerprint import compute_fee_payout_intent_finger
 from app.services.mainnet_asset_registry import (
     asset_route_for,
     asset_route_matches,
+    assets_for_network,
 )
 from app.services.transfer_quote_service import (
     MINIMUM_TRANSFER_USD,
@@ -525,10 +530,10 @@ class FinancialLedgerService:
         elif expected_is_testnet is False:
             if execution_settings.is_testnet:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet withdrawals require explicit Mainnet mode"
+                    "EVM Mainnet withdrawals require explicit Mainnet mode"
                 )
             financial_execution.assert_financial_execution_allowed(
-                "Ethereum Mainnet withdrawal reservation"
+                "EVM Mainnet withdrawal reservation"
             )
         key = self._operation_key("reviewed-withdrawal", quote_id, idempotency_key)
         await self._require_read_committed()
@@ -549,16 +554,13 @@ class FinancialLedgerService:
             if expected_is_testnet is False:
                 if (
                     network is None
-                    or network.key != "ethereum_mainnet"
-                    or network.network_family != "evm"
-                    or network.chain_id != 1
-                    or network.is_testnet
+                    or not is_evm_mainnet_network(network)
                 ):
                     raise FinancialLedgerConflict(
-                        "Mainnet reviewed withdrawals require Ethereum chain ID 1"
+                        "Mainnet reviewed withdrawals require a supported EVM chain identity"
                     )
                 financial_execution.assert_financial_execution_allowed(
-                    "Ethereum Mainnet withdrawal reservation"
+                    "EVM Mainnet withdrawal reservation"
                 )
             else:
                 financial_execution.assert_testnet_execution_allowed(
@@ -596,7 +598,6 @@ class FinancialLedgerService:
             if (
                 quote.operation_type != "withdrawal"
                 or fee_token.symbol.upper() != _USDT
-                or fee_token.decimals != _USDT_DECIMALS
                 or (
                     network.network_family not in {"evm", "solana"}
                     and not (
@@ -608,30 +609,29 @@ class FinancialLedgerService:
                 or network.is_testnet != expected_is_testnet
                 or (
                     expected_is_testnet is False
-                    and (
-                        network.key != "ethereum_mainnet"
-                        or network.network_family != "evm"
-                        or network.chain_id != 1
-                    )
+                    and not is_evm_mainnet_network(network)
                 )
             ):
                 raise FinancialLedgerConflict(
                     "Quote does not target a supported withdrawal network"
                 )
             if expected_is_testnet is False:
+                network_identity = evm_mainnet_identity(network.key)
+                if network_identity is None:
+                    raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
                 asset_route = asset_route_for(
-                    "ethereum",
+                    network_identity[0],
                     asset.symbol,
                     execution_settings,
                 )
                 fee_route = asset_route_for(
-                    "ethereum",
+                    network_identity[0],
                     fee_token.symbol,
                     execution_settings,
                 )
                 network_fee_route = (
                     asset_route_for(
-                        "ethereum",
+                        network_identity[0],
                         network_fee_token.symbol,
                         execution_settings,
                     )
@@ -675,14 +675,15 @@ class FinancialLedgerService:
                         ),
                     )
                     or network_fee_token is None
-                    or network_fee_token.symbol.upper() != "ETH"
+                    or network_fee_token.symbol.upper()
+                    != network.native_symbol.upper()
                     or network_fee_token.kind != AssetKind.NATIVE
                     or network_fee_token.decimals != 18
                     or not maximum_network_fee.is_finite()
                     or maximum_network_fee <= 0
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet quote assets or fee policy are incomplete"
+                        "EVM Mainnet quote assets or fee policy are incomplete"
                     )
 
             operation = await self.session.scalar(
@@ -750,10 +751,10 @@ class FinancialLedgerService:
                 network_fee_amount = _ZERO
                 network_fee_account = None
                 network_fee_reserved_account = None
-                if network.key == "ethereum_mainnet":
+                if is_evm_mainnet_network(network):
                     if network_fee_token is None or quote.maximum_network_fee is None:
                         raise FinancialLedgerConflict(
-                            "Ethereum Mainnet withdrawal has no network-fee asset or ceiling"
+                            "EVM Mainnet withdrawal has no network-fee asset or ceiling"
                         )
                     network_fee_amount = Decimal(
                         self._transfer_base_units(
@@ -864,7 +865,7 @@ class FinancialLedgerService:
                         or not network_fee_reserved_account.is_active
                     ):
                         raise FinancialLedgerConflict(
-                            "Ethereum Mainnet network-fee account is inactive"
+                            f"{network.native_symbol} Mainnet network-fee account is inactive"
                         )
                     if (
                         network_fee_token.id != asset.id
@@ -872,7 +873,8 @@ class FinancialLedgerService:
                         < network_fee_amount
                     ):
                         raise FinancialLedgerConflict(
-                            "Insufficient posted ETH balance to reserve the network fee"
+                            f"Insufficient posted {network.native_symbol} balance "
+                            "to reserve the network fee"
                         )
                 if fee_account is not None and fee_reserved_account is not None:
                     fee_account = accounts_by_id[fee_account.id]
@@ -1044,7 +1046,7 @@ class FinancialLedgerService:
             (reserved_account.id, "credit", amount),
         ]
         reserved_principal_required = amount
-        if network.key == "ethereum_mainnet":
+        if is_evm_mainnet_network(network):
             network_fee_token = (
                 await self.session.get(
                     SupportedToken,
@@ -1056,18 +1058,19 @@ class FinancialLedgerService:
             if (
                 network_fee_token is None
                 or network_fee_token.network_id != network.id
-                or network_fee_token.symbol.upper() != "ETH"
+                or network_fee_token.symbol.upper()
+                != network.native_symbol.upper()
                 or network_fee_token.kind != AssetKind.NATIVE
                 or network_fee_token.decimals != 18
                 or quote.maximum_network_fee is None
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet network-fee reservation identity is missing"
+                    "EVM Mainnet network-fee reservation identity is missing"
                 )
             maximum_network_fee = Decimal(str(quote.maximum_network_fee))
             if not maximum_network_fee.is_finite() or maximum_network_fee <= 0:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet network-fee ceiling is invalid"
+                    "EVM Mainnet network-fee ceiling is invalid"
                 )
             network_fee_amount = Decimal(
                 self._transfer_base_units(
@@ -1077,7 +1080,7 @@ class FinancialLedgerService:
             ).scaleb(-network_fee_token.decimals)
             if network_fee_amount != maximum_network_fee:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet network-fee ceiling has invalid precision"
+                    "EVM Mainnet network-fee ceiling has invalid precision"
                 )
             gas_wallet_account = await self._get_account(
                 account_type="customer_wallet",
@@ -1098,7 +1101,7 @@ class FinancialLedgerService:
                 or not gas_reserved_account.is_active
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet network-fee ledger accounts are missing"
+                    f"{network.native_symbol} Mainnet network-fee ledger accounts are missing"
                 )
             expected_reservation.extend(
                 (
@@ -1110,7 +1113,7 @@ class FinancialLedgerService:
                 reserved_principal_required += network_fee_amount
             elif await self._account_balance(gas_reserved_account.id) < network_fee_amount:
                 raise FinancialLedgerConflict(
-                    "Reserved Ethereum Mainnet network fee is no longer available"
+                    f"Reserved {network.native_symbol} Mainnet network fee is no longer available"
                 )
         await self._assert_journal(
             reservation,
@@ -1245,7 +1248,7 @@ class FinancialLedgerService:
                     "Reserved withdrawal principal is missing"
                 )
             network_fee_postings: list[tuple[UUID, str, Decimal]] = []
-            if network is not None and network.key == "ethereum_mainnet":
+            if network is not None and is_evm_mainnet_network(network):
                 fee_token = (
                     await self._lock_token(
                         quote.network_id,
@@ -1256,18 +1259,18 @@ class FinancialLedgerService:
                 )
                 if (
                     fee_token is None
-                    or fee_token.symbol.upper() != "ETH"
+                    or fee_token.symbol.upper() != network.native_symbol.upper()
                     or fee_token.kind != AssetKind.NATIVE
                     or fee_token.decimals != 18
                     or quote.maximum_network_fee is None
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet settlement fee identity is missing"
+                        "EVM Mainnet settlement fee identity is missing"
                     )
                 maximum_fee = Decimal(str(quote.maximum_network_fee))
                 if not maximum_fee.is_finite() or maximum_fee <= 0:
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet settlement fee ceiling is invalid"
+                        "EVM Mainnet settlement fee ceiling is invalid"
                     )
                 maximum_fee = Decimal(
                     self._transfer_base_units(maximum_fee, fee_token.decimals)
@@ -1305,7 +1308,7 @@ class FinancialLedgerService:
                         }
                     ):
                         raise FinancialLedgerConflict(
-                            "Ethereum transaction hash has no matching durable execution"
+                            "EVM transaction hash has no matching durable execution"
                         )
                     if (
                         not transaction.network_fee_is_actual
@@ -1313,7 +1316,7 @@ class FinancialLedgerService:
                     ):
                         if broadcast_attempted:
                             raise FinancialLedgerConflict(
-                                "Ethereum Mainnet receipt fee is not verified"
+                                "EVM Mainnet receipt fee is not verified"
                             )
                     else:
                         actual_fee = Decimal(str(transaction.fee_amount))
@@ -1323,17 +1326,17 @@ class FinancialLedgerService:
                             or actual_fee > maximum_fee
                         ):
                             raise FinancialLedgerConflict(
-                                "Ethereum Mainnet actual fee exceeds its reserved ceiling"
+                                "EVM Mainnet actual fee exceeds its reserved ceiling"
                             )
                         if actual_fee > 0:
                             self._transfer_base_units(actual_fee, fee_token.decimals)
                 elif succeeded:
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet success requires a persisted transaction receipt"
+                        "EVM Mainnet success requires a persisted transaction receipt"
                     )
                 elif broadcast_attempted:
                     raise FinancialLedgerConflict(
-                        "Uncertain Ethereum broadcast cannot release its reservation"
+                        "Uncertain EVM broadcast cannot release its reservation"
                     )
                 if succeeded and not (
                     has_transaction_hash
@@ -1344,7 +1347,7 @@ class FinancialLedgerService:
                     and transaction.status == TxStatus.CONFIRMED
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet success requires a verified broadcast receipt"
+                        "EVM Mainnet success requires a verified broadcast receipt"
                     )
                 if (
                     broadcast_attempted
@@ -1356,7 +1359,7 @@ class FinancialLedgerService:
                     )
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet failure requires a verified failed receipt"
+                        "EVM Mainnet failure requires a verified failed receipt"
                     )
                 gas_reserved_account = await self._get_account(
                     account_type="customer_reserved",
@@ -1377,7 +1380,7 @@ class FinancialLedgerService:
                     or not gas_wallet_account.is_active
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet network-fee reservation accounts are missing"
+                        "EVM Mainnet network-fee reservation accounts are missing"
                     )
                 required_gas_reserve = maximum_fee
                 if fee_token.id == token.id:
@@ -1387,7 +1390,7 @@ class FinancialLedgerService:
                     < required_gas_reserve
                 ):
                     raise FinancialLedgerConflict(
-                        "Reserved Ethereum Mainnet network fee is missing"
+                        "Reserved EVM Mainnet network fee is missing"
                     )
                 if actual_fee > 0:
                     expense_account = await self._get_or_create_account(
@@ -1463,7 +1466,7 @@ class FinancialLedgerService:
                         + network_fee_postings
                     ),
                 )
-            if network.key == "ethereum_mainnet" and execution is not None:
+            if is_evm_mainnet_network(network) and execution is not None:
                 execution.recovery_status = "confirmed" if succeeded else "failed"
                 execution.recovery_last_checked_at = datetime.now(UTC)
             if Decimal(str(quote.platform_fee_amount)) > 0:
@@ -2736,8 +2739,23 @@ class FinancialLedgerService:
         *,
         settings: Settings,
     ) -> FinancialJournal:
+        return await self.credit_evm_mainnet_deposit(
+            deposit_id,
+            settings=settings,
+            network_key="ethereum_mainnet",
+        )
+
+    async def credit_evm_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        settings: Settings,
+        network_key: str,
+    ) -> FinancialJournal:
+        if evm_mainnet_identity(network_key) is None:
+            raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
         financial_execution.assert_financial_execution_allowed(
-            "Ethereum Mainnet deposit ledger credit"
+            "EVM Mainnet deposit ledger credit"
         )
         async with self.session.begin_nested():
             await self._require_read_committed()
@@ -2747,7 +2765,7 @@ class FinancialLedgerService:
                 .with_for_update()
             )
             if deposit is None:
-                raise LookupError("Ethereum Mainnet deposit was not found")
+                raise LookupError("EVM Mainnet deposit was not found")
             transaction = await self.session.scalar(
                 select(Transaction)
                 .where(Transaction.id == deposit.transaction_id)
@@ -2755,7 +2773,7 @@ class FinancialLedgerService:
             )
             if transaction is None:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit transaction is missing"
+                    "EVM Mainnet deposit transaction is missing"
                 )
             network = await self.session.scalar(
                 select(SupportedNetwork)
@@ -2763,12 +2781,10 @@ class FinancialLedgerService:
                 .with_for_update()
             )
             if network is None:
-                raise LookupError("Ethereum Mainnet deposit network was not found")
+                raise LookupError("EVM Mainnet deposit network was not found")
             if (
-                network.key != "ethereum_mainnet"
-                or network.network_family != "evm"
-                or network.chain_id != 1
-                or network.is_testnet
+                network.key != network_key
+                or not is_evm_mainnet_network(network)
                 or not network.is_active
                 or network.confirmations <= 0
                 or transaction.direction != TxDirection.DEPOSIT
@@ -2785,7 +2801,7 @@ class FinancialLedgerService:
                 or not re.fullmatch(r"[0-9a-fA-F]{64}", transaction.block_hash)
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit lacks a confirmed chain-1 identity"
+                    "EVM Mainnet deposit lacks a confirmed chain identity"
                 )
 
             token = await self._lock_token(network.id, transaction.token_id)
@@ -2822,14 +2838,14 @@ class FinancialLedgerService:
                 or user.status != UserStatus.ACTIVE
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit recipient is not an active owned custodial wallet"
+                    "EVM Mainnet deposit recipient is not an active owned custodial wallet"
                 )
             if wallet.network_id is not None and (
                 wallet.network_id != network.id
                 or wallet.asset_token_id != token.id
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit asset does not match the scoped wallet"
+                    "EVM Mainnet deposit asset does not match the scoped wallet"
                 )
             if (
                 not token.is_active
@@ -2838,23 +2854,23 @@ class FinancialLedgerService:
                 or token.decimals > 18
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit token identity is inactive or mismatched"
+                    "EVM Mainnet deposit token identity is inactive or mismatched"
                 )
             if token.kind == AssetKind.NATIVE:
                 if (
-                    token.symbol.upper() != "ETH"
-                    or network.native_symbol.upper() != "ETH"
+                    token.symbol.upper() != network.native_symbol.upper()
                     or deposit.contract_address is not None
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet native deposit identity is invalid"
+                        "EVM Mainnet native deposit identity is invalid"
                     )
             elif token.kind == AssetKind.ERC20:
-                from app.services.mainnet_asset_registry import assets_for_network
-
+                network_identity = evm_mainnet_identity(network.key)
+                if network_identity is None:
+                    raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
                 registered = {
                     asset.symbol.upper(): asset
-                    for asset in assets_for_network("ethereum", settings)
+                    for asset in assets_for_network(network_identity[0], settings)
                 }.get(token.symbol.upper())
                 if (
                     registered is None
@@ -2869,12 +2885,12 @@ class FinancialLedgerService:
                     or token.decimals != registered.decimals
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet token deposit does not match "
+                        "EVM Mainnet token deposit does not match "
                         "the configured asset registry"
                     )
             else:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit token standard is unsupported"
+                    "EVM Mainnet deposit token standard is unsupported"
                 )
 
             amount = Decimal(str(transaction.amount))
@@ -2886,7 +2902,7 @@ class FinancialLedgerService:
                 or amount >= Decimal("1e18")
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit amount is invalid for its token precision"
+                    "EVM Mainnet deposit amount is invalid for its token precision"
                 )
             existing = await self.session.scalar(
                 select(FinancialJournal)
@@ -2917,18 +2933,22 @@ class FinancialLedgerService:
             if existing is not None:
                 if deposit.ledger_state != "credited":
                     raise FinancialLedgerConflict(
-                        "An Ethereum Mainnet deposit journal exists without credited state"
+                        "An EVM Mainnet deposit journal exists without credited state"
                     )
                 await self._assert_journal(existing, expected=expected)
                 return existing
             if deposit.ledger_state != "pending":
                 raise FinancialLedgerConflict(
-                    "Only a pending confirmed Ethereum Mainnet deposit may be credited"
+                    "Only a pending confirmed EVM Mainnet deposit may be credited"
                 )
             journal = await self._post_journal(
                 operation_id=None,
                 journal_type="deposit",
-                idempotency_key=f"ethereum-mainnet-deposit:{deposit.id}",
+                idempotency_key=(
+                    f"ethereum-mainnet-deposit:{deposit.id}"
+                    if network.key == "ethereum_mainnet"
+                    else f"{network.key}-deposit:{deposit.id}"
+                ),
                 postings=expected,
                 deposit_id=deposit.id,
             )
@@ -2945,13 +2965,30 @@ class FinancialLedgerService:
         old_block_hash: str,
         canonical_block_hash: str,
     ) -> FinancialJournal:
+        return await self.reverse_evm_mainnet_deposit(
+            deposit_id,
+            old_block_hash=old_block_hash,
+            canonical_block_hash=canonical_block_hash,
+            network_key="ethereum_mainnet",
+        )
+
+    async def reverse_evm_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        old_block_hash: str,
+        canonical_block_hash: str,
+        network_key: str,
+    ) -> FinancialJournal:
+        if evm_mainnet_identity(network_key) is None:
+            raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
         if (
             not re.fullmatch(r"[0-9a-fA-F]{64}", old_block_hash)
             or not re.fullmatch(r"[0-9a-fA-F]{64}", canonical_block_hash)
             or old_block_hash.lower() == canonical_block_hash.lower()
         ):
             raise FinancialLedgerConflict(
-                "Ethereum Mainnet reorganization evidence is invalid"
+                "EVM Mainnet reorganization evidence is invalid"
             )
         async with self.session.begin_nested():
             await self._require_read_committed()
@@ -2961,7 +2998,7 @@ class FinancialLedgerService:
                 .with_for_update()
             )
             if deposit is None:
-                raise LookupError("Ethereum Mainnet deposit was not found")
+                raise LookupError("EVM Mainnet deposit was not found")
             transaction = await self.session.scalar(
                 select(Transaction)
                 .where(Transaction.id == deposit.transaction_id)
@@ -2969,19 +3006,17 @@ class FinancialLedgerService:
             )
             if transaction is None:
                 raise FinancialLedgerConflict(
-                    "Reorganized Ethereum Mainnet deposit transaction is missing"
+                    "Reorganized EVM Mainnet deposit transaction is missing"
                 )
             network = await self.session.get(
                 SupportedNetwork,
                 transaction.network_id,
             )
             if network is None:
-                raise LookupError("Ethereum Mainnet deposit network was not found")
+                raise LookupError("EVM Mainnet deposit network was not found")
             if (
-                network.key != "ethereum_mainnet"
-                or network.network_family != "evm"
-                or network.chain_id != 1
-                or network.is_testnet
+                network.key != network_key
+                or not is_evm_mainnet_network(network)
                 or not network.is_active
                 or transaction.direction != TxDirection.DEPOSIT
                 or transaction.network_id != network.id
@@ -2991,7 +3026,7 @@ class FinancialLedgerService:
                 not in {"credited", "review_required", "reversed"}
             ):
                 raise FinancialLedgerConflict(
-                    "Only the matching credited Ethereum Mainnet deposit can be reversed"
+                    "Only the matching credited EVM Mainnet deposit can be reversed"
                 )
             original = await self.session.scalar(
                 select(FinancialJournal)
@@ -3003,12 +3038,12 @@ class FinancialLedgerService:
             )
             if original is None:
                 raise FinancialLedgerConflict(
-                    "Credited Ethereum Mainnet deposit has no original ledger journal"
+                    "Credited EVM Mainnet deposit has no original ledger journal"
                 )
             original_postings = await self._journal_postings(original.id)
             if len(original_postings) != 2:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit journal cannot be safely reversed"
+                    "EVM Mainnet deposit journal cannot be safely reversed"
                 )
             inverse = tuple(
                 (
@@ -3029,13 +3064,13 @@ class FinancialLedgerService:
             if existing is not None:
                 if deposit.ledger_state != "reversed":
                     raise FinancialLedgerConflict(
-                        "An Ethereum Mainnet reversal journal exists without reversed state"
+                        "An EVM Mainnet reversal journal exists without reversed state"
                     )
                 await self._assert_journal(existing, expected=inverse)
                 return existing
             if deposit.ledger_state not in {"credited", "review_required"}:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit is not in a reversible credited state"
+                    "EVM Mainnet deposit is not in a reversible credited state"
                 )
             debit_account_ids = {
                 posting.account_id
@@ -3053,14 +3088,14 @@ class FinancialLedgerService:
             account_ids = {account.id for account in locked_accounts}
             if account_ids != debit_account_ids:
                 raise FinancialLedgerConflict(
-                    "Ethereum Mainnet deposit wallet account is missing"
+                    "EVM Mainnet deposit wallet account is missing"
                 )
             for posting in original_postings:
                 if posting.side == "credit" and await self._account_balance(
                     posting.account_id
                 ) < Decimal(posting.amount):
                     raise FinancialLedgerConflict(
-                        "Ethereum Mainnet deposit funds are not available for safe reorg reversal"
+                        "EVM Mainnet deposit funds are not available for safe reorg reversal"
                     )
             if deposit.ledger_state == "review_required":
                 deposit.ledger_state = "credited"
@@ -3068,7 +3103,11 @@ class FinancialLedgerService:
             journal = await self._post_journal(
                 operation_id=None,
                 journal_type="deposit_reversal",
-                idempotency_key=f"ethereum-mainnet-deposit-reversal:{deposit.id}",
+                idempotency_key=(
+                    f"ethereum-mainnet-deposit-reversal:{deposit.id}"
+                    if network.key == "ethereum_mainnet"
+                    else f"{network.key}-deposit-reversal:{deposit.id}"
+                ),
                 postings=inverse,
                 reversal_of_id=original.id,
                 deposit_id=deposit.id,
@@ -3078,7 +3117,7 @@ class FinancialLedgerService:
             deposit.credit_error_code = "reorg_detected"
             transaction.status = TxStatus.FAILED
             transaction.error_message = (
-                "Deposit block was removed by an Ethereum Mainnet reorganization"
+                "Deposit block was removed by an EVM Mainnet reorganization"
             )
             await self.session.flush()
             return journal

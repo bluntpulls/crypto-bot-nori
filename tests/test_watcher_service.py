@@ -137,17 +137,29 @@ async def test_evm_watcher_verifies_rpc_chain_before_scanning() -> None:
         (12, 12, TxStatus.CONFIRMED),
     ],
 )
-async def test_ethereum_mainnet_deposit_requires_receipt_and_positive_threshold(
+@pytest.mark.parametrize(
+    ("network_key", "chain_id", "native_symbol", "rpc_key"),
+    (
+        ("ethereum_mainnet", 1, "ETH", "ethereum"),
+        ("bsc_mainnet", 56, "BNB", "bsc"),
+        ("polygon_mainnet", 137, "POL", "polygon"),
+    ),
+)
+async def test_evm_mainnet_deposit_requires_receipt_and_positive_threshold(
     required_confirmations,
     observed_confirmations,
     expected_status,
+    network_key,
+    chain_id,
+    native_symbol,
+    rpc_key,
 ):
     block_hash = "ab" * 32
     network = SimpleNamespace(
         id=1,
-        key="ethereum_mainnet",
-        chain_id=1,
-        native_symbol="ETH",
+        key=network_key,
+        chain_id=chain_id,
+        native_symbol=native_symbol,
         network_family="evm",
         is_testnet=False,
         confirmations=required_confirmations,
@@ -194,7 +206,10 @@ async def test_ethereum_mainnet_deposit_requires_receipt_and_positive_threshold(
         verify_native_transfer_event=AsyncMock(return_value=True),
     )
     watcher = WatcherService.__new__(WatcherService)
-    watcher._ethereum_mainnet_provider = provider
+    watcher._ethereum_mainnet_provider = (
+        provider if network_key == "ethereum_mainnet" else None
+    )
+    watcher._evm_mainnet_providers = {rpc_key: provider}
     watcher._verified_evm_networks = set()
     session = SimpleNamespace(
         scalars=AsyncMock(side_effect=[[transaction], []]),
@@ -214,7 +229,7 @@ async def test_ethereum_mainnet_deposit_requires_receipt_and_positive_threshold(
 
 
 @pytest.mark.asyncio
-async def test_ethereum_mainnet_token_deposit_revalidates_exact_transfer_identity():
+async def test_evm_mainnet_token_deposit_revalidates_exact_transfer_identity():
     contract = "0x" + "11" * 20
     recipient = "0x" + "33" * 20
     tx_hash = "0x" + "cd" * 32
@@ -234,7 +249,7 @@ async def test_ethereum_mainnet_token_deposit_revalidates_exact_transfer_identit
         contract_address=contract,
     )
 
-    assert await WatcherService._verify_ethereum_mainnet_deposit(
+    assert await WatcherService._verify_evm_mainnet_deposit(
         provider,
         transaction,
         deposit,

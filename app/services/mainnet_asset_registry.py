@@ -130,11 +130,59 @@ MAINNET_ASSET_REGISTRY = (
         operational_status="disabled",
     ),
     MainnetAssetRoute(
+        network_key="bsc",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="bsc",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
         network_key="polygon",
         symbol="POL",
         kind="native",
         contract_or_mint=None,
         decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="polygon",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint=None,
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="polygon",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint=None,
+        decimals=6,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
         fee_policy=None,
@@ -189,16 +237,27 @@ def assets_for_network(
         for route in MAINNET_ASSET_REGISTRY
         if route.network_key == network_key
     )
-    if network_key != "ethereum" or settings is None:
+    if settings is None:
         return routes
 
-    contracts = {
-        "USDT": settings.ethereum_mainnet_usdt_contract or None,
-        "USDC": settings.ethereum_mainnet_usdc_contract or None,
+    contract_fields = {
+        "ethereum": {
+            "USDT": settings.ethereum_mainnet_usdt_contract,
+            "USDC": settings.ethereum_mainnet_usdc_contract,
+        },
+        "bsc": {
+            "USDT": settings.bsc_mainnet_usdt_contract,
+            "USDC": settings.bsc_mainnet_usdc_contract,
+        },
+        "polygon": {
+            "USDT": settings.polygon_mainnet_usdt_contract,
+            "USDC": settings.polygon_mainnet_usdc_contract,
+        },
     }
+    contracts = contract_fields.get(network_key, {})
     return tuple(
-        replace(route, contract_or_mint=contracts[route.symbol])
-        if route.symbol in contracts
+        replace(route, contract_or_mint=contracts[route.symbol] or None)
+        if route.symbol in contracts and route.kind == "token"
         else route
         for route in routes
     )
@@ -227,10 +286,28 @@ def asset_route_matches(
     contract_address: str | None,
     decimals: int,
 ) -> bool:
+    return bool(
+        route is not None
+        and route.production_ready
+        and asset_route_identity_matches(
+            route,
+            kind=kind,
+            contract_address=contract_address,
+            decimals=decimals,
+        )
+    )
+
+
+def asset_route_identity_matches(
+    route: MainnetAssetRoute | None,
+    *,
+    kind: str | AssetKind,
+    contract_address: str | None,
+    decimals: int,
+) -> bool:
     kind_value = kind.value if isinstance(kind, AssetKind) else kind
     if (
         route is None
-        or not route.production_ready
         or type(decimals) is not int
         or decimals != route.decimals
     ):

@@ -14,6 +14,10 @@ from app.blockchain.adapters.ethereum_mainnet_withdrawal import (
 )
 from app.core import financial_execution
 from app.core.config import Settings
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.database.enums import (
     AssetKind,
     TxDirection,
@@ -48,7 +52,7 @@ _UNSIGNED_RECOVERY_GRACE = timedelta(minutes=5)
 
 
 class EthereumMainnetWithdrawalBroadcaster:
-    """Broadcast only a persisted, approved, fully reserved Ethereum withdrawal."""
+    """Broadcast only a persisted, approved, fully reserved EVM withdrawal."""
 
     def __init__(
         self,
@@ -70,7 +74,7 @@ class EthereumMainnetWithdrawalBroadcaster:
         on_signed: Callable[[str, int | None, str | None], Awaitable[None]],
     ) -> BroadcastResult:
         financial_execution.assert_financial_execution_allowed(
-            "Ethereum Mainnet reviewed withdrawal"
+            "EVM Mainnet reviewed withdrawal"
         )
         transaction = await self.session.scalar(
             select(Transaction)
@@ -95,7 +99,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             .with_for_update()
         )
         if transaction is None or operation is None or quote is None:
-            raise LookupError("Ethereum Mainnet withdrawal intent was not found")
+            raise LookupError("EVM Mainnet withdrawal intent was not found")
         decision = await self.session.scalar(
             select(WithdrawalReviewDecision).where(
                 WithdrawalReviewDecision.operation_id == operation.id,
@@ -135,10 +139,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             or transaction.network_id != quote.network_id
             or transaction.token_id != quote.asset_token_id
             or network is None
-            or network.key != "ethereum_mainnet"
-            or network.network_family != "evm"
-            or network.chain_id != 1
-            or network.is_testnet
+            or not is_evm_mainnet_network(network)
             or not network.is_active
             or token is None
             or not token.is_active
@@ -146,7 +147,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             or quote.network_fee_token_id is None
             or fee_token is None
             or fee_token.network_id != network.id
-            or fee_token.symbol.upper() != "ETH"
+            or fee_token.symbol.upper() != network.native_symbol.upper()
             or fee_token.kind != AssetKind.NATIVE
             or fee_token.decimals != 18
             or quote.maximum_network_fee is None
@@ -159,14 +160,13 @@ class EthereumMainnetWithdrawalBroadcaster:
             or user.status != UserStatus.ACTIVE
         ):
             raise FinancialLedgerConflict(
-                "Ethereum Mainnet withdrawal is not an approved executable intent"
+                "EVM Mainnet withdrawal is not an approved executable intent"
             )
 
-        route = asset_route_for(
-            "ethereum",
-            token.symbol,
-            self.settings,
-        )
+        network_identity = evm_mainnet_identity(network.key)
+        if network_identity is None:
+            raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
+        route = asset_route_for(network_identity[0], token.symbol, self.settings)
         if not asset_route_matches(
             route,
             kind=token.kind,
@@ -174,7 +174,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             decimals=token.decimals,
         ):
             raise FinancialLedgerConflict(
-                "Ethereum Mainnet asset is not enabled in the validated registry"
+                "EVM Mainnet asset is not enabled in the validated registry"
             )
 
         address = await self.session.scalar(
@@ -185,7 +185,7 @@ class EthereumMainnetWithdrawalBroadcaster:
         )
         if address is None:
             raise FinancialLedgerConflict(
-                "Approved Ethereum Mainnet wallet address is missing"
+                "Approved EVM Mainnet wallet address is missing"
             )
         self.wallets.validate_wallet_route(
             wallet,
@@ -208,7 +208,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             or estimated_fee < 0
         ):
             raise FinancialLedgerConflict(
-                "Persisted Ethereum Mainnet transaction differs from its approved quote"
+                "Persisted EVM Mainnet transaction differs from its approved quote"
             )
 
         await FinancialLedgerService(
@@ -226,14 +226,11 @@ class EthereumMainnetWithdrawalBroadcaster:
         )
         if (
             locked_network is None
-            or locked_network.key != "ethereum_mainnet"
-            or locked_network.network_family != "evm"
-            or locked_network.chain_id != 1
-            or locked_network.is_testnet
+            or not is_evm_mainnet_network(locked_network)
             or not locked_network.is_active
         ):
             raise FinancialLedgerConflict(
-                "Ethereum Mainnet network is no longer executable"
+                "EVM Mainnet network is no longer executable"
             )
         unresolved_sender_execution = await self.session.scalar(
             select(EthereumWithdrawalExecution.id)
@@ -251,7 +248,7 @@ class EthereumMainnetWithdrawalBroadcaster:
         )
         if unresolved_sender_execution is not None:
             raise FinancialLedgerConflict(
-                "Another Ethereum Mainnet withdrawal for this sender is unresolved"
+                "Another EVM Mainnet withdrawal for this sender is unresolved"
             )
 
         execution = await self.session.scalar(
@@ -266,7 +263,7 @@ class EthereumMainnetWithdrawalBroadcaster:
                 transaction_id=transaction.id,
                 network_id=network.id,
                 sender_address=sender,
-                chain_id=1,
+                chain_id=network.chain_id,
                 recovery_status="awaiting_signature",
             )
             self.session.add(execution)
@@ -275,13 +272,13 @@ class EthereumMainnetWithdrawalBroadcaster:
             execution.quote_id != quote.id
             or execution.transaction_id != transaction.id
             or execution.sender_address.lower() != sender.lower()
-            or execution.chain_id != 1
+            or execution.chain_id != network.chain_id
             or execution.broadcast_attempt_count != 0
             or execution.signed_transaction_hash is not None
             or execution.recovery_status != "awaiting_signature"
         ):
             raise FinancialLedgerConflict(
-                "Ethereum Mainnet withdrawal already has a signing or broadcast identity"
+                "EVM Mainnet withdrawal already has a signing or broadcast identity"
             )
         execution.recovery_status = "signing"
         await self.session.commit()
@@ -300,7 +297,7 @@ class EthereumMainnetWithdrawalBroadcaster:
                 or persisted.recovery_status != "prepared"
             ):
                 raise FinancialLedgerConflict(
-                    "Ethereum broadcast attempt is not authorized by its persisted signature"
+                    "EVM broadcast attempt is not authorized by its persisted signature"
                 )
             persisted.broadcast_attempt_count = 1
             persisted.broadcast_status = "started"
@@ -351,7 +348,7 @@ class EthereumMainnetWithdrawalBroadcaster:
             or persisted.broadcast_status != "started"
         ):
             raise FinancialLedgerConflict(
-                "Ethereum broadcast result has no persisted one-shot attempt"
+                "EVM broadcast result has no persisted one-shot attempt"
             )
         persisted.broadcast_status = "accepted"
         persisted.broadcast_finished_at = datetime.now(UTC)
@@ -399,9 +396,18 @@ class EthereumMainnetWithdrawalRecoveryService:
             .with_for_update()
         )
         quote = await self.session.get(TransferQuote, execution.quote_id)
+        network = (
+            await self.session.get(SupportedNetwork, quote.network_id)
+            if quote is not None
+            else None
+        )
         if (
             operation is None
             or quote is None
+            or network is None
+            or not is_evm_mainnet_network(network)
+            or execution.network_id != network.id
+            or execution.chain_id != network.chain_id
             or operation.review_status != "approved"
             or operation.status not in {"reserved", "uncertain"}
             or quote.status != "confirmed"
@@ -497,14 +503,11 @@ class EthereumMainnetWithdrawalRecoveryService:
         if replacement is not None:
             replacement_hash = self._transaction_hash(replacement)
             token = await self.session.get(SupportedToken, quote.asset_token_id)
-            network = await self.session.get(SupportedNetwork, quote.network_id)
             if (
                 replacement_hash is None
                 or token is None
                 or network is None
                 or execution.network_id != network.id
-                or network.key != "ethereum_mainnet"
-                or network.chain_id != 1
                 or quote.maximum_network_fee is None
                 or not self._matches_execution_identity(
                     replacement,
@@ -518,6 +521,7 @@ class EthereumMainnetWithdrawalRecoveryService:
                     amount=Decimal(str(quote.amount)),
                     maximum_fee=Decimal(str(quote.maximum_network_fee)),
                     asset=token,
+                    chain_id=network.chain_id,
                 )
             ):
                 execution.recovery_status = "manual_review"
@@ -608,9 +612,9 @@ class EthereumMainnetWithdrawalRecoveryService:
         amount: Decimal,
         maximum_fee: Decimal,
         asset: SupportedToken,
+        chain_id: int,
     ) -> bool:
-        chain_id = transaction.get("chainId")
-        if chain_id != 1 or not recipient or maximum_fee <= 0:
+        if transaction.get("chainId") != chain_id or not recipient or maximum_fee <= 0:
             return False
         scaled_amount = amount.scaleb(asset.decimals)
         if (

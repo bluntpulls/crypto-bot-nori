@@ -36,15 +36,20 @@ def _rpc_response(request: httpx.Request, result: object) -> httpx.Response:
     )
 
 
-def _provider(handler, settings: Settings | None = None) -> EthereumMainnetProvider:
+def _provider(
+    handler,
+    settings: Settings | None = None,
+    *,
+    network_key: str = "ethereum",
+) -> EthereumMainnetProvider:
     assets = (
-        assets_for_network("ethereum", settings)
+        assets_for_network(network_key, settings)
         if settings is not None
         else None
     )
     return EthereumMainnetProvider(
         MainnetReadOnlyRpcPool(
-            network_key="ethereum",
+            network_key=network_key,
             endpoints=("https://rpc-primary.example/rpc",),
             max_retries=0,
             transport=httpx.MockTransport(handler),
@@ -746,13 +751,13 @@ def test_native_deposit_confirmation_requires_successful_canonical_transfer() ->
     )
 
 
-def test_provider_rejects_non_ethereum_pool() -> None:
+def test_provider_rejects_non_evm_pool() -> None:
     rpc = MainnetReadOnlyRpcPool(
-        network_key="bsc",
+        network_key="solana",
         endpoints=("https://rpc-primary.example/rpc",),
     )
 
-    with pytest.raises(ValueError, match="requires Ethereum RPC"):
+    with pytest.raises(ValueError, match="requires a supported EVM RPC"):
         EthereumMainnetProvider(rpc)
 
 
@@ -769,3 +774,70 @@ def test_wrong_chain_is_rejected_before_balance_query() -> None:
 
     assert error.value.category == "network_mismatch"
     assert methods == ["eth_chainId"]
+
+
+@pytest.mark.parametrize(
+    ("network_key", "chain_id", "native_symbol"),
+    (("bsc", "0x38", "BNB"), ("polygon", "0x89", "POL")),
+)
+def test_native_balance_uses_bsc_and_polygon_mainnet_identity(
+    network_key: str,
+    chain_id: str,
+    native_symbol: str,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["method"] == "eth_chainId":
+            return _rpc_response(request, chain_id)
+        if payload["method"] == "eth_getBalance":
+            return _rpc_response(request, "0xde0b6b3a7640000")
+        raise AssertionError(f"Unexpected RPC method: {payload['method']}")
+
+    provider = _provider(handler, network_key=network_key)
+
+    assert provider.native_symbol == native_symbol
+    assert provider.chain_id == int(chain_id, 16)
+    assert asyncio.run(provider.get_native_balance(_OWNER)) == 1
+
+
+@pytest.mark.parametrize(
+    ("network_key", "chain_id", "contract_setting", "decimals"),
+    (
+        ("bsc", "0x38", "BSC_MAINNET_USDT_CONTRACT", 18),
+        ("polygon", "0x89", "POLYGON_MAINNET_USDC_CONTRACT", 6),
+    ),
+)
+def test_configured_mainnet_token_balance_validates_chain_and_decimals(
+    network_key: str,
+    chain_id: str,
+    contract_setting: str,
+    decimals: int,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        **{contract_setting: _CONTRACT},
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "eth_chainId":
+            return _rpc_response(request, chain_id)
+        if method == "eth_getCode":
+            return _rpc_response(request, "0x60006000")
+        if method == "eth_call":
+            if payload["params"][0]["data"] == "0x313ce567":
+                return _rpc_response(request, _word(decimals))
+            return _rpc_response(request, _word(123))
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    provider = _provider(handler, settings, network_key=network_key)
+    symbol = "USDT" if network_key == "bsc" else "USDC"
+    route = next(
+        asset
+        for asset in assets_for_network(network_key, settings)
+        if asset.symbol == symbol
+    )
+
+    assert asyncio.run(provider.get_asset_balance(_OWNER, route)) == 123

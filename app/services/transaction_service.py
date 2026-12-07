@@ -12,6 +12,10 @@ from app.blockchain.services.registry import AdapterRegistry
 from app.core import financial_execution
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.database.enums import AssetKind, TxDirection, TxStatus
 from app.database.models import (
     EthereumWithdrawalExecution,
@@ -33,6 +37,7 @@ from app.services.financial_ledger_service import (
 )
 from app.services.mainnet_asset_registry import (
     asset_route_for,
+    asset_route_identity_matches,
     asset_route_matches,
 )
 from app.services.limits_service import LimitsService
@@ -98,15 +103,21 @@ class TransactionService:
         network = await self.networks.get_by_key(network_key)
         if network is None:
             raise ValueError("Unknown network")
-        if network.key == "ethereum_mainnet":
+        mainnet_identity = evm_mainnet_identity(network.key)
+        if mainnet_identity is not None:
+            mainnet_quote_preview = (
+                is_evm_mainnet_network(network)
+                and not network.is_active
+                and self.settings.is_testnet
+            )
             if (
-                network.network_family != "evm"
-                or network.chain_id != 1
-                or network.is_testnet
-                or not network.is_active
-                or self.settings.is_testnet
+                not is_evm_mainnet_network(network)
+                or not mainnet_quote_preview
+                and (not network.is_active or self.settings.is_testnet)
             ):
-                raise ValueError("Ethereum Mainnet is unavailable in the configured network mode")
+                raise ValueError(
+                    f"{network.name} is unavailable in the configured network mode"
+                )
         elif network.network_family != "tron" and (
             not network.is_active
             or network.is_testnet != self.settings.is_testnet
@@ -130,20 +141,25 @@ class TransactionService:
         ):
             raise ValueError("Unknown asset")
         TransferQuoteService._validate_token_precision(amount, token)
-        if network.key == "ethereum_mainnet":
+        if mainnet_identity is not None:
             route = asset_route_for(
-                "ethereum",
+                mainnet_identity[0],
                 token.symbol,
                 self.settings,
             )
-            if not asset_route_matches(
+            route_matches = (
+                asset_route_identity_matches
+                if not network.is_active and self.settings.is_testnet
+                else asset_route_matches
+            )
+            if not route_matches(
                 route,
                 kind=token.kind,
                 contract_address=token.contract_address,
                 decimals=token.decimals,
             ):
                 raise ValueError(
-                    "Ethereum Mainnet asset is disabled or incomplete in its registry"
+                    "EVM Mainnet asset is disabled or incomplete in its registry"
                 )
         if network.network_family == "tron":
             if token.kind == AssetKind.NATIVE:
@@ -303,9 +319,9 @@ class TransactionService:
         network, token, from_address, checksum, fee = await self.estimate_withdrawal(
             wallet, network_key, symbol, to_address, amount
         )
-        if network.key == "ethereum_mainnet":
+        if is_evm_mainnet_network(network):
             financial_execution.assert_financial_execution_allowed(
-                "Ethereum Mainnet reviewed withdrawal"
+                "EVM Mainnet reviewed withdrawal"
             )
         else:
             financial_execution.assert_testnet_execution_allowed(
@@ -441,7 +457,7 @@ class TransactionService:
                 raise RuntimeError(
                     "Withdrawal is no longer pending and cannot be broadcast"
                 )
-            if network.key == "ethereum_mainnet":
+            if is_evm_mainnet_network(network):
                 if (
                     isinstance(expiration_or_nonce, bool)
                     or not isinstance(expiration_or_nonce, int)
@@ -450,7 +466,7 @@ class TransactionService:
                     or not signer_id.strip()
                 ):
                     raise ValueError(
-                        "Signed Ethereum transaction metadata is invalid"
+                        "Signed EVM transaction metadata is invalid"
                     )
                 execution = await self.session.scalar(
                     select(EthereumWithdrawalExecution)
@@ -471,7 +487,7 @@ class TransactionService:
                     or execution.recovery_status != "signing"
                 ):
                     raise FinancialLedgerConflict(
-                        "Ethereum signed transaction has no matching persisted intent"
+                        "EVM signed transaction has no matching persisted intent"
                     )
                 execution.nonce = expiration_or_nonce
                 execution.signed_transaction_hash = tx_hash
@@ -485,13 +501,13 @@ class TransactionService:
                 raise ValueError("Signed transaction expiration is invalid")
             tx.tx_hash = tx_hash
             tx.tx_expiration_ms = (
-                None if network.key == "ethereum_mainnet" else expiration_or_nonce
+                None if is_evm_mainnet_network(network) else expiration_or_nonce
             )
             await self.session.commit()
             signed_hash_persisted = True
 
         try:
-            if network.key == "ethereum_mainnet":
+            if is_evm_mainnet_network(network):
                 from app.services.ethereum_mainnet_withdrawal import (
                     EthereumMainnetWithdrawalBroadcaster,
                 )
@@ -513,7 +529,7 @@ class TransactionService:
                 private_key = self.wallets.unlock_solana_key(wallet)
             else:
                 private_key = self.wallets.unlock_private_key(wallet)
-            if network.key != "ethereum_mainnet":
+            if not is_evm_mainnet_network(network):
                 send_args = {
                     "private_key": private_key,
                     "to_address": checksum,
@@ -537,7 +553,7 @@ class TransactionService:
                 raise RuntimeError("Broadcast transaction hash changed after signing")
         except Exception as exc:
             uncertain_broadcast = signed_hash_persisted
-            if network.key == "ethereum_mainnet":
+            if is_evm_mainnet_network(network):
                 execution = await self.session.scalar(
                     select(EthereumWithdrawalExecution)
                     .where(
@@ -564,8 +580,8 @@ class TransactionService:
             if uncertain_broadcast:
                 tx.status = TxStatus.PENDING
                 tx.error_message = (
-                    "Ethereum Mainnet broadcast outcome is uncertain; reconcile by hash"
-                    if network.key == "ethereum_mainnet"
+                    "EVM Mainnet broadcast outcome is uncertain; reconcile by hash"
+                    if is_evm_mainnet_network(network)
                     else f"Broadcast outcome uncertain: {str(exc)[:420]}"
                 )
                 request.status = TxStatus.PENDING
@@ -574,8 +590,8 @@ class TransactionService:
             else:
                 tx.status = TxStatus.FAILED
                 tx.error_message = (
-                    "Ethereum Mainnet broadcast was not started"
-                    if network.key == "ethereum_mainnet"
+                    "EVM Mainnet broadcast was not started"
+                    if is_evm_mainnet_network(network)
                     else f"Broadcast was not started: {str(exc)[:420]}"
                 )
                 request.status = TxStatus.FAILED
@@ -666,14 +682,11 @@ class TransactionService:
             network is not None
             and (
                 (
-                    network.key == "ethereum_mainnet"
-                    and network.network_family == "evm"
-                    and network.chain_id == 1
-                    and not network.is_testnet
+                    is_evm_mainnet_network(network)
                     and not self.settings.is_testnet
                 )
                 or (
-                    network.key != "ethereum_mainnet"
+                    not is_evm_mainnet_network(network)
                     and network.is_testnet
                     and self.settings.is_testnet
                 )
