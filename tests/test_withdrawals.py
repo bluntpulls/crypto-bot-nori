@@ -535,6 +535,7 @@ async def test_evm_adapter_persists_signed_hash_before_broadcast() -> None:
             max_priority_fee_per_gas_wei=1_000_000_000,
             estimated_fee_native=Decimal("0.000042"),
             native_symbol="ETH",
+            fee_model="eip1559",
         )
     )
     on_signed = AsyncMock()
@@ -581,6 +582,8 @@ async def test_solana_adapter_persists_signed_hash_before_broadcast() -> None:
             return DEVNET_GENESIS_HASH
         if method == "getLatestBlockhash":
             return {"value": {"blockhash": str(Hash.new_unique())}}
+        if method == "getFeeForMessage":
+            return {"value": 5_000}
         assert method == "sendTransaction"
         assert on_signed.await_count == 1
         return on_signed.await_args.args[0]
