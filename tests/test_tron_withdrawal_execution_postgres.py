@@ -6,6 +6,7 @@ import os
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -42,11 +43,15 @@ from app.database.models import (
     User,
     Wallet,
     WalletAddress,
+    WithdrawalReviewDecision,
 )
+from app.blockchain.services.registry import AdapterRegistry
 from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
 )
+from app.services.price_service import PriceService
+from app.services.reviewed_withdrawal_service import ReviewedWithdrawalService
 from app.services.transfer_quote_service import POLICY_VERSION, TransferQuoteService
 from app.services.tron_wallet import tron_address_from_private_key
 from app.services.tron_withdrawal import (
@@ -104,7 +109,7 @@ async def withdrawal_sessions(
 
 
 @pytest.fixture
-async def active_tron_mainnet(
+async def mainnet_routes_remain_disabled(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
 ) -> AsyncGenerator[None, None]:
     async with withdrawal_sessions() as session:
@@ -123,27 +128,9 @@ async def active_tron_mainnet(
         )
         if len(tokens) != 2:
             raise AssertionError("Migration did not seed Mainnet USDT and TRX")
-        original_flags = (network.is_active, {token.id: token.is_active for token in tokens})
-        network.is_active = True
-        for token in tokens:
-            token.is_active = True
-        await session.commit()
-    try:
-        yield
-    finally:
-        async with withdrawal_sessions() as session:
-            network = await session.scalar(
-                select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
-            )
-            if network is None:
-                raise AssertionError("TRON Mainnet identity disappeared during test")
-            network.is_active = original_flags[0]
-            for token_id, is_active in original_flags[1].items():
-                token = await session.get(SupportedToken, token_id)
-                if token is None:
-                    raise AssertionError("Mainnet token disappeared during test")
-                token.is_active = is_active
-            await session.commit()
+        if network.is_active or any(token.is_active for token in tokens):
+            raise AssertionError("TRON Mainnet execution must remain disabled in tests")
+    yield
 
 
 async def _create_race_withdrawals(
@@ -174,6 +161,7 @@ async def _create_race_withdrawals(
                 raise AssertionError("Mainnet USDT/TRX identities are missing")
             network.is_active = False
             usdt.is_active = False
+            trx.is_active = False
             await session.flush()
             user = User(
                 telegram_id=900_000_000_000 + int(suffix[:10], 16),
@@ -220,10 +208,6 @@ async def _create_race_withdrawals(
                 confirmations=0,
             )
             session.add(observation)
-            await session.flush()
-            network.is_active = True
-            usdt.is_active = True
-            trx.is_active = True
             await session.flush()
             observation.state = "PENDING_CONFIRMATIONS"
             observation.confirmations = 20
@@ -668,6 +652,7 @@ async def _create_signed_intent(
                 operation_type="withdrawal",
                 idempotency_key=f"pg-operation:{suffix}",
                 status="reserved",
+                review_status="pending_review",
             )
             session.add(operation)
             await session.flush()
@@ -743,6 +728,18 @@ async def _create_signed_intent(
             fee_journal.status = "posted"
             fee_journal.posted_at = now
             await session.flush()
+            if final_state in {"APPROVED", "SIGNING", "SIGNED"}:
+                session.add(
+                    WithdrawalReviewDecision(
+                        operation_id=operation.id,
+                        action="approved",
+                        actor="admin:isolated-postgres-test",
+                        idempotency_key=f"pg-approval:{suffix}",
+                    )
+                )
+                await session.flush()
+                operation.review_status = "approved"
+                await session.flush()
             intent = TronWithdrawalIntent(
                 id=uuid4(),
                 quote_id=quote.id,
@@ -901,6 +898,28 @@ async def _load_intent_owner(
         return quote.id, quote.user_id, intent.operation_id
 
 
+async def _operator_approve(
+    session: AsyncSession,
+    *,
+    quote_id: UUID,
+    idempotency_key: str,
+) -> TronWithdrawalIntent:
+    settings = get_settings()
+    result = await ReviewedWithdrawalService(
+        session,
+        settings,
+        AdapterRegistry(settings),
+        cast(PriceService, None),
+    ).approve(
+        quote_id=quote_id,
+        actor="admin:isolated-postgres-test",
+        idempotency_key=idempotency_key,
+    )
+    if not isinstance(result, TronWithdrawalIntent):
+        raise AssertionError("Expected reviewed TRON withdrawal intent")
+    return result
+
+
 @pytest.mark.asyncio
 async def test_postgres_reserved_withdrawal_approves_idempotently(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
@@ -909,45 +928,43 @@ async def test_postgres_reserved_withdrawal_approves_idempotently(
         withdrawal_sessions,
         final_state="RESERVED",
     )
-    quote_id, user_id, operation_id = await _load_intent_owner(
+    quote_id, _, operation_id = await _load_intent_owner(
         withdrawal_sessions,
         intent_id,
     )
     async with withdrawal_sessions() as session:
-        service = TronWithdrawalIntentService(session)
-        approved = await service._approve_reserved(
+        approved = await _operator_approve(
+            session,
             quote_id=quote_id,
-            user_id=user_id,
-            operation_id=operation_id,
+            idempotency_key=f"pg-approve:{operation_id}",
         )
         assert approved.status == "APPROVED"
-        replay = await service._approve_reserved(
+        replay = await _operator_approve(
+            session,
             quote_id=quote_id,
-            user_id=user_id,
-            operation_id=operation_id,
+            idempotency_key=f"pg-approve:{operation_id}",
         )
         assert replay.status == "APPROVED"
 
 
 @pytest.mark.asyncio
-async def test_postgres_rejects_approval_for_another_user(
+async def test_postgres_rejects_operator_approval_without_decision(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
 ) -> None:
     intent_id, _, _ = await _create_signed_intent(
         withdrawal_sessions,
         final_state="RESERVED",
     )
-    quote_id, user_id, operation_id = await _load_intent_owner(
+    quote_id, _, _ = await _load_intent_owner(
         withdrawal_sessions,
         intent_id,
     )
     async with withdrawal_sessions() as session:
         service = TronWithdrawalIntentService(session)
-        with pytest.raises(LookupError):
-            await service._approve_reserved(
+        with pytest.raises(FinancialLedgerConflict, match="approved operator decision"):
+            await service.admin_approve(
                 quote_id=quote_id,
-                user_id=user_id + 1,
-                operation_id=operation_id,
+                actor="admin:isolated-postgres-test",
             )
         intent = await session.get(TronWithdrawalIntent, intent_id)
         assert intent is not None
@@ -962,7 +979,7 @@ async def test_postgres_concurrent_approval_callbacks_create_one_transition(
         withdrawal_sessions,
         final_state="RESERVED",
     )
-    quote_id, user_id, operation_id = await _load_intent_owner(
+    quote_id, _, operation_id = await _load_intent_owner(
         withdrawal_sessions,
         intent_id,
     )
@@ -978,10 +995,10 @@ async def test_postgres_concurrent_approval_callbacks_create_one_transition(
                 if ready == 2:
                     both_ready.set()
             await both_ready.wait()
-            intent = await TronWithdrawalIntentService(session)._approve_reserved(
+            intent = await _operator_approve(
+                session,
                 quote_id=quote_id,
-                user_id=user_id,
-                operation_id=operation_id,
+                idempotency_key=f"pg-approve:{operation_id}",
             )
             return intent.status
 
@@ -1014,85 +1031,51 @@ async def test_postgres_recovers_reserved_intent_after_quote_expiry(
         withdrawal_sessions,
         intent_id,
     )
-    original_enabled_states: tuple[bool, bool, bool] | None = None
-    try:
-        async with withdrawal_sessions() as session:
-            network = await session.scalar(
-                select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
-            )
-            if network is None:
-                raise AssertionError("Migration did not seed the TRON Mainnet identity")
-            token = await session.scalar(
-                select(SupportedToken).where(
-                    SupportedToken.network_id == network.id,
-                    SupportedToken.symbol == "USDT",
-                )
-            )
-            trx = await session.scalar(
-                select(SupportedToken).where(
-                    SupportedToken.network_id == network.id,
-                    SupportedToken.symbol == "TRX",
-                )
-            )
-            if token is None or trx is None:
-                raise AssertionError("Migration did not seed Mainnet USDT/TRX identities")
-            original_enabled_states = network.is_active, token.is_active, trx.is_active
-            network.is_active = True
-            token.is_active = True
-            trx.is_active = True
-            await session.commit()
-            journal_count_before = await session.scalar(
-                select(text("count(*)")).select_from(FinancialJournal)
-            )
-
-        monkeypatch.setattr(
-            "app.core.financial_execution.assert_financial_execution_allowed",
-            lambda _operation: None,
+    async with withdrawal_sessions() as session:
+        network = await session.scalar(
+            select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
         )
-        async with withdrawal_sessions() as session:
-            operation = await FinancialLedgerService(session).reserve_tron_withdrawal(
-                quote_id=quote_id,
-                user_id=user_id,
+        if network is None:
+            raise AssertionError("Migration did not seed the TRON Mainnet identity")
+        token = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "USDT",
             )
-            assert operation.id == operation_id
-            approved = await TronWithdrawalIntentService(session)._approve_reserved(
-                quote_id=quote_id,
-                user_id=user_id,
-                operation_id=operation_id,
+        )
+        trx = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "TRX",
             )
-            assert approved.status == "APPROVED"
-            journal_count_after = await session.scalar(
-                select(text("count(*)")).select_from(FinancialJournal)
-            )
-            assert journal_count_after == journal_count_before
-    finally:
-        if original_enabled_states is not None:
-            async with withdrawal_sessions() as session:
-                network = await session.scalar(
-                    select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
-                )
-                if network is None:
-                    raise AssertionError(
-                        "TRON Mainnet identity disappeared during recovery test"
-                    )
-                token = await session.scalar(
-                    select(SupportedToken).where(
-                        SupportedToken.network_id == network.id,
-                        SupportedToken.symbol == "USDT",
-                    )
-                )
-                trx = await session.scalar(
-                    select(SupportedToken).where(
-                        SupportedToken.network_id == network.id,
-                        SupportedToken.symbol == "TRX",
-                    )
-                )
-                if token is None or trx is None:
-                    raise AssertionError(
-                        "Mainnet USDT/TRX identities disappeared during cleanup"
-                    )
-                network.is_active, token.is_active, trx.is_active = original_enabled_states
-                await session.commit()
+        )
+        if token is None or trx is None:
+            raise AssertionError("Migration did not seed Mainnet USDT/TRX identities")
+        assert not network.is_active and not token.is_active and not trx.is_active
+        journal_count_before = await session.scalar(
+            select(text("count(*)")).select_from(FinancialJournal)
+        )
+
+    monkeypatch.setattr(
+        "app.core.financial_execution.assert_financial_execution_allowed",
+        lambda _operation: None,
+    )
+    async with withdrawal_sessions() as session:
+        operation = await FinancialLedgerService(session).reserve_tron_withdrawal(
+            quote_id=quote_id,
+            user_id=user_id,
+        )
+        assert operation.id == operation_id
+        approved = await _operator_approve(
+            session,
+            quote_id=quote_id,
+            idempotency_key=f"pg-approve:{operation_id}",
+        )
+        assert approved.status == "APPROVED"
+        journal_count_after = await session.scalar(
+            select(text("count(*)")).select_from(FinancialJournal)
+        )
+        assert journal_count_after == journal_count_before
 
 
 @pytest.mark.asyncio
@@ -1191,10 +1174,10 @@ async def test_postgres_allows_only_one_broadcast_attempt_per_intent(
 @pytest.mark.asyncio
 async def test_postgres_concurrent_withdrawals_reserve_only_available_balance(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1352,11 +1335,11 @@ class _TimeoutSigner:
 @pytest.mark.parametrize("completed_before_timeout", [False, True])
 async def test_postgres_signer_timeout_is_uncertain_and_never_resigns(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
     completed_before_timeout: bool,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1494,10 +1477,10 @@ class _TimeoutBroadcastClient:
 @pytest.mark.asyncio
 async def test_postgres_broadcast_timeout_persists_identity_and_recovery_queries_it(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1590,16 +1573,17 @@ def _mock_transaction_info(transaction_id: str, *, succeeded: bool) -> TronTrans
         contract_address=TRON_MAINNET_USDT_CONTRACT,
         succeeded=succeeded,
         logs=(),
+        fee_sun=100_000,
     )
 
 
 @pytest.mark.asyncio
 async def test_postgres_worker_restart_settles_solidified_transfer_exactly_once(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1673,10 +1657,10 @@ async def test_postgres_worker_restart_settles_solidified_transfer_exactly_once(
 @pytest.mark.asyncio
 async def test_postgres_incorrect_transfer_event_cannot_settle_or_release(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1720,10 +1704,10 @@ async def test_postgres_incorrect_transfer_event_cannot_settle_or_release(
 @pytest.mark.asyncio
 async def test_postgres_definitive_failure_releases_reservation_once(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1778,10 +1762,10 @@ async def test_postgres_definitive_failure_releases_reservation_once(
 @pytest.mark.asyncio
 async def test_postgres_missing_transaction_data_does_not_release_reservation(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
@@ -1815,10 +1799,10 @@ async def test_postgres_missing_transaction_data_does_not_release_reservation(
 @pytest.mark.asyncio
 async def test_postgres_partial_release_failure_rolls_back_without_unbalanced_journals(
     withdrawal_sessions: async_sessionmaker[AsyncSession],
-    active_tron_mainnet: None,
+    mainnet_routes_remain_disabled: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del active_tron_mainnet
+    del mainnet_routes_remain_disabled
     monkeypatch.setattr(
         "app.core.financial_execution.assert_financial_execution_allowed",
         lambda _operation: None,
