@@ -5,6 +5,9 @@ from app.services.tron_wallet import validate_tron_address
 TRON_MAINNET_NETWORK_KEY = "tron_mainnet"
 TRON_MAINNET_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 TRON_MAINNET_USDT_DECIMALS = 6
+TRON_MAINNET_TRX_DECIMALS = 6
+TRON_MAINNET_NATIVE_CONTRACT_MARKER = "native"
+TRON_MAINNET_NATIVE_EVENT_MARKER = "native-transfer"
 
 
 class TronMainnetIdentityError(ValueError):
@@ -68,6 +71,37 @@ def validate_mainnet_usdt_identity(
         token_contract_address=token_contract_address,
         token_decimals=token_decimals,
     )
+    if network_active or token_active:
+        raise TronMainnetIdentityError("TRON Mainnet execution and monitoring remain disabled")
+
+
+def validate_mainnet_trx_identity(
+    *,
+    network_key: str,
+    network_family: str,
+    chain_id: int | None,
+    is_testnet: bool,
+    network_active: bool,
+    token_symbol: str,
+    token_kind: str,
+    token_contract_address: str | None,
+    token_decimals: int,
+    token_active: bool,
+) -> None:
+    if (
+        network_key != TRON_MAINNET_NETWORK_KEY
+        or network_family != "tron"
+        or chain_id is not None
+        or is_testnet
+    ):
+        raise TronMainnetIdentityError("Expected the configured TRON Mainnet network")
+    if (
+        token_symbol != "TRX"
+        or token_kind != "native"
+        or token_contract_address is not None
+        or token_decimals != TRON_MAINNET_TRX_DECIMALS
+    ):
+        raise TronMainnetIdentityError("Token identity is not native TRX")
     if network_active or token_active:
         raise TronMainnetIdentityError("TRON Mainnet execution and monitoring remain disabled")
 

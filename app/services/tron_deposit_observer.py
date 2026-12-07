@@ -10,22 +10,26 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.blockchain.adapters.tron_mainnet_readonly import (
     TronBlock,
     TronBlockTransaction,
     TronMainnetProviderPair,
+    TronNativeTransfer,
     TronProviderError,
     TronTransactionInfo,
 )
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+    TRON_MAINNET_NATIVE_EVENT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
 )
-from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC
+from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC, TronTransferEvent
 from app.database.enums import AssetKind
 from app.database.models import (
     SupportedNetwork,
@@ -68,7 +72,7 @@ class TronDepositScanResult:
 class _Identity:
     address: WalletAddress
     network: SupportedNetwork
-    token: SupportedToken
+    tokens: dict[str, SupportedToken]
 
 
 @dataclass(frozen=True)
@@ -87,9 +91,20 @@ class _EventEvidence:
     sender_address: str
     recipient_address: str
     amount_base_units: int
+    token_symbol: str
+    token_contract_address: str
+    event_topic: str
+    token_decimals: int
     confirmations: int
     solidified_block_number: int | None
     evidence_hash: str
+
+
+@dataclass(frozen=True)
+class _TransferMatch:
+    sender_address: str
+    recipient_address: str
+    amount_base_units: int
 
 
 @dataclass(frozen=True)
@@ -97,6 +112,7 @@ class _PendingConfirmation:
     observation_id: UUID
     evidence: _EventEvidence | None
     reorg_evidence_hash: str | None
+    confirmations: int
 
 
 class TronDepositObserver:
@@ -207,18 +223,49 @@ class TronDepositObserver:
         if solidified_head.number > full_head.number:
             raise TronProviderError("Solidified TRON head is ahead of the full-node head")
 
+        previous_block_id: str | None = None
         if start > 0 and last_block_id is not None:
             checkpoint_block = await self.providers.get_block(start - 1)
-            if checkpoint_block.block_id != last_block_id:
+            if (
+                checkpoint_block.number != start - 1
+                or checkpoint_block.block_id != last_block_id
+            ):
                 return await self._freeze_for_reorg(
                     identity,
                     start=start,
                     cursor_snapshot=cursor_snapshot,
                     checkpoint_block_id=checkpoint_block.block_id,
+                    expected_block_id=last_block_id,
+                    affected_from=start - 1,
                 )
+            previous_block_id = checkpoint_block.block_id
+        elif start > 0:
+            checkpoint_block = await self.providers.get_block(start - 1)
+            if checkpoint_block.number != start - 1:
+                raise TronProviderError("TRON checkpoint anchor has an unexpected height")
+            previous_block_id = checkpoint_block.block_id
 
         pending = await self._load_pending(identity.address.id)
-        pending_confirmations = await self._verify_pending(pending, solidified_head.number)
+        reorganization = await self._find_reorganized_observation(
+            identity.address.id,
+            solidified_head.number,
+        )
+        if reorganization is not None:
+            changed_observation, canonical_block_id = reorganization
+            return await self._freeze_for_reorg(
+                identity,
+                start=start,
+                cursor_snapshot=cursor_snapshot,
+                checkpoint_block_id=canonical_block_id,
+                expected_block_id=changed_observation.block_id,
+                affected_from=changed_observation.block_number,
+            )
+        pending_confirmations = await self._verify_pending(
+            pending,
+            full_head.number,
+            solidified_head.number,
+            identity.network.confirmations,
+        )
 
         if start > full_head.number:
             return await self._persist_pending_only(
@@ -234,80 +281,145 @@ class TronDepositObserver:
             block = await self.providers.get_block(block_number)
             if block.number != block_number:
                 raise TronProviderError("Provider block number does not match the requested range")
+            if block_number > 0 and (
+                block.parent_hash is None
+                or (
+                    previous_block_id is not None
+                    and block.parent_hash != previous_block_id
+                )
+            ):
+                raise TronProviderError("TRON block parent hash does not match the preceding block")
+            previous_block_id = block.block_id
             block_ids[block_number] = block.block_id
             for transaction in _paged_transactions(
                 block.transactions,
                 transaction_page_size,
             ):
-                if TRON_MAINNET_USDT_CONTRACT not in transaction.trigger_contract_addresses:
+                native_transfers = tuple(
+                    transfer
+                    for transfer in transaction.native_transfers
+                    if transfer.recipient_address == identity.address.address
+                    and transfer.owner_address != identity.address.address
+                    and transfer.amount_sun > 0
+                )
+                has_usdt_transfer = (
+                    TRON_MAINNET_USDT_CONTRACT in transaction.trigger_contract_addresses
+                )
+                if not native_transfers and not has_usdt_transfer:
                     continue
                 transaction_info = await self.providers.get_transaction_info(
                     transaction.transaction_hash
                 )
-                if transaction_info.block_number != block_number:
+                if (
+                    transaction_info.transaction_hash != transaction.transaction_hash
+                    or transaction_info.block_number != block_number
+                ):
                     raise TronProviderError(
                         "Provider transaction block does not match its containing block"
                     )
-                events = self.providers.primary.transfer_events(
-                    transaction_info,
-                    block_id=block.block_id,
+                if not transaction_info.succeeded:
+                    continue
+                confirmations = max(0, full_head.number - block_number + 1)
+                finality_satisfied = (
+                    confirmations >= identity.network.confirmations
+                    and block_number <= solidified_head.number
                 )
-                for event in events:
-                    if (
-                        event.recipient != identity.address.address
-                        or event.sender == identity.address.address
-                    ):
-                        continue
+
+                for transfer in native_transfers:
                     solidified_block_number = None
+                    if finality_satisfied:
+                        await self._verify_solidified_candidate(
+                            transaction,
+                            transaction_info,
+                            block,
+                            solidified_head.number,
+                            native_transfer=transfer,
+                        )
+                        solidified_block_number = solidified_head.number
                     evidence_facts: dict[str, Any] = {
-                        "transaction_hash": event.transaction_hash,
-                        "event_index": event.event_index,
-                        "block_number": event.block_number,
-                        "block_id": event.block_id,
-                        "sender": event.sender,
-                        "recipient": event.recipient,
-                        "amount_base_units": event.amount_base_units,
-                        "full_node_head": full_head.number,
+                        "asset": "TRX",
+                        "transaction_hash": transaction.transaction_hash,
+                        "event_index": transfer.contract_index,
+                        "block_number": block_number,
+                        "block_id": block.block_id,
+                        "sender": transfer.owner_address,
+                        "recipient": transfer.recipient_address,
+                        "amount_base_units": transfer.amount_sun,
+                        "confirmations": confirmations,
+                        "solidified_block_number": solidified_block_number,
                         "provider_ids": self._provider_ids(),
                     }
-                    if event.block_number <= solidified_head.number:
-                        solidified_block = await self.providers.get_block(
-                            event.block_number,
-                            solidified=True,
-                        )
-                        solidified_info = await self.providers.get_transaction_info(
-                            event.transaction_hash,
-                            solidified=True,
-                        )
-                        if (
-                            solidified_block.block_id != event.block_id
-                            or solidified_info != transaction_info
-                            or event
-                            not in self.providers.primary.transfer_events(
-                                solidified_info,
-                                block_id=solidified_block.block_id,
-                            )
-                        ):
-                            raise TronProviderError(
-                                "Full-node and solidified TRON event evidence conflicts"
-                            )
-                        solidified_block_number = solidified_head.number
-                        evidence_facts["solidified_block_id"] = solidified_block.block_id
-                        evidence_facts["solidified_block_number"] = solidified_head.number
                     discovered.append(
                         _EventEvidence(
-                            transaction_hash=event.transaction_hash,
-                            event_index=event.event_index,
-                            block_number=event.block_number,
-                            block_id=event.block_id,
-                            sender_address=event.sender,
-                            recipient_address=event.recipient,
-                            amount_base_units=event.amount_base_units,
-                            confirmations=max(0, full_head.number - event.block_number + 1),
+                            transaction_hash=transaction.transaction_hash,
+                            event_index=transfer.contract_index,
+                            block_number=block_number,
+                            block_id=block.block_id,
+                            sender_address=transfer.owner_address,
+                            recipient_address=transfer.recipient_address,
+                            amount_base_units=transfer.amount_sun,
+                            token_symbol="TRX",
+                            token_contract_address=TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+                            event_topic=TRON_MAINNET_NATIVE_EVENT_MARKER,
+                            token_decimals=TRON_MAINNET_TRX_DECIMALS,
+                            confirmations=confirmations,
                             solidified_block_number=solidified_block_number,
                             evidence_hash=_evidence_hash(evidence_facts),
                         )
                     )
+
+                if has_usdt_transfer:
+                    events = self.providers.primary.transfer_events(
+                        transaction_info,
+                        block_id=block.block_id,
+                    )
+                    for event in events:
+                        if (
+                            event.recipient != identity.address.address
+                            or event.sender == identity.address.address
+                        ):
+                            continue
+                        solidified_block_number = None
+                        if finality_satisfied:
+                            await self._verify_solidified_candidate(
+                                transaction,
+                                transaction_info,
+                                block,
+                                solidified_head.number,
+                                transfer_event=event,
+                            )
+                            solidified_block_number = solidified_head.number
+                        evidence_facts = {
+                            "asset": "USDT",
+                            "transaction_hash": event.transaction_hash,
+                            "event_index": event.event_index,
+                            "block_number": event.block_number,
+                            "block_id": event.block_id,
+                            "sender": event.sender,
+                            "recipient": event.recipient,
+                            "amount_base_units": event.amount_base_units,
+                            "confirmations": confirmations,
+                            "solidified_block_number": solidified_block_number,
+                            "provider_ids": self._provider_ids(),
+                        }
+                        discovered.append(
+                            _EventEvidence(
+                                transaction_hash=event.transaction_hash,
+                                event_index=event.event_index,
+                                block_number=event.block_number,
+                                block_id=event.block_id,
+                                sender_address=event.sender,
+                                recipient_address=event.recipient,
+                                amount_base_units=event.amount_base_units,
+                                token_symbol="USDT",
+                                token_contract_address=TRON_MAINNET_USDT_CONTRACT,
+                                event_topic=TRC20_TRANSFER_TOPIC,
+                                token_decimals=TRON_MAINNET_USDT_DECIMALS,
+                                confirmations=confirmations,
+                                solidified_block_number=solidified_block_number,
+                                evidence_hash=_evidence_hash(evidence_facts),
+                            )
+                        )
 
         if len(block_ids) != end - start + 1:
             raise TronProviderError("TRON scan range contains a missing block")
@@ -327,32 +439,85 @@ class TronDepositObserver:
             self.providers.get_head(solidified=True),
         )
 
+    async def _verify_solidified_candidate(
+        self,
+        transaction: TronBlockTransaction,
+        transaction_info: TronTransactionInfo,
+        full_block: TronBlock,
+        solidified_head_number: int,
+        *,
+        native_transfer: TronNativeTransfer | None = None,
+        transfer_event: TronTransferEvent | None = None,
+    ) -> None:
+        solidified_block, solidified_info = await asyncio.gather(
+            self.providers.get_block(full_block.number, solidified=True),
+            self.providers.get_transaction_info(
+                transaction.transaction_hash,
+                solidified=True,
+            ),
+        )
+        solidified_transactions = [
+            item
+            for item in solidified_block.transactions
+            if item.transaction_hash == transaction.transaction_hash
+        ]
+        if (
+            solidified_block.number != full_block.number
+            or solidified_block.block_id != full_block.block_id
+            or solidified_info != transaction_info
+            or len(solidified_transactions) != 1
+            or solidified_info.transaction_hash != transaction.transaction_hash
+            or solidified_info.block_number != full_block.number
+            or not solidified_info.succeeded
+        ):
+            raise TronProviderError(
+                "Full-node and solidified TRON transaction evidence conflicts"
+            )
+        solidified_transaction = solidified_transactions[0]
+        if (
+            native_transfer is not None
+            and native_transfer not in solidified_transaction.native_transfers
+        ):
+            raise TronProviderError(
+                "Solidified TRON block does not include the observed native transfer"
+            )
+        if transfer_event is not None and transfer_event not in (
+            self.providers.primary.transfer_events(
+                solidified_info,
+                block_id=solidified_block.block_id,
+            )
+        ):
+            raise TronProviderError(
+                "Solidified TRON transaction does not include the observed token event"
+            )
+        if solidified_head_number < full_block.number:
+            raise TronProviderError("TRON transaction is not present at the solidified head")
+
     async def _load_identity(self, wallet_address_id: int) -> _Identity:
         result = await self.session.execute(
-            select(WalletAddress, SupportedNetwork, SupportedToken)
+            select(WalletAddress, SupportedNetwork)
             .join(SupportedNetwork, SupportedNetwork.id == WalletAddress.network_id)
-            .join(
-                SupportedToken,
-                and_(
-                    SupportedToken.network_id == SupportedNetwork.id,
-                    SupportedToken.symbol == "USDT",
-                    SupportedToken.kind == AssetKind.TRC20,
-                ),
-            )
             .where(WalletAddress.id == wallet_address_id)
         )
         row = result.one_or_none()
         if row is None:
-            raise LookupError("TRON deposit wallet address or Mainnet USDT is not registered")
-        address, network, token = row
-        self._validate_identity(address, network, token)
-        return _Identity(address, network, token)
+            raise LookupError("TRON deposit wallet address is not registered")
+        address, network = row
+        token_rows = await self.session.scalars(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol.in_(("TRX", "USDT")),
+            )
+        )
+        tokens = {token.symbol: token for token in token_rows}
+        self._validate_identity(address, network, tokens)
+        return _Identity(address, network, tokens)
 
     @staticmethod
     def _validate_identity(
         address: WalletAddress,
         network: SupportedNetwork,
-        token: SupportedToken,
+        tokens: dict[str, SupportedToken],
     ) -> None:
         if (
             network.key != TRON_MAINNET_NETWORK_KEY
@@ -360,14 +525,27 @@ class TronDepositObserver:
             or network.chain_id is not None
             or network.is_testnet
             or network.is_active
-            or token.symbol != "USDT"
-            or token.kind != AssetKind.TRC20
-            or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or token.decimals != TRON_MAINNET_USDT_DECIMALS
-            or token.is_active
+            or network.confirmations < 1
+            or set(tokens) != {"TRX", "USDT"}
         ):
             raise TronDepositConflict(
-                "Only the inactive, explicitly configured TRON Mainnet USDT identity is allowed"
+                "Only inactive, explicitly configured TRON Mainnet assets with a finality "
+                "policy are allowed"
+            )
+        usdt = tokens["USDT"]
+        trx = tokens["TRX"]
+        if (
+            usdt.kind != AssetKind.TRC20
+            or usdt.contract_address != TRON_MAINNET_USDT_CONTRACT
+            or usdt.decimals != TRON_MAINNET_USDT_DECIMALS
+            or usdt.is_active
+            or trx.kind != AssetKind.NATIVE
+            or trx.contract_address is not None
+            or trx.decimals != TRON_MAINNET_TRX_DECIMALS
+            or trx.is_active
+        ):
+            raise TronDepositConflict(
+                "TRON Mainnet token identity is not explicitly configured and inactive"
             )
         try:
             canonical_address = validate_tron_address(address.address)
@@ -393,14 +571,61 @@ class TronDepositObserver:
             ).all()
         )
 
+    async def _find_reorganized_observation(
+        self,
+        wallet_address_id: int,
+        solidified_head_number: int,
+    ) -> tuple[TronDepositObservation, str] | None:
+        observations = await self.session.scalars(
+            select(TronDepositObservation)
+            .where(
+                TronDepositObservation.wallet_address_id == wallet_address_id,
+                TronDepositObservation.state.in_(_ACTIVE_STATES),
+                TronDepositObservation.block_number <= solidified_head_number,
+            )
+            .order_by(
+                TronDepositObservation.block_number,
+                TronDepositObservation.id,
+            )
+        )
+        canonical_blocks: dict[int, str] = {}
+        for observation in observations:
+            canonical_hash = canonical_blocks.get(observation.block_number)
+            if canonical_hash is None:
+                block = await self.providers.get_block(
+                    observation.block_number,
+                    solidified=True,
+                )
+                canonical_hash = block.block_id
+                canonical_blocks[observation.block_number] = canonical_hash
+            if canonical_hash != observation.block_id:
+                return observation, canonical_hash
+        return None
+
     async def _verify_pending(
         self,
         observations: list[TronDepositObservation],
+        full_head_number: int,
         solidified_head_number: int,
+        required_confirmations: int,
     ) -> list[_PendingConfirmation]:
         results: list[_PendingConfirmation] = []
         for observation in observations:
-            if observation.block_number > solidified_head_number:
+            confirmations = max(0, full_head_number - observation.block_number + 1)
+            if confirmations < observation.confirmations:
+                raise TronProviderError("TRON full-node confirmation count regressed")
+            if (
+                observation.block_number > solidified_head_number
+                or confirmations < required_confirmations
+            ):
+                results.append(
+                    _PendingConfirmation(
+                        observation.id,
+                        None,
+                        None,
+                        confirmations,
+                    )
+                )
                 continue
             block, transaction_info = await self._get_solidified_event_evidence(
                 observation.transaction_hash,
@@ -421,10 +646,12 @@ class TronDepositObserver:
                         observation.id,
                         None,
                         _evidence_hash(facts),
+                        confirmations,
                     )
                 )
                 continue
             event = self._find_observed_event(
+                block,
                 transaction_info,
                 block.block_id,
                 observation,
@@ -441,6 +668,7 @@ class TronDepositObserver:
                         observation.id,
                         None,
                         _evidence_hash(facts),
+                        confirmations,
                     )
                 )
                 continue
@@ -448,6 +676,8 @@ class TronDepositObserver:
                 "observation_id": str(observation.id),
                 "block_id": block.block_id,
                 "solidified_block_number": solidified_head_number,
+                "confirmations": confirmations,
+                "required_confirmations": required_confirmations,
                 "transaction_hash": observation.transaction_hash,
                 "event_index": observation.event_index,
                 "provider_ids": self._provider_ids(),
@@ -460,17 +690,23 @@ class TronDepositObserver:
                         event_index=observation.event_index,
                         block_number=observation.block_number,
                         block_id=block.block_id,
-                        sender_address=event.sender,
-                        recipient_address=event.recipient,
+                        sender_address=event.sender_address,
+                        recipient_address=event.recipient_address,
                         amount_base_units=event.amount_base_units,
-                        confirmations=max(
-                            0,
-                            solidified_head_number - observation.block_number + 1,
+                        token_symbol=(
+                            "TRX"
+                            if observation.event_topic == TRON_MAINNET_NATIVE_EVENT_MARKER
+                            else "USDT"
                         ),
+                        token_contract_address=observation.token_contract_address,
+                        event_topic=observation.event_topic,
+                        token_decimals=observation.token_decimals,
+                        confirmations=confirmations,
                         solidified_block_number=solidified_head_number,
                         evidence_hash=_evidence_hash(facts),
                     ),
                     None,
+                    confirmations,
                 )
             )
         return results
@@ -499,11 +735,38 @@ class TronDepositObserver:
 
     def _find_observed_event(
         self,
+        block: TronBlock,
         transaction_info: TronTransactionInfo,
         block_id: str,
         observation: TronDepositObservation,
-    ):
-        if transaction_info.block_number != observation.block_number:
+    ) -> _TransferMatch | None:
+        if (
+            block.number != observation.block_number
+            or transaction_info.transaction_hash != observation.transaction_hash
+            or transaction_info.block_number != observation.block_number
+            or not transaction_info.succeeded
+        ):
+            return None
+        if observation.event_topic == TRON_MAINNET_NATIVE_EVENT_MARKER:
+            transactions = [
+                transaction
+                for transaction in block.transactions
+                if transaction.transaction_hash == observation.transaction_hash
+            ]
+            if len(transactions) != 1:
+                return None
+            for transfer in transactions[0].native_transfers:
+                if (
+                    transfer.contract_index == observation.event_index
+                    and transfer.owner_address == observation.sender_address
+                    and transfer.recipient_address == observation.recipient_address
+                    and transfer.amount_sun == observation.amount_base_units
+                ):
+                    return _TransferMatch(
+                        transfer.owner_address,
+                        transfer.recipient_address,
+                        transfer.amount_sun,
+                    )
             return None
         events = self.providers.primary.transfer_events(
             transaction_info,
@@ -517,7 +780,11 @@ class TronDepositObserver:
                 and event.recipient == observation.recipient_address
                 and event.amount_base_units == observation.amount_base_units
             ):
-                return event
+                return _TransferMatch(
+                    event.sender,
+                    event.recipient,
+                    event.amount_base_units,
+                )
         return None
 
     async def _freeze_for_reorg(
@@ -527,12 +794,15 @@ class TronDepositObserver:
         start: int,
         cursor_snapshot: _CursorSnapshot | None,
         checkpoint_block_id: str,
+        expected_block_id: str | None,
+        affected_from: int,
     ) -> TronDepositScanResult:
         evidence_hash = _evidence_hash(
             {
                 "wallet_address_id": identity.address.id,
-                "checkpoint_number": start - 1,
-                "expected_block_id": cursor_snapshot.last_block_id if cursor_snapshot else None,
+                "affected_from_block": affected_from,
+                "checkpoint_number": affected_from,
+                "expected_block_id": expected_block_id,
                 "actual_block_id": checkpoint_block_id,
                 "provider_ids": self._provider_ids(),
             }
@@ -548,6 +818,7 @@ class TronDepositObserver:
                 select(TronDepositObservation)
                 .where(
                     TronDepositObservation.wallet_address_id == identity.address.id,
+                    TronDepositObservation.block_number >= affected_from,
                     TronDepositObservation.state.in_(_ACTIVE_STATES),
                 )
                 .with_for_update()
@@ -725,6 +996,9 @@ class TronDepositObserver:
                 )
                 reorged += 1
                 continue
+            if pending.confirmations < observation.confirmations:
+                raise TronProviderError("TRON observation confirmation count regressed")
+            observation.confirmations = pending.confirmations
             if pending.evidence is None:
                 continue
             await self._confirm_observation(observation, pending.evidence)
@@ -733,20 +1007,29 @@ class TronDepositObserver:
         return confirmed, reorged
 
     async def _lock_scan_identity(self, identity: _Identity) -> None:
-        token = await self.session.scalar(
+        token_rows = await self.session.scalars(
             select(SupportedToken)
-            .where(SupportedToken.id == identity.token.id)
+            .where(SupportedToken.id.in_([token.id for token in identity.tokens.values()]))
             .with_for_update()
         )
+        tokens = {token.symbol: token for token in token_rows}
         address = await self.session.scalar(
             select(WalletAddress)
             .where(WalletAddress.id == identity.address.id)
             .with_for_update()
         )
-        network = await self.session.get(SupportedNetwork, identity.network.id)
-        if token is None or address is None or network is None:
+        network = await self.session.scalar(
+            select(SupportedNetwork)
+            .where(SupportedNetwork.id == identity.network.id)
+            .with_for_update()
+        )
+        if (
+            len(tokens) != len(identity.tokens)
+            or address is None
+            or network is None
+        ):
             raise LookupError("TRON deposit identity changed during observation")
-        self._validate_identity(address, network, token)
+        self._validate_identity(address, network, tokens)
 
     async def _lock_cursor(self, wallet_address_id: int) -> TronDepositScanCursor | None:
         return await self.session.scalar(
@@ -788,28 +1071,30 @@ class TronDepositObserver:
                 TronDepositObservation.network_id == identity.network.id,
                 TronDepositObservation.transaction_hash == evidence.transaction_hash,
                 TronDepositObservation.event_index == evidence.event_index,
-                TronDepositObservation.token_contract_address == TRON_MAINNET_USDT_CONTRACT,
+                TronDepositObservation.token_contract_address
+                == evidence.token_contract_address,
             )
             .with_for_update()
         )
 
     @staticmethod
     def _new_observation(identity: _Identity, evidence: _EventEvidence) -> TronDepositObservation:
+        token = identity.tokens[evidence.token_symbol]
         return TronDepositObservation(
             id=uuid4(),
             network_id=identity.network.id,
-            token_id=identity.token.id,
+            token_id=token.id,
             wallet_address_id=identity.address.id,
             transaction_hash=evidence.transaction_hash,
             event_index=evidence.event_index,
-            token_contract_address=TRON_MAINNET_USDT_CONTRACT,
-            event_topic=TRC20_TRANSFER_TOPIC,
+            token_contract_address=evidence.token_contract_address,
+            event_topic=evidence.event_topic,
             block_number=evidence.block_number,
             block_id=evidence.block_id,
             sender_address=evidence.sender_address,
             recipient_address=evidence.recipient_address,
             amount_base_units=evidence.amount_base_units,
-            token_decimals=TRON_MAINNET_USDT_DECIMALS,
+            token_decimals=evidence.token_decimals,
             state="OBSERVED",
             confirmations=evidence.confirmations,
             provider_agreement=True,
@@ -825,7 +1110,10 @@ class TronDepositObserver:
         if (
             observation.wallet_address_id != identity.address.id
             or observation.network_id != identity.network.id
-            or observation.token_id != identity.token.id
+            or observation.token_id != identity.tokens[evidence.token_symbol].id
+            or observation.token_contract_address != evidence.token_contract_address
+            or observation.event_topic != evidence.event_topic
+            or observation.token_decimals != evidence.token_decimals
             or observation.block_number != evidence.block_number
             or observation.block_id != evidence.block_id
             or observation.sender_address != evidence.sender_address

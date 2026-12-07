@@ -14,13 +14,17 @@ from structlog.stdlib import BoundLogger
 
 from app.core.financial_execution import FinancialExecutionDisabledError
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+    TRON_MAINNET_NATIVE_EVENT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
+    validate_mainnet_trx_identity,
     validate_mainnet_usdt_identity,
 )
 from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC
-from app.database.enums import AssetKind, UserStatus
+from app.database.enums import UserStatus
 from app.database.models import (
     SupportedNetwork,
     SupportedToken,
@@ -148,6 +152,41 @@ class TronDepositCreditDispatcher:
             else:
                 credited += 1
 
+        async with self.sessions() as session:
+            reorg_ids = list(
+                (
+                    await session.scalars(
+                        select(TronDepositObservation.id)
+                        .where(TronDepositObservation.state == "REORG_DETECTED")
+                        .order_by(
+                            TronDepositObservation.reorg_detected_at,
+                            TronDepositObservation.id,
+                        )
+                        .limit(self.batch_size)
+                    )
+                ).all()
+            )
+
+        for observation_id in reorg_ids:
+            try:
+                await self._reverse_reorg(observation_id)
+            except FinancialExecutionDisabledError:
+                blocked += 1
+                self.logger.warning(
+                    "tron_deposit_reversal_blocked",
+                    observation_id=str(observation_id),
+                    reason="financial_execution_disabled",
+                )
+            except FinancialLedgerConflict as exc:
+                review_required += 1
+                await self._record_reversal_review(observation_id, exc)
+            except SQLAlchemyError as exc:
+                failed += 1
+                self._log_failure("reorg_reversal", observation_id, exc)
+            except Exception as exc:
+                failed += 1
+                self._log_failure("reorg_reversal", observation_id, exc)
+
         cycle = TronDepositCreditCycle(
             queued=queued,
             credited=credited,
@@ -224,19 +263,8 @@ class TronDepositCreditDispatcher:
         if (
             not _TX_HASH.fullmatch(observation.transaction_hash)
             or observation.event_index < 0
-            or observation.token_contract_address != TRON_MAINNET_USDT_CONTRACT
-            or observation.event_topic != TRC20_TRANSFER_TOPIC
-            or observation.token_decimals != TRON_MAINNET_USDT_DECIMALS
         ):
             raise TronDepositCreditRejected("deposit_event_identity_invalid")
-        amount_base_units = Decimal(str(observation.amount_base_units))
-        if (
-            amount_base_units <= 0
-            or amount_base_units != amount_base_units.to_integral_value()
-            or amount_base_units.scaleb(-TRON_MAINNET_USDT_DECIMALS)
-            >= _MAX_JOURNAL_AMOUNT
-        ):
-            raise TronDepositCreditRejected("deposit_amount_invalid")
         if (
             not observation.provider_agreement
             or observation.evidence_hash is None
@@ -269,8 +297,22 @@ class TronDepositCreditDispatcher:
         )
         if network is None or token is None or address is None:
             raise TronDepositCreditRejected("deposit_owner_identity_missing")
+        if token.symbol == "USDT":
+            expected_contract = TRON_MAINNET_USDT_CONTRACT
+            expected_topic = TRC20_TRANSFER_TOPIC
+            expected_decimals = TRON_MAINNET_USDT_DECIMALS
+            identity_validator = validate_mainnet_usdt_identity
+            contract_address = token.contract_address or ""
+        elif token.symbol == "TRX":
+            expected_contract = TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            expected_topic = TRON_MAINNET_NATIVE_EVENT_MARKER
+            expected_decimals = TRON_MAINNET_TRX_DECIMALS
+            identity_validator = validate_mainnet_trx_identity
+            contract_address = token.contract_address
+        else:
+            raise TronDepositCreditRejected("deposit_asset_unsupported")
         try:
-            validate_mainnet_usdt_identity(
+            identity_validator(
                 network_key=network.key,
                 network_family=network.network_family,
                 chain_id=network.chain_id,
@@ -278,7 +320,7 @@ class TronDepositCreditDispatcher:
                 network_active=network.is_active,
                 token_symbol=token.symbol,
                 token_kind=token.kind.value,
-                token_contract_address=token.contract_address or "",
+                token_contract_address=contract_address,
                 token_decimals=token.decimals,
                 token_active=token.is_active,
             )
@@ -286,11 +328,21 @@ class TronDepositCreditDispatcher:
             raise TronDepositCreditRejected("deposit_network_or_token_invalid") from exc
         if (
             network.key != TRON_MAINNET_NETWORK_KEY
-            or token.kind != AssetKind.TRC20
-            or token.contract_address != observation.token_contract_address
+            or observation.token_contract_address != expected_contract
+            or observation.event_topic != expected_topic
+            or observation.token_decimals != expected_decimals
+            or token.decimals != expected_decimals
+            or observation.confirmations < network.confirmations
             or address.address != observation.recipient_address
         ):
             raise TronDepositCreditRejected("deposit_network_or_recipient_mismatch")
+        amount_base_units = Decimal(str(observation.amount_base_units))
+        if (
+            amount_base_units <= 0
+            or amount_base_units != amount_base_units.to_integral_value()
+            or amount_base_units.scaleb(-expected_decimals) >= _MAX_JOURNAL_AMOUNT
+        ):
+            raise TronDepositCreditRejected("deposit_amount_invalid")
         wallet = await session.scalar(
             select(Wallet)
             .where(Wallet.id == address.wallet_id)
@@ -314,6 +366,9 @@ class TronDepositCreditDispatcher:
         if (
             confirmation_audit is None
             or not confirmation_audit.primary_provider_id
+            or not confirmation_audit.secondary_provider_id
+            or confirmation_audit.primary_provider_id
+            == confirmation_audit.secondary_provider_id
             or not confirmation_audit.evidence_hash
             or confirmation_audit.evidence_hash != observation.evidence_hash
         ):
@@ -373,6 +428,89 @@ class TronDepositCreditDispatcher:
         async with self.sessions() as session:
             async with session.begin():
                 await FinancialLedgerService(session).credit_tron_deposit(observation_id)
+
+    async def _reverse_reorg(self, observation_id: UUID) -> None:
+        async with self.sessions() as session:
+            async with session.begin():
+                observation = await session.scalar(
+                    select(TronDepositObservation)
+                    .where(
+                        TronDepositObservation.id == observation_id,
+                        TronDepositObservation.state == "REORG_DETECTED",
+                    )
+                    .with_for_update()
+                )
+                if observation is None:
+                    return
+                if observation.evidence_hash is None:
+                    raise FinancialLedgerConflict(
+                        "TRON deposit reorganization evidence is missing"
+                    )
+                await FinancialLedgerService(session).reverse_tron_deposit(
+                    observation.id,
+                    reorg_evidence_hash=observation.evidence_hash,
+                )
+
+    async def _record_reversal_review(
+        self,
+        observation_id: UUID,
+        error: FinancialLedgerConflict,
+    ) -> None:
+        async with self.sessions() as session:
+            async with session.begin():
+                observation = await session.scalar(
+                    select(TronDepositObservation)
+                    .where(
+                        TronDepositObservation.id == observation_id,
+                        TronDepositObservation.state == "REORG_DETECTED",
+                    )
+                    .with_for_update()
+                )
+                if observation is None:
+                    return
+                reorg_audit = await session.scalar(
+                    select(TronDepositAuditEvent)
+                    .where(
+                        TronDepositAuditEvent.observation_id == observation.id,
+                        TronDepositAuditEvent.to_state == "REORG_DETECTED",
+                        TronDepositAuditEvent.evidence_hash == observation.evidence_hash,
+                    )
+                    .order_by(TronDepositAuditEvent.created_at.desc())
+                    .limit(1)
+                )
+                reason = "reorg_reversal_requires_review"
+                digest = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "observation_id": str(observation.id),
+                            "reason": reason,
+                            "error_type": type(error).__name__,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                session.add(
+                    TronDepositAuditEvent(
+                        observation_id=observation.id,
+                        from_state="REORG_DETECTED",
+                        to_state="REORG_DETECTED",
+                        actor="tron-deposit-credit-dispatcher",
+                        evidence_hash=digest,
+                        primary_provider_id=(
+                            reorg_audit.primary_provider_id
+                            if reorg_audit is not None
+                            else "credit-dispatcher"
+                        ),
+                        secondary_provider_id=(
+                            reorg_audit.secondary_provider_id
+                            if reorg_audit is not None
+                            else None
+                        ),
+                    )
+                )
+                observation.credit_error_code = reason
+                await session.flush()
 
     async def _mark_review_required(
         self,

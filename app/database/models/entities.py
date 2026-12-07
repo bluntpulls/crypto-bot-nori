@@ -668,8 +668,8 @@ class TronDepositObservation(Base, TimestampMixin):
             name="ck_tron_deposit_block_id",
         ),
         CheckConstraint(
-            "event_topic = "
-            "'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'",
+            "event_topic IN ('native-transfer', "
+            "'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef')",
             name="ck_tron_deposit_transfer_topic",
         ),
         CheckConstraint("event_index >= 0", name="ck_tron_deposit_event_index"),

@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -22,6 +22,7 @@ from app.core.config import Settings, get_settings
 from app.core.redis import get_redis
 from app.core.tron_mainnet import (
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
 )
@@ -283,66 +284,78 @@ async def miniapp_wallet(x_telegram_init_data: str | None = Header(default=None)
             )
         )
         if mainnet is not None:
-            usdt = await session.scalar(
-                select(SupportedToken).where(
-                    SupportedToken.network_id == mainnet.id,
-                    SupportedToken.symbol == "USDT",
-                    SupportedToken.kind == AssetKind.TRC20,
-                    SupportedToken.contract_address == TRON_MAINNET_USDT_CONTRACT,
-                    SupportedToken.decimals == TRON_MAINNET_USDT_DECIMALS,
+            observations = await session.execute(
+                select(TronDepositObservation, SupportedToken)
+                .join(
+                    WalletAddress,
+                    WalletAddress.id == TronDepositObservation.wallet_address_id,
                 )
+                .join(
+                    SupportedToken,
+                    SupportedToken.id == TronDepositObservation.token_id,
+                )
+                .where(
+                    WalletAddress.wallet_id == wallet.id,
+                    TronDepositObservation.network_id == mainnet.id,
+                    or_(
+                        and_(
+                            SupportedToken.symbol == "USDT",
+                            SupportedToken.kind == AssetKind.TRC20,
+                            SupportedToken.contract_address
+                            == TRON_MAINNET_USDT_CONTRACT,
+                            SupportedToken.decimals == TRON_MAINNET_USDT_DECIMALS,
+                        ),
+                        and_(
+                            SupportedToken.symbol == "TRX",
+                            SupportedToken.kind == AssetKind.NATIVE,
+                            SupportedToken.contract_address.is_(None),
+                            SupportedToken.decimals == TRON_MAINNET_TRX_DECIMALS,
+                        ),
+                    ),
+                )
+                .order_by(TronDepositObservation.block_number.desc())
+                .limit(50)
             )
-            if usdt is not None:
-                observations = await session.scalars(
-                    select(TronDepositObservation)
-                    .join(
-                        WalletAddress,
-                        WalletAddress.id == TronDepositObservation.wallet_address_id,
-                    )
-                    .where(
-                        WalletAddress.wallet_id == wallet.id,
-                        TronDepositObservation.network_id == mainnet.id,
-                        TronDepositObservation.token_id == usdt.id,
-                    )
-                    .order_by(TronDepositObservation.block_number.desc())
-                    .limit(50)
-                )
-                tron_deposits = [
-                    {
-                        "tx_hash": observation.transaction_hash,
-                        "event_index": observation.event_index,
-                        "status": observation.state,
-                        "confirmation_status": (
-                            "confirmed"
-                            if observation.confirmed_at is not None
-                            else "pending"
+            tron_deposits = [
+                {
+                    "tx_hash": observation.transaction_hash,
+                    "event_index": observation.event_index,
+                    "status": observation.state,
+                    "confirmation_status": (
+                        "confirmed"
+                        if observation.confirmed_at is not None
+                        else "pending"
+                    ),
+                    "crediting_status": (
+                        "credited"
+                        if observation.state == "CREDITED"
+                        else "pending"
+                        if observation.state in {"CONFIRMED", "CREDIT_PENDING"}
+                        else "review_required"
+                        if observation.state
+                        in {"CREDIT_REVIEW_REQUIRED", "REORG_DETECTED", "MANUALLY_REVIEWED"}
+                        else "rejected"
+                        if observation.state == "CREDIT_REJECTED"
+                        else "not_eligible"
+                    ),
+                    "amount": format(
+                        Decimal(str(observation.amount_base_units)).scaleb(
+                            -observation.token_decimals
                         ),
-                        "crediting_status": (
-                            "credited"
-                            if observation.state == "CREDITED"
-                            else "pending"
-                            if observation.state in {"CONFIRMED", "CREDIT_PENDING"}
-                            else "review_required"
-                            if observation.state
-                            in {"CREDIT_REVIEW_REQUIRED", "REORG_DETECTED", "MANUALLY_REVIEWED"}
-                            else "rejected"
-                            if observation.state == "CREDIT_REJECTED"
-                            else "not_eligible"
-                        ),
-                        "amount": format(
-                            Decimal(str(observation.amount_base_units)).scaleb(
-                                -observation.token_decimals
-                            ),
-                            "f",
-                        ),
-                        "asset": "USDT",
-                        "network": "TRON TRC-20",
-                        "block_number": observation.block_number,
-                        "confirmations": observation.confirmations,
-                        "created_at": observation.created_at.isoformat(),
-                    }
-                    for observation in observations
-                ]
+                        "f",
+                    ),
+                    "asset": token.symbol,
+                    "network": (
+                        "TRON Mainnet · TRC-20"
+                        if token.kind == AssetKind.TRC20
+                        else "TRON Mainnet"
+                    ),
+                    "block_number": observation.block_number,
+                    "confirmations": observation.confirmations,
+                    "created_at": observation.created_at.isoformat(),
+                }
+                for observation, token in observations
+            ]
 
         return {
             "user": {
@@ -923,18 +936,23 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                     "at": journal.posted_at.isoformat() if journal.posted_at else None,
                 }
             )
-        deposits = await session.scalars(
-            select(TronDepositObservation)
+        deposits = await session.execute(
+            select(TronDepositObservation, SupportedToken, SupportedNetwork)
             .join(
                 WalletAddress,
                 WalletAddress.id == TronDepositObservation.wallet_address_id,
             )
             .join(Wallet, Wallet.id == WalletAddress.wallet_id)
+            .join(SupportedToken, SupportedToken.id == TronDepositObservation.token_id)
+            .join(
+                SupportedNetwork,
+                SupportedNetwork.id == TronDepositObservation.network_id,
+            )
             .where(Wallet.user_id == user.id)
             .order_by(TronDepositObservation.created_at.desc())
             .limit(30)
         )
-        for deposit in deposits:
+        for deposit, token, network in deposits:
             items.append(
                 {
                     "kind": "tron_deposit",
@@ -945,8 +963,8 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
                         ),
                         "f",
                     ),
-                    "symbol": "USDT",
-                    "network": "TRON TRC-20",
+                    "symbol": token.symbol,
+                    "network": network.name,
                     "status": deposit.state,
                     "confirmation_status": (
                         "confirmed" if deposit.confirmed_at is not None else "pending"

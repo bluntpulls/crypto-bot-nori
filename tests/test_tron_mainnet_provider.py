@@ -33,7 +33,12 @@ def _contract_hex(address: str) -> str:
 def _block(number: int = 12) -> dict[str, object]:
     return {
         "blockID": "a" * 64,
-        "block_header": {"raw_data": {"number": number}},
+        "block_header": {
+            "raw_data": {
+                "number": number,
+                "parentHash": "0" * 64,
+            }
+        },
         "transactions": [
             {
                 "txID": "b" * 64,
@@ -124,6 +129,7 @@ def test_provider_decodes_solidified_block_and_transfer_without_network_access()
         head = await provider.get_head(solidified=True)
         assert head.number == 12
         assert head.block_id == "a" * 64
+        assert head.parent_hash == "0" * 64
         assert head.transactions[0].transaction_hash == "b" * 64
         assert head.transactions[0].trigger_contract_addresses == (
             TRON_MAINNET_USDT_CONTRACT,
@@ -200,6 +206,10 @@ def test_provider_decodes_native_trx_transfer_and_receipt_without_contract_addre
         {},
         {"Error": "not found"},
         {"blockID": "bad", "block_header": {"raw_data": {"number": 12}}},
+        {
+            "blockID": "a" * 64,
+            "block_header": {"raw_data": {"number": 12}},
+        },
     ],
 )
 def test_provider_fails_closed_on_missing_or_malformed_block(response: dict[str, object]) -> None:

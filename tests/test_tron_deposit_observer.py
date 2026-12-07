@@ -22,6 +22,7 @@ from app.blockchain.adapters.tron_mainnet_readonly import (
     TronBlockTransaction,
     TronLog,
     TronMainnetReadOnlyProvider,
+    TronNativeTransfer,
     TronProviderError,
     TronTransactionInfo,
 )
@@ -76,9 +77,9 @@ async def deposit_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage33 test database owner is not norix_test_runner")
-        if revision != "0059_wallet_scan_bootstrap":
+        if revision != "0067_tron_native_deposits":
             pytest.fail(
-                "Expected schema 0059_wallet_scan_bootstrap, "
+                "Expected schema 0067_tron_native_deposits, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -159,6 +160,7 @@ def _provider_pair(recipient: str) -> _ProviderPair:
                 (TRON_MAINNET_USDT_CONTRACT,),
             ),
         ),
+        parent_hash=block_zero.block_id,
     )
     log = TronLog(
         address=to_raw_address(TRON_MAINNET_USDT_CONTRACT)[1:].hex(),
@@ -186,6 +188,45 @@ def _provider_pair(recipient: str) -> _ProviderPair:
     )
 
 
+def _native_provider_pair(recipient: str) -> _ProviderPair:
+    transaction_hash = hashlib.sha256(
+        f"native:{recipient}".encode("ascii")
+    ).hexdigest()
+    block_zero = TronBlock(0, "0" * 64, ())
+    transfer = TronNativeTransfer(
+        contract_index=0,
+        owner_address=_address(777),
+        recipient_address=recipient,
+        amount_sun=1_250_000,
+    )
+    block_one = TronBlock(
+        1,
+        "1" * 64,
+        (
+            TronBlockTransaction(
+                transaction_hash,
+                (),
+                native_transfers=(transfer,),
+            ),
+        ),
+        parent_hash=block_zero.block_id,
+    )
+    info = TronTransactionInfo(
+        transaction_hash=transaction_hash,
+        block_number=1,
+        contract_address=None,
+        succeeded=True,
+        logs=(),
+    )
+    return _ProviderPair(
+        full_head=block_one,
+        solidified_head=block_zero,
+        full_blocks={0: block_zero, 1: block_one},
+        solidified_blocks={0: block_zero, 1: block_one},
+        transaction_info=info,
+    )
+
+
 async def _create_wallet_address(
     sessions: async_sessionmaker[AsyncSession],
 ) -> tuple[int, str]:
@@ -202,6 +243,7 @@ async def _create_wallet_address(
             )
             assert network is not None
             assert token is not None
+            network.confirmations = 1
             user = User(telegram_id=uuid4().int % (2**63 - 1))
             session.add(user)
             await session.flush()
@@ -391,7 +433,7 @@ async def test_pending_deposit_resumes_confirms_and_credits_exactly_once(
     async with deposit_sessions() as session:
         assert await session.scalar(
             text("SELECT version_num FROM alembic_version")
-        ) == "0059_wallet_scan_bootstrap"
+        ) == "0067_tron_native_deposits"
 
 
 @pytest.mark.asyncio
@@ -463,6 +505,117 @@ async def test_checkpoint_reorganization_freezes_address_for_review(
 
 
 @pytest.mark.asyncio
+async def test_native_trx_requires_finality_credits_once_and_reverses_reorg_safely(
+    deposit_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wallet_address_id, recipient = await _create_wallet_address(deposit_sessions)
+    providers = _native_provider_pair(recipient)
+    async with deposit_sessions() as session:
+        async with session.begin():
+            network = await session.scalar(
+                select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
+            )
+            assert network is not None
+            network.confirmations = 2
+
+    async with deposit_sessions() as session:
+        async with session.begin():
+            first = await TronDepositObserver(session, providers).scan_address(
+                wallet_address_id,
+                batch_size=2,
+            )
+            assert first.observations_created == 1
+            assert first.observations_confirmed == 0
+
+    async with deposit_sessions() as session:
+        observation = await session.scalar(
+            select(TronDepositObservation).where(
+                TronDepositObservation.wallet_address_id == wallet_address_id
+            )
+        )
+        assert observation is not None
+        assert observation.token_contract_address == "native"
+        assert observation.event_topic == "native-transfer"
+        assert observation.amount_base_units == 1_250_000
+        assert observation.state == "PENDING_CONFIRMATIONS"
+
+    block_two = TronBlock(
+        2,
+        "2" * 64,
+        (),
+        parent_hash=providers.full_blocks[1].block_id,
+    )
+    providers.full_blocks[2] = block_two
+    providers.solidified_blocks[2] = block_two
+    providers.full_head = block_two
+    providers.solidified_head = block_two
+    async with deposit_sessions() as session:
+        async with session.begin():
+            resumed = await TronDepositObserver(session, providers).scan_address(
+                wallet_address_id,
+            )
+            assert resumed.observations_confirmed == 1
+
+    monkeypatch.setattr(
+        "app.services.financial_ledger_service.financial_execution.assert_financial_execution_allowed",
+        lambda _operation: None,
+    )
+    dispatcher = TronDepositCreditDispatcher(
+        deposit_sessions,
+        logger=get_logger("test.tron_native_deposit"),
+    )
+    await dispatcher.run_once()
+    await dispatcher.run_once()
+
+    async with deposit_sessions() as session:
+        observation = await session.scalar(
+            select(TronDepositObservation).where(
+                TronDepositObservation.wallet_address_id == wallet_address_id
+            )
+        )
+        assert observation is not None
+        assert observation.state == "CREDITED"
+        assert observation.confirmations == 2
+        assert await session.scalar(
+            select(func.count(FinancialJournal.id)).where(
+                FinancialJournal.deposit_observation_id == observation.id,
+                FinancialJournal.journal_type == "deposit",
+                FinancialJournal.status == "posted",
+            )
+        ) == 1
+        observation_id = observation.id
+
+    providers.solidified_blocks[1] = TronBlock(
+        1,
+        "a" * 64,
+        (),
+        parent_hash=providers.solidified_blocks[0].block_id,
+    )
+    async with deposit_sessions() as session:
+        async with session.begin():
+            reorg = await TronDepositObserver(session, providers).scan_address(
+                wallet_address_id,
+            )
+            assert reorg.requires_review
+            assert reorg.observations_reorged == 1
+
+    reversal_cycle = await dispatcher.run_once()
+    assert reversal_cycle.review_required == 0
+    async with deposit_sessions() as session:
+        observation = await session.get(TronDepositObservation, observation_id)
+        assert observation is not None
+        assert observation.state == "REVERSED"
+        assert await session.scalar(
+            select(func.count(FinancialJournal.id)).where(
+                FinancialJournal.deposit_observation_id == observation_id,
+                FinancialJournal.journal_type == "deposit_reversal",
+                FinancialJournal.status == "posted",
+            )
+        ) == 1
+
+
+@pytest.mark.asyncio
 async def test_concurrent_scans_cannot_duplicate_events_or_advance_twice(
     deposit_sessions: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -516,6 +669,58 @@ async def test_missing_provider_data_does_not_persist_or_advance_checkpoint(
 
     async with deposit_sessions() as session:
         assert await session.get(TronDepositScanCursor, wallet_address_id) is None
+        assert await session.scalar(
+            select(func.count(TronDepositObservation.id)).where(
+                TronDepositObservation.wallet_address_id == wallet_address_id
+            )
+        ) == 0
+
+
+@pytest.mark.asyncio
+async def test_parent_hash_mismatch_does_not_advance_the_durable_cursor(
+    deposit_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    wallet_address_id, recipient = await _create_wallet_address(deposit_sessions)
+    providers = _provider_pair(recipient)
+    malformed_block = replace(providers.full_blocks[1], parent_hash="f" * 64)
+    providers.full_blocks[1] = malformed_block
+    providers.full_head = malformed_block
+
+    async with deposit_sessions() as session:
+        with pytest.raises(TronProviderError, match="parent hash"):
+            async with session.begin():
+                await TronDepositObserver(session, providers).scan_address(
+                    wallet_address_id,
+                    batch_size=2,
+                )
+
+    async with deposit_sessions() as session:
+        assert await session.get(TronDepositScanCursor, wallet_address_id) is None
+        assert await session.scalar(
+            select(func.count(TronDepositObservation.id)).where(
+                TronDepositObservation.wallet_address_id == wallet_address_id
+            )
+        ) == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_native_transaction_is_not_recorded_as_a_deposit(
+    deposit_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    wallet_address_id, recipient = await _create_wallet_address(deposit_sessions)
+    providers = _native_provider_pair(recipient)
+    assert isinstance(providers.transaction_info, TronTransactionInfo)
+    providers.transaction_info = replace(providers.transaction_info, succeeded=False)
+
+    async with deposit_sessions() as session:
+        async with session.begin():
+            result = await TronDepositObserver(session, providers).scan_address(
+                wallet_address_id,
+                batch_size=2,
+            )
+            assert result.observations_created == 0
+
+    async with deposit_sessions() as session:
         assert await session.scalar(
             select(func.count(TronDepositObservation.id)).where(
                 TronDepositObservation.wallet_address_id == wallet_address_id

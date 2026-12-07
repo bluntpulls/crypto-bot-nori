@@ -19,6 +19,9 @@ POSTGRES_PORT_ENV = "NORIX_TEST_DATABASE_PORT"
 RUNNER_ROLE = "norix_test_runner"
 DEFAULT_POSTGRES_PORT = 55433
 TARGET_REVISION = "0059_wallet_scan_bootstrap"
+DATABASE_REVISIONS = {
+    "STAGE_3_3_TEST_DATABASE_URL": "0067_tron_native_deposits",
+}
 ENV_FILE = PROJECT_ROOT / ".env.test.local"
 ADMIN_CONFIG_FILE = PROJECT_ROOT / ".env.test.admin.local"
 DATABASES = {
@@ -302,6 +305,7 @@ async def _verify_database(
     admin: asyncpg.Connection,
     database: str,
     runner_password: str,
+    expected_revision: str,
 ) -> int:
     owner = await admin.fetchval(
         "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1",
@@ -333,7 +337,7 @@ async def _verify_database(
             row["database"] != database
             or row["role"] != RUNNER_ROLE
             or row["port"] != POSTGRES_PORT
-            or row["revision"] != TARGET_REVISION
+            or row["revision"] != expected_revision
         ):
             raise RuntimeError(f"Identity or Alembic revision verification failed for {database}.")
         return row["oid"]
@@ -444,11 +448,12 @@ async def provision(*, apply: bool) -> None:
 
         for variable, database in DATABASES.items():
             url = urls[variable]
-            _run_alembic(url, ["upgrade", TARGET_REVISION], runner_password)
+            target_revision = DATABASE_REVISIONS.get(variable, TARGET_REVISION)
+            _run_alembic(url, ["upgrade", target_revision], runner_password)
             current = _run_alembic(url, ["current"], runner_password)
-            if TARGET_REVISION not in current:
+            if target_revision not in current:
                 raise RuntimeError(
-                    f"Alembic current did not report {TARGET_REVISION} for {database}."
+                    f"Alembic current did not report {target_revision} for {database}."
                 )
             _run_alembic(url, ["check"], runner_password)
 
@@ -457,6 +462,7 @@ async def provision(*, apply: bool) -> None:
                 admin,
                 database,
                 runner_password,
+                DATABASE_REVISIONS.get(variable, TARGET_REVISION),
             )
             for variable, database in DATABASES.items()
         ]
@@ -464,8 +470,8 @@ async def provision(*, apply: bool) -> None:
             raise RuntimeError("PostgreSQL database OIDs are not unique; isolation check failed.")
 
         print(
-            "Provisioning complete: three distinct databases owned by norix_test_runner, "
-            f"all at {TARGET_REVISION}; Alembic check passed."
+            "Provisioning complete: three distinct databases owned by norix_test_runner; "
+            "all target-specific migrations and Alembic checks passed."
         )
         print(f"Local test URLs written to ignored {ENV_FILE.name}; credentials were not printed.")
     finally:

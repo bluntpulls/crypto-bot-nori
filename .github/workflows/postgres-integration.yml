@@ -186,6 +186,10 @@ jobs:
             nori_ci_migration_0059; do
             clone_database nori_ci_template_0059 "$database"
           done
+          tron_deposit_url="$(runner_url stage33_test_nori_r2)"
+          echo "Upgrading stage33_test_nori_r2 to 0067_tron_native_deposits"
+          run_alembic "$tron_deposit_url" upgrade 0067_tron_native_deposits
+          run_alembic "$tron_deposit_url" check
 
           shared_template_url="$(runner_url nori_ci_template_0059)"
           run_alembic "$shared_template_url" upgrade 0060_admin_withdrawal_review

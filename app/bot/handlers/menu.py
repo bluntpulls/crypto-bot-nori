@@ -52,7 +52,9 @@ from app.database.models import (
     SupportedToken,
     Transaction,
     TransferQuote,
+    TronDepositObservation,
     Wallet,
+    WalletAddress,
 )
 from app.database.repositories import (
     NetworkRepository,
@@ -63,6 +65,7 @@ from app.services.balance_service import BalanceService
 from app.services.financial_history import (
     deposit_display_status,
     reviewed_withdrawal_display_status,
+    tron_deposit_display_status,
 )
 from app.services.financial_ledger_service import FinancialLedgerService
 from app.services.wallet_service import WalletService, available_wallet_routes
@@ -1798,6 +1801,42 @@ async def _render_history(
         (tx.created_at, "transaction", tx)
         for tx in transactions
     ]
+    tron_deposits = await session.execute(
+        select(TronDepositObservation, SupportedToken, SupportedNetwork, Wallet)
+        .join(
+            WalletAddress,
+            WalletAddress.id == TronDepositObservation.wallet_address_id,
+        )
+        .join(Wallet, Wallet.id == WalletAddress.wallet_id)
+        .join(
+            SupportedNetwork,
+            SupportedNetwork.id == TronDepositObservation.network_id,
+        )
+        .join(
+            SupportedToken,
+            SupportedToken.id == TronDepositObservation.token_id,
+        )
+        .where(
+            Wallet.user_id == user.id,
+            SupportedNetwork.key == "tron_mainnet",
+        )
+        .order_by(TronDepositObservation.created_at.desc())
+        .limit(offset + limit + 1)
+    )
+    for observation, token, network, wallet in tron_deposits:
+        entries.append(
+            (
+                observation.created_at,
+                "tron_deposit",
+                {
+                    "observation": observation,
+                    "token": token,
+                    "network": network,
+                    "wallet": wallet,
+                    "status": tron_deposit_display_status(observation.state),
+                },
+            )
+        )
     reviewed_items = []
     for operation, quote, network, token, wallet, transaction in reviewed_rows:
         execution = (
@@ -1851,6 +1890,27 @@ async def _render_history(
         parts = [texts.history_empty(settings)]
     else:
         for _, entry_type, item in entries:
+            if entry_type == "tron_deposit":
+                observation = item["observation"]
+                token = item["token"]
+                network = item["network"]
+                wallet = item["wallet"]
+                status = item["status"]
+                amount = Decimal(str(observation.amount_base_units)).scaleb(
+                    -token.decimals
+                )
+                parts.append(
+                    f"{m.deposit} +<b>{texts.format_amount(amount)} "
+                    f"{escape(token.symbol)}</b>  "
+                    f"{emoji_markup(settings, status_emoji_key(status))} "
+                    f"{escape(status_label(status))}\n"
+                    f"<i>Получение · {escape(wallet.label)} · "
+                    f"{escape(_display_network(network))}</i>\n"
+                    f"<i>Блок {observation.block_number} · "
+                    f"подтверждений {observation.confirmations}</i>\n"
+                    f"Хэш\n{texts.format_code_lines(observation.transaction_hash)}\n"
+                )
+                continue
             if entry_type == "reviewed_withdrawal":
                 quote = item["quote"]
                 network = item["network"]

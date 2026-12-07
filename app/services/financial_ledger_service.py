@@ -24,11 +24,16 @@ from app.core.mainnet_networks import (
     is_evm_mainnet_network,
 )
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+    TRON_MAINNET_NATIVE_EVENT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
+    validate_mainnet_trx_identity,
     validate_mainnet_usdt_identity,
 )
+from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC
 from app.database.enums import AssetKind, CheckStatus, TxDirection, TxStatus, UserStatus
 from app.database.models import (
     BingxPayoutDestinationVersion,
@@ -91,6 +96,77 @@ _USDT_DECIMALS = 6
 _USDT_BASE_UNITS = 20_000_000
 _ZERO = Decimal("0")
 _MAX_OUTBOX_ATTEMPTS = 5
+
+
+def _validate_tron_deposit_asset(
+    network: SupportedNetwork,
+    token: SupportedToken,
+    observation: TronDepositObservation,
+) -> int:
+    try:
+        if token.symbol == "USDT":
+            validate_mainnet_usdt_identity(
+                network_key=network.key,
+                network_family=network.network_family,
+                chain_id=network.chain_id,
+                is_testnet=network.is_testnet,
+                network_active=network.is_active,
+                token_symbol=token.symbol,
+                token_kind=token.kind.value,
+                token_contract_address=token.contract_address or "",
+                token_decimals=token.decimals,
+                token_active=token.is_active,
+            )
+            expected_contract = TRON_MAINNET_USDT_CONTRACT
+            expected_topic = TRC20_TRANSFER_TOPIC
+            expected_decimals = TRON_MAINNET_USDT_DECIMALS
+        elif token.symbol == "TRX":
+            validate_mainnet_trx_identity(
+                network_key=network.key,
+                network_family=network.network_family,
+                chain_id=network.chain_id,
+                is_testnet=network.is_testnet,
+                network_active=network.is_active,
+                token_symbol=token.symbol,
+                token_kind=token.kind.value,
+                token_contract_address=token.contract_address,
+                token_decimals=token.decimals,
+                token_active=token.is_active,
+            )
+            expected_contract = TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            expected_topic = TRON_MAINNET_NATIVE_EVENT_MARKER
+            expected_decimals = TRON_MAINNET_TRX_DECIMALS
+        else:
+            raise FinancialLedgerConflict(
+                "TRON deposit asset is not an allowed Mainnet asset"
+            )
+    except ValueError as exc:
+        raise FinancialLedgerConflict(
+            "TRON deposit token identity is not configured for Mainnet"
+        ) from exc
+
+    if (
+        observation.token_contract_address != expected_contract
+        or observation.event_topic != expected_topic
+        or observation.token_decimals != expected_decimals
+        or token.decimals != expected_decimals
+    ):
+        raise FinancialLedgerConflict(
+            "TRON deposit event metadata does not match the configured asset"
+        )
+    return expected_decimals
+
+
+def _tron_deposit_idempotency_key(
+    observation: TronDepositObservation,
+    *,
+    reversal: bool = False,
+) -> str:
+    prefix = "tron-deposit-reversal" if reversal else "tron-deposit"
+    return (
+        f"{prefix}:{observation.network_id}:{observation.transaction_hash}:"
+        f"{observation.event_index}:{observation.token_contract_address}"
+    )
 
 
 class FinancialLedgerConflict(RuntimeError):
@@ -3182,28 +3258,24 @@ class FinancialLedgerService:
             network = await self.session.get(SupportedNetwork, network_id)
             if network is None:
                 raise LookupError("TRON Mainnet network identity was not found")
-            validate_mainnet_usdt_identity(
-                network_key=network.key,
-                network_family=network.network_family,
-                chain_id=network.chain_id,
-                is_testnet=network.is_testnet,
-                network_active=network.is_active,
-                token_symbol=token.symbol,
-                token_kind=token.kind.value,
-                token_contract_address=token.contract_address or "",
-                token_decimals=token.decimals,
-                token_active=token.is_active,
+            token_decimals = _validate_tron_deposit_asset(
+                network,
+                token,
+                observation,
             )
-            if (
-                address.address != observation.recipient_address
-                or observation.token_contract_address != TRON_MAINNET_USDT_CONTRACT
-                or observation.token_decimals != TRON_MAINNET_USDT_DECIMALS
-            ):
+            if address.address != observation.recipient_address:
                 raise FinancialLedgerConflict(
-                    "TRON deposit recipient or token identity does not match the registered wallet"
+                    "TRON deposit recipient does not match the registered wallet"
                 )
             if (
                 observation.state not in {"CREDIT_PENDING", "CREDITED"}
+                or (
+                    observation.state == "CREDIT_PENDING"
+                    and (
+                        network.confirmations < 1
+                        or observation.confirmations < network.confirmations
+                    )
+                )
                 or not observation.provider_agreement
                 or observation.evidence_hash is None
                 or observation.confirmed_at is None
@@ -3220,7 +3292,7 @@ class FinancialLedgerService:
                 or amount_base_units != amount_base_units.to_integral_value()
             ):
                 raise FinancialLedgerConflict("TRON deposit base-unit amount is invalid")
-            amount = amount_base_units.scaleb(-TRON_MAINNET_USDT_DECIMALS)
+            amount = amount_base_units.scaleb(-token_decimals)
             if amount >= Decimal("1e18"):
                 raise FinancialLedgerConflict(
                     "TRON deposit exceeds the supported financial journal precision"
@@ -3267,7 +3339,7 @@ class FinancialLedgerService:
             journal = await self._post_journal(
                 operation_id=None,
                 journal_type="deposit",
-                idempotency_key=f"tron-deposit:{observation.id}",
+                idempotency_key=_tron_deposit_idempotency_key(observation),
                 postings=expected_postings,
                 deposit_observation_id=observation.id,
             )
@@ -3304,6 +3376,8 @@ class FinancialLedgerService:
     async def reverse_tron_deposit(
         self,
         observation_id: UUID,
+        *,
+        reorg_evidence_hash: str | None = None,
     ) -> FinancialJournal | None:
         financial_execution.assert_financial_execution_allowed(
             "TRON deposit reorganization reversal"
@@ -3347,24 +3421,15 @@ class FinancialLedgerService:
                 or observation.token_id != token_id
                 or observation.wallet_address_id != wallet_address_id
                 or observation.recipient_address != address.address
-                or observation.token_contract_address != TRON_MAINNET_USDT_CONTRACT
-                or observation.token_decimals != TRON_MAINNET_USDT_DECIMALS
             ):
                 raise FinancialLedgerConflict("TRON reorg observation identity changed")
             network = await self.session.get(SupportedNetwork, network_id)
             if network is None:
                 raise LookupError("TRON Mainnet network identity was not found")
-            validate_mainnet_usdt_identity(
-                network_key=network.key,
-                network_family=network.network_family,
-                chain_id=network.chain_id,
-                is_testnet=network.is_testnet,
-                network_active=network.is_active,
-                token_symbol=token.symbol,
-                token_kind=token.kind.value,
-                token_contract_address=token.contract_address or "",
-                token_decimals=token.decimals,
-                token_active=token.is_active,
+            token_decimals = _validate_tron_deposit_asset(
+                network,
+                token,
+                observation,
             )
             if observation.state == "REVERSED":
                 return await self.session.scalar(
@@ -3373,26 +3438,66 @@ class FinancialLedgerService:
                         FinancialJournal.journal_type == "deposit_reversal",
                     )
                 )
-            if observation.state != "MANUALLY_REVIEWED":
-                raise FinancialLedgerConflict(
-                    "TRON deposit reorganization requires completed manual review"
-                )
             if observation.reorg_detected_at is None:
                 raise FinancialLedgerConflict(
                     "TRON deposit reversal requires recorded reorganization evidence"
                 )
-            reviewer_count = await self.session.scalar(
-                select(func.count(func.distinct(TronDepositAuditEvent.actor))).where(
-                    TronDepositAuditEvent.observation_id == observation.id,
-                    TronDepositAuditEvent.to_state == "MANUALLY_REVIEWED",
-                    TronDepositAuditEvent.actor.notin_(
-                        ("tron-mainnet-observer", "financial-ledger")
-                    ),
+            previous_state = observation.state
+            if reorg_evidence_hash is not None:
+                if (
+                    observation.state != "REORG_DETECTED"
+                    or not re.fullmatch(r"[0-9a-f]{64}", reorg_evidence_hash)
+                    or observation.evidence_hash != reorg_evidence_hash
+                ):
+                    raise FinancialLedgerConflict(
+                    "TRON automatic reversal evidence does not match the recorded "
+                    "reorganization"
                 )
-            )
-            if reviewer_count is None or reviewer_count < 2:
-                raise FinancialLedgerConflict(
-                    "TRON deposit reversal requires two distinct manual reviewers"
+                latest_review = await self.session.scalar(
+                    select(TronDepositAuditEvent)
+                    .where(
+                        TronDepositAuditEvent.observation_id == observation.id,
+                        TronDepositAuditEvent.to_state == "REORG_DETECTED",
+                        TronDepositAuditEvent.actor == "tron-mainnet-observer",
+                        TronDepositAuditEvent.evidence_hash == reorg_evidence_hash,
+                        TronDepositAuditEvent.primary_provider_id.is_not(None),
+                        TronDepositAuditEvent.secondary_provider_id.is_not(None),
+                        TronDepositAuditEvent.primary_provider_id
+                        != TronDepositAuditEvent.secondary_provider_id,
+                    )
+                    .order_by(TronDepositAuditEvent.created_at.desc())
+                    .limit(1)
+                )
+                if latest_review is None:
+                    raise FinancialLedgerConflict(
+                        "TRON automatic reversal requires independent provider evidence"
+                    )
+            else:
+                if observation.state != "MANUALLY_REVIEWED":
+                    raise FinancialLedgerConflict(
+                        "TRON deposit reorganization requires completed manual review"
+                    )
+                reviewer_count = await self.session.scalar(
+                    select(func.count(func.distinct(TronDepositAuditEvent.actor))).where(
+                        TronDepositAuditEvent.observation_id == observation.id,
+                        TronDepositAuditEvent.to_state == "MANUALLY_REVIEWED",
+                        TronDepositAuditEvent.actor.notin_(
+                            ("tron-mainnet-observer", "financial-ledger")
+                        ),
+                    )
+                )
+                if reviewer_count is None or reviewer_count < 2:
+                    raise FinancialLedgerConflict(
+                        "TRON deposit reversal requires two distinct manual reviewers"
+                    )
+                latest_review = await self.session.scalar(
+                    select(TronDepositAuditEvent)
+                    .where(
+                        TronDepositAuditEvent.observation_id == observation.id,
+                        TronDepositAuditEvent.to_state == "MANUALLY_REVIEWED",
+                    )
+                    .order_by(TronDepositAuditEvent.created_at.desc())
+                    .limit(1)
                 )
             original = await self.session.scalar(
                 select(FinancialJournal)
@@ -3402,24 +3507,15 @@ class FinancialLedgerService:
                 )
                 .with_for_update()
             )
-            latest_review = await self.session.scalar(
-                select(TronDepositAuditEvent)
-                .where(
-                    TronDepositAuditEvent.observation_id == observation.id,
-                    TronDepositAuditEvent.to_state == "MANUALLY_REVIEWED",
-                )
-                .order_by(TronDepositAuditEvent.created_at.desc())
-                .limit(1)
-            )
             if latest_review is None:
-                raise FinancialLedgerConflict("TRON deposit manual-review audit is missing")
+                raise FinancialLedgerConflict("TRON deposit reorganization audit is missing")
             if original is None:
                 observation.state = "REVERSED"
                 observation.reversed_at = datetime.now(UTC)
                 self.session.add(
                     TronDepositAuditEvent(
                         observation_id=observation.id,
-                        from_state="MANUALLY_REVIEWED",
+                        from_state=previous_state,
                         to_state="REVERSED",
                         actor="financial-ledger",
                         evidence_hash=observation.evidence_hash
@@ -3441,7 +3537,7 @@ class FinancialLedgerService:
                 or amount_base_units != amount_base_units.to_integral_value()
             ):
                 raise FinancialLedgerConflict("TRON deposit base-unit amount is invalid")
-            amount = amount_base_units.scaleb(-TRON_MAINNET_USDT_DECIMALS)
+            amount = amount_base_units.scaleb(-token_decimals)
             if amount >= Decimal("1e18"):
                 raise FinancialLedgerConflict(
                     "TRON deposit exceeds the supported financial journal precision"
@@ -3490,7 +3586,10 @@ class FinancialLedgerService:
             reversal = await self._post_journal(
                 operation_id=None,
                 journal_type="deposit_reversal",
-                idempotency_key=f"tron-deposit-reversal:{observation.id}",
+                idempotency_key=_tron_deposit_idempotency_key(
+                    observation,
+                    reversal=True,
+                ),
                 postings=(
                     (wallet_account.id, "debit", amount),
                     (clearing_account.id, "credit", amount),
@@ -3503,7 +3602,7 @@ class FinancialLedgerService:
             self.session.add(
                 TronDepositAuditEvent(
                     observation_id=observation.id,
-                    from_state="MANUALLY_REVIEWED",
+                    from_state=previous_state,
                     to_state="REVERSED",
                     actor="financial-ledger",
                     evidence_hash=observation.evidence_hash or latest_review.evidence_hash,

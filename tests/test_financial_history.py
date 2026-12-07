@@ -5,6 +5,7 @@ import pytest
 from app.services.financial_history import (
     deposit_display_status,
     reviewed_withdrawal_display_status,
+    tron_deposit_display_status,
 )
 
 
@@ -74,3 +75,23 @@ def test_deposit_status_projection(
     expected: str,
 ) -> None:
     assert deposit_display_status(transaction, ledger) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("OBSERVED", "pending"),
+        ("PENDING_CONFIRMATIONS", "pending"),
+        ("CONFIRMED", "awaiting_credit"),
+        ("CREDIT_PENDING", "awaiting_credit"),
+        ("CREDITED", "completed"),
+        ("CREDIT_REVIEW_REQUIRED", "review_required"),
+        ("REORG_DETECTED", "review_required"),
+        ("REVERSED", "reversed"),
+    ],
+)
+def test_tron_deposit_history_status_projection(
+    state: str,
+    expected: str,
+) -> None:
+    assert tron_deposit_display_status(state) == expected

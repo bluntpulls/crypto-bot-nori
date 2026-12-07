@@ -1655,7 +1655,9 @@ async function loadHistory() {
           : "";
         const title =
           item.kind === "tron_deposit"
-            ? "TRON TRC-20 депозит"
+            ? item.symbol === "TRX"
+              ? "TRON TRX депозит"
+              : "TRON TRC-20 депозит"
             : item.kind === "reviewed_withdrawal"
               ? "Внешний вывод"
             : item.kind === "internal_transfer"

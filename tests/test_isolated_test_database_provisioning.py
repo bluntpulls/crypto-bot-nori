@@ -6,6 +6,7 @@ import pytest
 import scripts.provision_isolated_test_databases as provisioner
 from scripts.provision_isolated_test_databases import (
     ADMIN_CONFIG_FILE,
+    DATABASE_REVISIONS,
     DATABASES,
     ENV_FILE,
     POSTGRES_PORT,
@@ -22,6 +23,9 @@ def test_provisioning_targets_are_the_three_requested_databases() -> None:
         "stage22_test",
         "stage33_test_nori_r2",
     )
+    assert DATABASE_REVISIONS == {
+        "STAGE_3_3_TEST_DATABASE_URL": "0067_tron_native_deposits"
+    }
 
 
 @pytest.mark.parametrize(

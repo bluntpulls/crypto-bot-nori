@@ -78,9 +78,9 @@ async def worker_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage33 test database owner is not norix_test_runner")
-        if revision != "0059_wallet_scan_bootstrap":
+        if revision != "0067_tron_native_deposits":
             pytest.fail(
-                "Expected schema 0059_wallet_scan_bootstrap, "
+                "Expected schema 0067_tron_native_deposits, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -114,13 +114,13 @@ class _FakeProviders:
         self._recipients: dict[str, str] = {}
         self.empty_block = TronBlock(0, "0" * 64, ())
         self.transaction_hash = ""
-        self.block = TronBlock(1, "a" * 64, ())
+        self.block = TronBlock(1, "a" * 64, (), parent_hash="0" * 64)
 
     async def get_head(self, *, solidified: bool) -> TronBlock:
         if self.fail:
             raise TronProviderError("mock provider timeout")
         number = self.solidified_number if solidified else 1
-        return TronBlock(number, self.block.block_id, ())
+        return self.block if number == 1 else self.empty_block
 
     async def get_block(self, number: int, *, solidified: bool = False) -> TronBlock:
         if self.fail:
@@ -174,6 +174,7 @@ class _FakeProviders:
                 )
                 for transaction_hash in sorted(self._recipients)
             ),
+            parent_hash="0" * 64,
         )
 
 
@@ -201,6 +202,7 @@ async def _create_wallet_address(
             )
             assert network is not None
             assert token is not None
+            network.confirmations = 1
             user = User(telegram_id=uuid4().int % (2**63 - 1))
             session.add(user)
             await session.flush()
@@ -841,6 +843,7 @@ async def test_reorganization_before_credit_prevents_dispatch(
         number=1,
         block_id="b" * 64,
         transactions=original.transactions,
+        parent_hash="0" * 64,
     )
     result = await worker.run_once()
 

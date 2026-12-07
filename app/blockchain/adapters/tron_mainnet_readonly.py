@@ -55,6 +55,7 @@ class TronBlock:
     number: int
     block_id: str
     transactions: tuple[TronBlockTransaction, ...]
+    parent_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,13 @@ class TronMainnetReadOnlyProvider:
         if not isinstance(raw_data, Mapping):
             raise TronProviderError("Provider block header data is missing")
         number = _required_uint(raw_data.get("number"), "block number")
+        parent_value = raw_data.get("parentHash")
+        if parent_value is None:
+            if number != 0:
+                raise TronProviderError("Provider block parent hash is missing")
+            parent_hash = None
+        else:
+            parent_hash = _required_hash(parent_value, "parent block hash")
         if expected_number is not None and number != expected_number:
             raise TronProviderError("Provider returned a different block number")
         transactions = response.get("transactions", [])
@@ -447,7 +455,12 @@ class TronMainnetReadOnlyProvider:
         hashes = [item.transaction_hash for item in parsed_transactions]
         if len(set(hashes)) != len(hashes):
             raise TronProviderError("Provider block contains duplicate transaction IDs")
-        return TronBlock(number, block_id.lower(), tuple(parsed_transactions))
+        return TronBlock(
+            number,
+            block_id.lower(),
+            tuple(parsed_transactions),
+            parent_hash,
+        )
 
     @staticmethod
     def _parse_log(value: object, index: int) -> TronLog:

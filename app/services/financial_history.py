@@ -74,3 +74,24 @@ def deposit_display_status(
     if transaction == "confirmed" and ledger == "pending":
         return "awaiting_credit"
     return transaction or ledger or "unknown"
+
+
+def tron_deposit_display_status(state: object | None) -> str:
+    value = _state(state)
+    if value in {"OBSERVED", "PENDING_CONFIRMATIONS"}:
+        return "pending"
+    if value in {"CONFIRMED", "CREDIT_PENDING"}:
+        return "awaiting_credit"
+    if value == "CREDITED":
+        return "completed"
+    if value == "CREDIT_REJECTED":
+        return "rejected"
+    if value in {
+        "CREDIT_REVIEW_REQUIRED",
+        "REORG_DETECTED",
+        "MANUALLY_REVIEWED",
+    }:
+        return "review_required"
+    if value == "REVERSED":
+        return "reversed"
+    return "unknown"
