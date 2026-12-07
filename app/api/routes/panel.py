@@ -1517,36 +1517,47 @@ async def _transactions(
                 ]
             )
         if execution is not None:
+            execution_prefix = (
+                "Ethereum"
+                if network.key in {"ethereum", "ethereum_mainnet"}
+                else network.name
+            )
             fields.extend(
                 [
                     ("Статус исполнения EVM Mainnet", execution.recovery_status),
                     ("EVM Mainnet chain ID", execution.chain_id),
-                    ("EVM sender nonce", execution.nonce if execution.nonce is not None else "—"),
                     (
-                        "Подписанный EVM hash",
+                        f"{execution_prefix} sender nonce",
+                        execution.nonce if execution.nonce is not None else "—",
+                    ),
+                    (
+                        f"{execution_prefix} signed hash",
                         execution.signed_transaction_hash or "—",
                     ),
                     (
-                        "EVM broadcast state",
+                        f"{execution_prefix} broadcast state",
                         execution.broadcast_status or "not started",
                     ),
                     (
-                        "EVM broadcast attempts",
+                        f"{execution_prefix} broadcast attempts",
                         execution.broadcast_attempt_count,
                     ),
                     (
-                        "EVM broadcast attempted",
+                        f"{execution_prefix} broadcast attempted",
                         _iso(execution.broadcast_attempted_at)
                         if execution.broadcast_attempted_at
                         else "—",
                     ),
                     (
-                        "EVM replacement hash",
+                        f"{execution_prefix} replacement hash",
                         execution.replacement_tx_hash or "—",
                     ),
-                    ("EVM recovery state", execution.recovery_status),
                     (
-                        "EVM recovery details",
+                        f"{execution_prefix} recovery state",
+                        execution.recovery_status,
+                    ),
+                    (
+                        f"{execution_prefix} recovery details",
                         execution.recovery_error or "—",
                     ),
                 ]

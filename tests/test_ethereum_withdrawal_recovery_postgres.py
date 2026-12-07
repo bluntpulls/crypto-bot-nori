@@ -1237,7 +1237,7 @@ async def test_direct_broadcaster_serializes_different_withdrawals_for_one_sende
                 )
                 with pytest.raises(
                     FinancialLedgerConflict,
-                    match="Another Ethereum Mainnet withdrawal for this sender is unresolved",
+                    match="Another EVM Mainnet withdrawal for this sender is unresolved",
                 ):
                     await _broadcast(second_session, second, adapter)
             assert adapter.calls == 1

@@ -4018,7 +4018,7 @@ async def test_ethereum_mainnet_withdrawal_settlement_accounts_for_actual_gas(
         else:
             with pytest.raises(
                 FinancialLedgerConflict,
-                match="Ethereum Mainnet receipt fee is not verified",
+                match="EVM Mainnet receipt fee is not verified",
             ):
                 await ledger.settle_reviewed_withdrawal(
                     quote_id=quote.id,

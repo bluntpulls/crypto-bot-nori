@@ -109,7 +109,13 @@ def test_shared_balance_service_returns_mainnet_balances_separately() -> None:
         addresses=[SimpleNamespace(network_id=1, address=_ADDRESS)],
     )
 
-    lines = asyncio.run(_service(settings).get_wallet_balances(wallet))  # type: ignore[arg-type]
+    service = _service(
+        settings,
+        network_key="ethereum_mainnet",
+        chain_id=1,
+        is_testnet=False,
+    )
+    lines = asyncio.run(service.get_wallet_balances(wallet))  # type: ignore[arg-type]
 
     assert {(line.network_key, line.symbol) for line in lines} == {
         ("ethereum_mainnet", "ETH"),
@@ -209,7 +215,12 @@ def test_unconfigured_mainnet_rpc_does_not_make_mainnet_requests() -> None:
         asset_token_id=None,
         addresses=[SimpleNamespace(network_id=1, address=_ADDRESS)],
     )
-    service = _service(settings)
+    service = _service(
+        settings,
+        network_key="ethereum_mainnet",
+        chain_id=1,
+        is_testnet=False,
+    )
     service.ethereum_mainnet_provider = None
 
     lines = asyncio.run(service.get_wallet_balances(wallet))  # type: ignore[arg-type]

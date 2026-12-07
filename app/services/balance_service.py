@@ -188,6 +188,15 @@ class BalanceService:
             select(SupportedNetwork).where(SupportedNetwork.id.in_(network_ids))
         )
         network_by_id = {network.id: network for network in network_rows}
+        addresses = [
+            address
+            for address in addresses
+            if address.network_id in network_by_id
+            and is_evm_mainnet_network(network_by_id[address.network_id])
+        ]
+        if not addresses:
+            return []
+
         selected_token = None
         if wallet.asset_token_id is not None:
             selected_token = await self.session.get(
@@ -201,10 +210,8 @@ class BalanceService:
         for address in addresses:
             network = network_by_id[address.network_id]
             identity = evm_mainnet_identity(network.key)
-            if (
-                identity is None
-                or not is_evm_mainnet_network(network)
-                or (network_keys is not None and network.key not in network_keys)
+            if identity is None or (
+                network_keys is not None and network.key not in network_keys
             ):
                 continue
             rpc_network_key = identity[0]
