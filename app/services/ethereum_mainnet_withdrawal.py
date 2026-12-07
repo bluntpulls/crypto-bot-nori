@@ -28,6 +28,7 @@ from app.database.models import (
     SupportedToken,
     Transaction,
     TransferQuote,
+    User,
     Wallet,
     WalletAddress,
     WithdrawalReviewDecision,
