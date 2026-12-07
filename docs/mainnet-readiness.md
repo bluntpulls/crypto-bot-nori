@@ -41,9 +41,11 @@ observation and confirmation only: the ledger-credit worker intentionally remain
 so no Ethereum Mainnet deposit becomes available or withdrawable from this stage.
 
 The shared `BalanceService` can append live Ethereum Mainnet balance lines when an Ethereum Mainnet
-RPC endpoint is configured. Those lines use the distinct `ethereum_mainnet` key and represent
-on-chain balances only; they are not ledger available balances and cannot be used as withdrawable
-funds. Telegram, Mini App, and API callers continue to consume the same balance service.
+RPC endpoint is configured. It accepts addresses attached to the `ethereum_mainnet` chain-ID-1
+record as well as compatible Ethereum EVM wallet-address records, and validates their network
+identity before querying. Those lines use the distinct `ethereum_mainnet` key and represent on-chain
+balances only; they are not ledger available balances and cannot be used as withdrawable funds.
+Telegram, Mini App, and API callers continue to consume the same balance service.
 
 TRON continues to use its existing `TronMainnetProviderPair`, which rejects Shasta/Nile endpoints
 and requires independent configured providers for cross-checks. It is not replaced by the EVM/
