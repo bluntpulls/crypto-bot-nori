@@ -16,7 +16,11 @@ from app.services.tron_production_integrations import (
     ProductionBroadcastRequest,
     ProductionSigningRequest,
     TronProductionTransportUncertain,
+    TreasuryProductionBroadcaster,
+    TreasuryProductionSigner,
 )
+from app.services.tron_withdrawal_broadcaster import TronWithdrawalBroadcaster
+from app.services.tron_withdrawal_signing import TronWithdrawalSigningService
 
 
 def _settings() -> Settings:
@@ -25,8 +29,11 @@ def _settings() -> Settings:
         TELEGRAM_BOT_TOKEN="123456789:test",
         TREASURY_SIGNER_ENDPOINT="https://signer.example",
         TREASURY_SIGNER_CREDENTIALS_REF="env://NORI_TEST_SIGNER_TOKEN",
+        TREASURY_SIGNER_PROVIDER_ID="test-signer-provider",
+        TREASURY_SIGNER_ID="test-signer",
         TREASURY_BROADCASTER_ENDPOINT="https://broadcaster.example",
         TREASURY_BROADCASTER_CREDENTIALS_REF="env://NORI_TEST_BROADCASTER_TOKEN",
+        TREASURY_BROADCASTER_PROVIDER_ID="test-broadcaster",
     )
 
 
@@ -193,3 +200,17 @@ def test_http_broadcaster_never_retries_inconclusive_status(
         asyncio.run(broadcaster.broadcast_once(request))
 
     assert attempts == 1
+
+
+def test_withdrawal_services_wire_configured_transports_without_network_access() -> None:
+    settings = _settings()
+    signing = TronWithdrawalSigningService(session=None, settings=settings)  # type: ignore[arg-type]
+    broadcaster = TronWithdrawalBroadcaster(session=None, settings=settings)  # type: ignore[arg-type]
+
+    assert isinstance(signing.signer, TreasuryProductionSigner)
+    assert isinstance(signing.signer.transport, HttpProductionSignerTransport)
+    assert isinstance(broadcaster.client, TreasuryProductionBroadcaster)
+    assert isinstance(
+        broadcaster.client.transport,
+        HttpProductionBroadcasterTransport,
+    )
