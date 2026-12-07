@@ -682,6 +682,8 @@ class Settings(BaseSettings):
     )
     @classmethod
     def _validate_evm_solana_mainnet_rpc_url(cls, value: object) -> object:
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
         if value is None or value == "":
             return ""
         if not isinstance(value, str) or len(value) > 2048:

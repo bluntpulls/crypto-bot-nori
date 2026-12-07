@@ -26,6 +26,10 @@ TRON continues to use its existing `TronMainnetProviderPair`, which rejects Shas
 and requires independent configured providers for cross-checks. It is not replaced by the EVM/
 Solana JSON-RPC pool.
 
+`build_mainnet_readiness_report` returns a structured status for each network and registered
+asset. It does not make RPC requests or expose provider URLs; callers may supply already-observed
+RPC health results. A healthy RPC result alone cannot make a route production-ready.
+
 ## Network and asset status
 
 | Network | RPC and identity | Assets in registry | Signing / broadcasting / confirmations / recovery | Production status |
