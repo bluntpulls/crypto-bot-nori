@@ -55,7 +55,12 @@ def _provider(
                 200,
                 json={
                     "blockID": block_id,
-                    "block_header": {"raw_data": {"number": 120}},
+                    "block_header": {
+                        "raw_data": {
+                            "number": 120,
+                            "parentHash": "00" * 32,
+                        }
+                    },
                     "transactions": [],
                 },
             )

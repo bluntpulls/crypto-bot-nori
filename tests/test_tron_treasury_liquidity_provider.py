@@ -51,7 +51,10 @@ def _provider(
                 json={
                     "blockID": "b" * 64 if changed else _BLOCK_ID,
                     "block_header": {
-                        "raw_data": {"number": 102 if changed else 101}
+                        "raw_data": {
+                            "number": 102 if changed else 101,
+                            "parentHash": "0" * 64,
+                        }
                     },
                     "transactions": [],
                 },
