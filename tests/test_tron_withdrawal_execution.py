@@ -314,9 +314,14 @@ async def test_dual_provider_resource_estimate_fails_closed_on_disagreement() ->
 async def test_broadcast_gate_rejects_before_any_database_access() -> None:
     from app.services.tron_withdrawal_broadcaster import TronWithdrawalBroadcaster
 
+    settings = SimpleNamespace(
+        treasury_broadcaster_provider_id="",
+        treasury_broadcaster_endpoint="",
+        treasury_broadcaster_credentials_ref="",
+    )
     broadcaster = TronWithdrawalBroadcaster(
         SimpleNamespace(),
-        SimpleNamespace(),
+        settings,
     )
     with pytest.raises(financial_execution.FinancialExecutionDisabledError):
         await broadcaster.broadcast(intent_id=uuid4())
