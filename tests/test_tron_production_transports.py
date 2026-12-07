@@ -27,11 +27,11 @@ def _settings() -> Settings:
     return Settings(
         _env_file=None,
         TELEGRAM_BOT_TOKEN="123456789:test",
-        TREASURY_SIGNER_ENDPOINT="https://signer.example",
+        TREASURY_SIGNER_ENDPOINT="https://signer.example.net",
         TREASURY_SIGNER_CREDENTIALS_REF="env://NORI_TEST_SIGNER_TOKEN",
         TREASURY_SIGNER_PROVIDER_ID="test-signer-provider",
         TREASURY_SIGNER_ID="test-signer",
-        TREASURY_BROADCASTER_ENDPOINT="https://broadcaster.example",
+        TREASURY_BROADCASTER_ENDPOINT="https://broadcaster.example.net",
         TREASURY_BROADCASTER_CREDENTIALS_REF="env://NORI_TEST_BROADCASTER_TOKEN",
         TREASURY_BROADCASTER_PROVIDER_ID="test-broadcaster",
     )
