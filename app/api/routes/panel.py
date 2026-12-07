@@ -103,6 +103,7 @@ _PANEL_SCHEMA_REVISION_ORDER = {
     "0060_admin_withdrawal_review": 60,
     "0061_review_guard": 61,
     "0062_check_reviewed_claims": 62,
+    "0063_ethereum_mainnet": 63,
 }
 
 

@@ -120,9 +120,9 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0062_check_reviewed_claims":
+        if version != "0063_ethereum_mainnet":
             pytest.fail(
-                "Expected schema 0062_check_reviewed_claims, "
+                "Expected schema 0063_ethereum_mainnet, "
                 f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -2353,6 +2353,7 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0060_admin_withdrawal_review",
             "0061_review_guard",
             "0062_check_reviewed_claims",
+            "0063_ethereum_mainnet",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"
