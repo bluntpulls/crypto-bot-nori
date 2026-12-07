@@ -107,15 +107,127 @@ class SolanaAdapter:
         token_decimals: int = 9,
     ) -> FeeEstimate:
         await self._verify_cluster()
-        del from_address, to_address, value, token_decimals
-        fee = Decimal("0.003") if token_contract else Decimal("0.000005")
+        owner = Pubkey.from_string(self.validate_address(from_address))
+        destination = Pubkey.from_string(self.validate_address(to_address))
+        blockhash = await self._latest_blockhash()
+        instructions = await self._transfer_instructions(
+            owner=owner,
+            destination=destination,
+            value=value,
+            token_contract=token_contract,
+            token_decimals=token_decimals,
+        )
+        message = Message.new_with_blockhash(instructions, owner, blockhash)
+        fee_lamports = await self._estimate_message_fee(message)
         return FeeEstimate(
             gas_limit=1,
             max_fee_per_gas_wei=0,
             max_priority_fee_per_gas_wei=0,
-            estimated_fee_native=fee,
+            estimated_fee_native=Decimal(fee_lamports) / Decimal(10**9),
             native_symbol=self.native_symbol,
         )
+
+    async def _latest_blockhash(self) -> Hash:
+        result = await self._rpc(
+            "getLatestBlockhash",
+            [{"commitment": "confirmed"}],
+        )
+        value = result.get("value") if isinstance(result, dict) else None
+        blockhash = value.get("blockhash") if isinstance(value, dict) else None
+        if not isinstance(blockhash, str) or not blockhash:
+            raise RuntimeError("Solana latest blockhash response is invalid")
+        try:
+            return Hash.from_string(blockhash)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Solana latest blockhash response is invalid") from exc
+
+    async def _transfer_instructions(
+        self,
+        *,
+        owner: Pubkey,
+        destination: Pubkey,
+        value: Decimal,
+        token_contract: str | None,
+        token_decimals: int,
+    ) -> list[Any]:
+        if not value.is_finite() or value <= 0:
+            raise ValueError("Solana transfer amount must be positive and finite")
+        if token_contract is not None:
+            if type(token_decimals) is not int or not 0 <= token_decimals <= 255:
+                raise ValueError("SPL token decimals must be between 0 and 255")
+            mint = Pubkey.from_string(self.validate_address(token_contract))
+            amount_decimal = value * (10**token_decimals)
+            if (
+                amount_decimal != amount_decimal.to_integral_value()
+                or amount_decimal > (2**64 - 1)
+            ):
+                raise ValueError("SPL token amount exceeds its supported precision")
+            amount = int(amount_decimal)
+            if amount <= 0:
+                raise ValueError("SPL token amount must be positive")
+            source_ata = get_associated_token_address(owner, mint)
+            destination_ata = get_associated_token_address(destination, mint)
+            account_info = await self._rpc(
+                "getAccountInfo",
+                [str(destination_ata), {"encoding": "base64"}],
+            )
+            if not isinstance(account_info, dict) or "value" not in account_info:
+                raise RuntimeError("Solana destination token account response is invalid")
+            instructions = []
+            if account_info["value"] is None:
+                instructions.append(
+                    create_associated_token_account(
+                        payer=owner,
+                        owner=destination,
+                        mint=mint,
+                    )
+                )
+            elif not isinstance(account_info["value"], dict):
+                raise RuntimeError("Solana destination token account response is invalid")
+            instructions.append(
+                transfer_checked(
+                    TransferCheckedParams(
+                        program_id=TOKEN_PROGRAM,
+                        source=source_ata,
+                        mint=mint,
+                        dest=destination_ata,
+                        owner=owner,
+                        amount=amount,
+                        decimals=token_decimals,
+                    )
+                )
+            )
+            return instructions
+
+        lamports_decimal = value * Decimal(10**9)
+        if (
+            lamports_decimal != lamports_decimal.to_integral_value()
+            or lamports_decimal > (2**64 - 1)
+        ):
+            raise ValueError("SOL amount exceeds its supported precision")
+        lamports = int(lamports_decimal)
+        if lamports <= 0:
+            raise ValueError("SOL amount must be positive")
+        return [
+            transfer(
+                TransferParams(
+                    from_pubkey=owner,
+                    to_pubkey=destination,
+                    lamports=lamports,
+                )
+            )
+        ]
+
+    async def _estimate_message_fee(self, message: Message) -> int:
+        encoded_message = base64.b64encode(bytes(message)).decode("ascii")
+        result = await self._rpc(
+            "getFeeForMessage",
+            [encoded_message, {"commitment": "confirmed"}],
+        )
+        fee = result.get("value") if isinstance(result, dict) else None
+        if type(fee) is not int or fee < 0:
+            raise RuntimeError("Solana fee response is unavailable or invalid")
+        return fee
 
     def _keypair(self, private_key: str) -> Keypair:
         raw = private_key.strip()
@@ -161,62 +273,27 @@ class SolanaAdapter:
         await self._verify_cluster()
         keypair = self._keypair(private_key)
         destination = Pubkey.from_string(self.validate_address(to_address))
-        latest = await self._rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
-        blockhash = Hash.from_string(latest["value"]["blockhash"])
-        fee = await self.estimate_fee(
-            from_address=str(keypair.pubkey()),
-            to_address=str(destination),
+        blockhash = await self._latest_blockhash()
+        instructions = await self._transfer_instructions(
+            owner=keypair.pubkey(),
+            destination=destination,
             value=value,
             token_contract=token_contract,
             token_decimals=token_decimals,
         )
+        message = Message.new_with_blockhash(
+            instructions,
+            keypair.pubkey(),
+            blockhash,
+        )
+        fee_lamports = await self._estimate_message_fee(message)
+        estimated_fee = Decimal(fee_lamports) / Decimal(10**9)
         if (
             maximum_fee_native is not None
-            and fee.estimated_fee_native > maximum_fee_native
+            and estimated_fee > maximum_fee_native
         ):
             raise ValueError("Current network fee exceeds the approved quote maximum")
 
-        if token_contract:
-            mint = Pubkey.from_string(self.validate_address(token_contract))
-            source_ata = get_associated_token_address(keypair.pubkey(), mint)
-            dest_ata = get_associated_token_address(destination, mint)
-            amount = int(value * (10**token_decimals))
-            ixs = []
-            info = await self._rpc("getAccountInfo", [str(dest_ata), {"encoding": "base64"}])
-            if not info or not info.get("value"):
-                ixs.append(
-                    create_associated_token_account(
-                        payer=keypair.pubkey(),
-                        owner=destination,
-                        mint=mint,
-                    )
-                )
-            ixs.append(
-                transfer_checked(
-                    TransferCheckedParams(
-                        program_id=TOKEN_PROGRAM,
-                        source=source_ata,
-                        mint=mint,
-                        dest=dest_ata,
-                        owner=keypair.pubkey(),
-                        amount=amount,
-                        decimals=token_decimals,
-                    )
-                )
-            )
-        else:
-            lamports = int(value * Decimal(10**9))
-            ixs = [
-                transfer(
-                    TransferParams(
-                        from_pubkey=keypair.pubkey(),
-                        to_pubkey=destination,
-                        lamports=lamports,
-                    )
-                )
-            ]
-
-        message = Message.new_with_blockhash(ixs, keypair.pubkey(), blockhash)
         tx = Transaction.new_unsigned(message)
         tx.sign([keypair], blockhash)
         signed_hash = str(tx.signatures[0])

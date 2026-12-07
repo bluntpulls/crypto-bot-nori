@@ -1,17 +1,103 @@
 from __future__ import annotations
 
+import base64
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import base58
 import pytest
+from solders.message import Message
 
 from app.blockchain.adapters.base import TxInfo
 from app.blockchain.adapters.solana import SolanaAdapter
 from app.database.enums import TxDirection, TxStatus
 from app.database.models import Transaction
 from app.services.watcher_service import WatcherService
+
+
+@pytest.mark.asyncio
+async def test_solana_fee_estimate_uses_rpc_reported_message_fee() -> None:
+    adapter = SolanaAdapter("https://api.devnet.solana.com")
+    owner = base58.b58encode(bytes(range(32))).decode()
+    destination = base58.b58encode(bytes(range(1, 33))).decode()
+    blockhash = base58.b58encode(bytes(range(32, 64))).decode()
+    adapter._verify_cluster = AsyncMock()
+    adapter._rpc = AsyncMock(
+        side_effect=[
+            {"value": {"blockhash": blockhash}},
+            {"value": 7_000},
+        ]
+    )
+
+    estimate = await adapter.estimate_fee(
+        from_address=owner,
+        to_address=destination,
+        value=Decimal("0.25"),
+    )
+
+    assert estimate.estimated_fee_native == Decimal("0.000007")
+    fee_call = adapter._rpc.await_args_list[1]
+    assert fee_call.args[0] == "getFeeForMessage"
+    message = base64.b64decode(fee_call.args[1][0])
+    assert Message.from_bytes(message).instructions
+
+
+@pytest.mark.asyncio
+async def test_solana_fee_estimate_rejects_unavailable_rpc_fee() -> None:
+    adapter = SolanaAdapter("https://api.devnet.solana.com")
+    owner = base58.b58encode(bytes(range(32))).decode()
+    destination = base58.b58encode(bytes(range(1, 33))).decode()
+    blockhash = base58.b58encode(bytes(range(32, 64))).decode()
+    adapter._verify_cluster = AsyncMock()
+    adapter._rpc = AsyncMock(
+        side_effect=[
+            {"value": {"blockhash": blockhash}},
+            {"value": None},
+        ]
+    )
+
+    with pytest.raises(RuntimeError, match="fee response is unavailable or invalid"):
+        await adapter.estimate_fee(
+            from_address=owner,
+            to_address=destination,
+            value=Decimal("0.25"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_solana_token_fee_estimate_accounts_for_destination_ata_creation() -> None:
+    adapter = SolanaAdapter("https://api.devnet.solana.com")
+    owner = base58.b58encode(bytes(range(32))).decode()
+    destination = base58.b58encode(bytes(range(1, 33))).decode()
+    mint = base58.b58encode(bytes(range(2, 34))).decode()
+    blockhash = base58.b58encode(bytes(range(32, 64))).decode()
+    adapter._verify_cluster = AsyncMock()
+    adapter._rpc = AsyncMock(
+        side_effect=[
+            {"value": {"blockhash": blockhash}},
+            {"value": None},
+            {"value": 10_000},
+        ]
+    )
+
+    estimate = await adapter.estimate_fee(
+        from_address=owner,
+        to_address=destination,
+        value=Decimal("1.25"),
+        token_contract=mint,
+        token_decimals=6,
+    )
+
+    assert estimate.estimated_fee_native == Decimal("0.00001")
+    calls = adapter._rpc.await_args_list
+    assert [call.args[0] for call in calls] == [
+        "getLatestBlockhash",
+        "getAccountInfo",
+        "getFeeForMessage",
+    ]
+    message = Message.from_bytes(base64.b64decode(calls[2].args[1][0]))
+    assert len(message.instructions) == 2
 
 
 @pytest.mark.asyncio

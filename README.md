@@ -84,6 +84,13 @@ have no chain-enforced fee cap. Shasta withdrawal quotes and sends are therefore
 the application until an enforceable fee ceiling is available. TRX transfers do not invoke
 contracts, so they consume no Energy.
 
+EVM fee quotes inspect the latest block: they use EIP-1559 fields when `baseFeePerGas` is
+available and legacy `gasPrice` otherwise. Solana Devnet fee quotes build the unsigned message
+and use `getFeeForMessage`; SPL estimates include the associated-token-account creation
+instruction when the destination account is absent. Solana rent-exemption deposits and optional
+priority fees are not included in that estimate. These are testnet quote mechanisms, not
+production fee policies, and do not enable signing or broadcasting.
+
 The generic Receive and Send pickers expose only EVM and Solana assets with an active
 native-asset or configured-token implementation. Contractless USDT/USDC catalog rows
 are not selectable. TRON Shasta address provisioning is testnet-only and is not

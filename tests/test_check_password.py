@@ -50,6 +50,30 @@ def test_check_claim_gate_accepts_hashed_password_only_for_match() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "is_member", "expected"),
+    [
+        ("member", None, True),
+        ("administrator", None, True),
+        ("restricted", True, True),
+        ("restricted", False, False),
+        ("left", None, False),
+    ],
+)
+async def test_payment_check_membership_gate_rejects_restricted_nonmembers(
+    status: str,
+    is_member: bool | None,
+    expected: bool,
+) -> None:
+    member = SimpleNamespace(status=status)
+    if is_member is not None:
+        member.is_member = is_member
+    bot = SimpleNamespace(get_chat_member=AsyncMock(return_value=member))
+
+    assert await check_handlers._membership_ok(bot, -100123, 456) is expected
+
+
+@pytest.mark.asyncio
 async def test_editing_other_check_restrictions_does_not_copy_hash_to_fsm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

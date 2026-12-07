@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.core.config import Settings
 
@@ -17,6 +17,7 @@ class FeeEstimate:
     max_priority_fee_per_gas_wei: int
     estimated_fee_native: Decimal
     native_symbol: str
+    fee_model: Literal["eip1559", "legacy"] | None = None
     estimated_fee_sun: int | None = None
     bandwidth_required: int | None = None
     bandwidth_available: int | None = None

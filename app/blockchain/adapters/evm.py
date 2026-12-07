@@ -87,9 +87,16 @@ class EvmAdapter:
         sender = self.validate_address(from_address)
         recipient = self.validate_address(to_address)
         latest = await self._run(self._w3.eth.get_block, "latest")
-        base_fee = int(latest.get("baseFeePerGas") or await self._run(lambda: self._w3.eth.gas_price))
-        priority = int(await self._run(lambda: self._w3.eth.max_priority_fee))
-        max_fee = base_fee * 2 + int(priority)
+        base_fee_value = latest.get("baseFeePerGas")
+        if base_fee_value is None:
+            max_fee = int(await self._run(lambda: self._w3.eth.gas_price))
+            priority = 0
+            fee_model = "legacy"
+        else:
+            base_fee = int(base_fee_value)
+            priority = int(await self._run(lambda: self._w3.eth.max_priority_fee))
+            max_fee = base_fee * 2 + priority
+            fee_model = "eip1559"
 
         if token_contract:
             contract = self._w3.eth.contract(
@@ -114,7 +121,20 @@ class EvmAdapter:
             max_priority_fee_per_gas_wei=int(priority),
             estimated_fee_native=Decimal(fee_wei) / Decimal(10**18),
             native_symbol=self.native_symbol,
+            fee_model=fee_model,
         )
+
+    @staticmethod
+    def _transaction_fee_fields(fee: FeeEstimate) -> dict[str, int]:
+        if fee.fee_model == "legacy":
+            return {"gasPrice": fee.max_fee_per_gas_wei}
+        if fee.fee_model == "eip1559":
+            return {
+                "maxFeePerGas": fee.max_fee_per_gas_wei,
+                "maxPriorityFeePerGas": fee.max_priority_fee_per_gas_wei,
+                "type": 2,
+            }
+        raise RuntimeError("EVM fee estimate has no supported fee model")
 
     async def send_transaction(
         self,
@@ -179,8 +199,7 @@ class EvmAdapter:
                     "nonce": nonce,
                     "chainId": self.chain_id,
                     "gas": fee.gas_limit,
-                    "maxFeePerGas": fee.max_fee_per_gas_wei,
-                    "maxPriorityFeePerGas": fee.max_priority_fee_per_gas_wei,
+                    **self._transaction_fee_fields(fee),
                 }
             )
         else:
@@ -192,9 +211,7 @@ class EvmAdapter:
                 "nonce": nonce,
                 "chainId": self.chain_id,
                 "gas": fee.gas_limit,
-                "maxFeePerGas": fee.max_fee_per_gas_wei,
-                "maxPriorityFeePerGas": fee.max_priority_fee_per_gas_wei,
-                "type": 2,
+                **self._transaction_fee_fields(fee),
             }
 
         signed = account.sign_transaction(tx)

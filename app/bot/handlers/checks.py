@@ -1065,7 +1065,9 @@ async def check_cancel(
 async def _membership_ok(bot, chat_id: int, user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(chat_id, user_id)
-        return member.status in {"creator", "administrator", "member", "restricted"}
+        if member.status == "restricted":
+            return bool(member.is_member)
+        return member.status in {"creator", "administrator", "member"}
     except Exception:
         return False
 
