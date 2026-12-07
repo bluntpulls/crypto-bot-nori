@@ -1046,8 +1046,10 @@ async def test_balance_lookup_only_queries_the_wallets_selected_asset_and_networ
         "app.services.balance_service.NetworkRepository.list_active",
         AsyncMock(return_value=[selected_network, other_network]),
     )
+    session = MagicMock()
+    session.scalars = AsyncMock(return_value=[selected_network])
     service = BalanceService(
-        MagicMock(),
+        session,
         SimpleNamespace(is_testnet=True, balance_cache_ttl_seconds=120),
         MagicMock(),
         MagicMock(get_usd_prices=AsyncMock(return_value={})),
