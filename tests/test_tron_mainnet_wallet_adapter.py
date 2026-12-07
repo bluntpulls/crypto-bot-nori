@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from tronpy.keys import to_base58check_address, to_raw_address
 
 from app.blockchain.adapters.tron_mainnet_readonly import (
+    TronBlock,
     TronMainnetProviderPair,
     TronMainnetReadOnlyProvider,
     TronProviderError,
@@ -170,10 +172,15 @@ def test_mainnet_wallet_adapter_rejects_provider_disagreement_and_stale_head() -
         asyncio.run(
             _adapter(primary_balance=1, secondary_balance=2).get_balance(_OWNER)
         )
+    adapter = _adapter()
+    adapter.providers.get_head = AsyncMock(
+        side_effect=[
+            TronBlock(120, _BLOCK_ID, ()),
+            TronBlock(121, "cd" * 32, ()),
+        ]
+    )
     with pytest.raises(TronProviderError, match="head changed"):
-        asyncio.run(
-            _adapter(secondary_block_id="cd" * 32).get_balance(_OWNER)
-        )
+        asyncio.run(adapter.get_balance(_OWNER))
 
 
 def test_mainnet_pair_requires_official_primary_identity_anchor() -> None:
