@@ -187,8 +187,8 @@ jobs:
             clone_database nori_ci_template_0059 "$database"
           done
           tron_deposit_url="$(runner_url stage33_test_nori_r2)"
-          echo "Upgrading stage33_test_nori_r2 to 0067_tron_native_deposits"
-          run_alembic "$tron_deposit_url" upgrade 0067_tron_native_deposits
+          echo "Upgrading stage33_test_nori_r2 to 0068_tron_withdrawal_rejection"
+          run_alembic "$tron_deposit_url" upgrade 0068_tron_withdrawal_rejection
           run_alembic "$tron_deposit_url" check
 
           shared_template_url="$(runner_url nori_ci_template_0059)"
@@ -202,13 +202,13 @@ jobs:
           clone_database nori_ci_template_0059 stage263_test_ci
 
           ledger_test_url="$(runner_url stage25_ledger_test)"
-          echo "Upgrading stage25_ledger_test to 0067_tron_native_deposits"
-          run_alembic "$ledger_test_url" upgrade 0067_tron_native_deposits
+          echo "Upgrading stage25_ledger_test to 0068_tron_withdrawal_rejection"
+          run_alembic "$ledger_test_url" upgrade 0068_tron_withdrawal_rejection
           run_alembic "$ledger_test_url" check
 
           operations_test_url="$(runner_url operations_test_nori_r2)"
-          echo "Upgrading operations_test_nori_r2 to 0067_tron_native_deposits"
-          run_alembic "$operations_test_url" upgrade 0067_tron_native_deposits
+          echo "Upgrading operations_test_nori_r2 to 0068_tron_withdrawal_rejection"
+          run_alembic "$operations_test_url" upgrade 0068_tron_withdrawal_rejection
           run_alembic "$operations_test_url" check
 
           migrate_database nori_ci_clean_upgrade head
@@ -220,8 +220,8 @@ jobs:
             nori_ci_migration_0060 \
             nori_ci_migration_0061; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0067_tron_native_deposits"
-            run_alembic "$url" upgrade 0067_tron_native_deposits
+            echo "Upgrading $database to 0068_tron_withdrawal_rejection"
+            run_alembic "$url" upgrade 0068_tron_withdrawal_rejection
             run_alembic "$url" check
             revision="$(
               PGPASSWORD="$runner_password" psql --no-psqlrc \
@@ -229,7 +229,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0067_tron_native_deposits" ]]; then
+            if [[ "$revision" != "0068_tron_withdrawal_rejection" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi
