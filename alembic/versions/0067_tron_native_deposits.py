@@ -53,22 +53,22 @@ def upgrade() -> None:
 
     existing_native = bind.execute(
         sa.text(
-            "SELECT id FROM supported_tokens "
+            "SELECT symbol, name, kind, contract_address, decimals, is_active "
+            "FROM supported_tokens "
             "WHERE network_id = :network_id AND symbol = 'TRX'"
         ),
         {"network_id": network_id},
-    ).scalar_one_or_none()
-    if existing_native is not None:
-        raise RuntimeError("A TRON Mainnet TRX identity already exists; refusing to overwrite it")
-
-    bind.execute(
-        sa.text(
-            "INSERT INTO supported_tokens "
-            "(network_id, symbol, name, kind, contract_address, decimals, is_active) "
-            "VALUES (:network_id, 'TRX', 'TRON', 'native', NULL, 6, FALSE)"
-        ),
-        {"network_id": network_id},
-    )
+    ).one_or_none()
+    if (
+        existing_native is None
+        or existing_native.symbol != "TRX"
+        or existing_native.name != "TRON"
+        or existing_native.kind != "native"
+        or existing_native.contract_address is not None
+        or existing_native.decimals != 6
+        or existing_native.is_active
+    ):
+        raise RuntimeError("The existing TRON Mainnet TRX identity is missing or invalid")
     bind.execute(
         sa.text(
             "UPDATE supported_networks SET confirmations = 19 "
@@ -248,13 +248,6 @@ def downgrade() -> None:
         f"event_topic = '{_TRANSFER_TOPIC}'",
     )
     if network_id is not None:
-        bind.execute(
-            sa.text(
-                "DELETE FROM supported_tokens "
-                "WHERE network_id = :network_id AND symbol = 'TRX'"
-            ),
-            {"network_id": network_id},
-        )
         bind.execute(
             sa.text(
                 "UPDATE supported_networks SET confirmations = 0 "
