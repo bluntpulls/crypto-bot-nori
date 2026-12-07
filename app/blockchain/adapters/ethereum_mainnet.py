@@ -9,6 +9,7 @@ from typing import Literal
 import httpx
 from web3 import Web3
 
+from app.blockchain.adapters.base import TxInfo
 from app.blockchain.adapters.mainnet_readonly_rpc import (
     MainnetReadOnlyRpcPool,
     MainnetRpcError,
@@ -24,6 +25,8 @@ _HASH32 = re.compile(r"0x[0-9a-fA-F]{64}\Z")
 _HEX_DATA = re.compile(r"(?:[0-9a-fA-F]{2})*\Z")
 _HEX_QUANTITY = re.compile(r"0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)\Z")
 _WEI_PER_ETH = 10**18
+_TRANSFER_TOPIC = Web3.keccak(text="Transfer(address,address,uint256)").hex()
+_MAX_DEPOSIT_SCAN_BLOCKS = 100
 
 
 class EthereumMainnetDataError(ValueError):
@@ -169,6 +172,82 @@ class EthereumMainnetProvider:
             self._quantity(block_number, "transaction block number")
         return transaction
 
+    async def get_transaction_info(self, transaction_hash: str) -> TxInfo | None:
+        tx_hash = self._hash32(transaction_hash)
+        transaction = await self.get_transaction(tx_hash)
+        if transaction is None:
+            return None
+        sender = transaction.get("from")
+        recipient = transaction.get("to")
+        value = self._quantity(transaction.get("value"), "transaction value")
+        if not isinstance(sender, str):
+            raise EthereumMainnetDataError("Transaction has no valid sender")
+        sender = self._address(sender)
+        if recipient is not None:
+            if not isinstance(recipient, str):
+                raise EthereumMainnetDataError("Transaction has an invalid recipient")
+            recipient = self._address(recipient)
+
+        receipt = await self.get_receipt(tx_hash)
+        if receipt is None:
+            return TxInfo(
+                tx_hash=tx_hash,
+                status="pending",
+                block_number=None,
+                confirmations=0,
+                from_address=sender,
+                to_address=recipient,
+                value_wei=value,
+            )
+        block_number = self._quantity(receipt.get("blockNumber"), "receipt block number")
+        receipt_block_hash = self._hash32(receipt.get("blockHash"))
+        tx_block_number = transaction.get("blockNumber")
+        if tx_block_number is not None and self._quantity(
+            tx_block_number,
+            "transaction block number",
+        ) != block_number:
+            raise EthereumMainnetDataError(
+                "Transaction and receipt block numbers do not match"
+            )
+        canonical_block = await self.get_block_by_number(block_number)
+        if canonical_block is None or self._hash32(
+            canonical_block.get("hash")
+        ).lower() != receipt_block_hash.lower():
+            return TxInfo(
+                tx_hash=tx_hash,
+                status="pending",
+                block_number=None,
+                confirmations=0,
+                from_address=sender,
+                to_address=recipient,
+                value_wei=value,
+            )
+        latest_block = await self.get_latest_block()
+        confirmations = max(0, latest_block - block_number + 1)
+        status_value = self._quantity(receipt.get("status"), "receipt status")
+        gas_used_value = receipt.get("gasUsed")
+        effective_gas_price_value = receipt.get("effectiveGasPrice")
+        network_fee = None
+        if gas_used_value is not None and effective_gas_price_value is not None:
+            network_fee = Decimal(
+                self._quantity(gas_used_value, "receipt gas used")
+                * self._quantity(
+                    effective_gas_price_value,
+                    "receipt effective gas price",
+                )
+            ) / Decimal(_WEI_PER_ETH)
+        return TxInfo(
+            tx_hash=tx_hash,
+            status="success" if status_value == 1 else "failed",
+            block_number=block_number,
+            confirmations=confirmations,
+            from_address=sender,
+            to_address=recipient,
+            value_wei=value,
+            network_fee=network_fee,
+            block_hash=receipt_block_hash[2:].lower(),
+        )
+
     async def get_receipt(
         self,
         transaction_hash: str,
@@ -227,6 +306,344 @@ class EthereumMainnetProvider:
         block = self._mapping(result, "block")
         self._validate_block(block, expected_hash=block_hash)
         return block
+
+    async def get_latest_block(self) -> int:
+        return self._quantity(
+            await self.rpc.call("eth_blockNumber"),
+            "latest block number",
+        )
+
+    async def get_block_hash(self, block_number: int) -> str:
+        if type(block_number) is not int or block_number < 0:
+            raise ValueError("Block number must be non-negative")
+        block = await self.get_block_by_number(block_number)
+        if block is None:
+            raise EthereumMainnetDataError("RPC did not return the requested block")
+        return self._hash32(block.get("hash"))[2:].lower()
+
+    async def get_native_incoming(
+        self,
+        address: str,
+        from_block: int,
+        to_block: int,
+    ) -> list[dict[str, object]]:
+        recipient = self._address(address)
+        self._validate_scan_range(from_block, to_block)
+        found: list[dict[str, object]] = []
+        for block_number in range(from_block, to_block + 1):
+            block = await self.get_block_by_number(
+                block_number,
+                full_transactions=True,
+            )
+            if block is None:
+                raise EthereumMainnetDataError(
+                    "RPC did not return a block requested for deposit scanning"
+                )
+            block_hash = self._hash32(block.get("hash"))[2:].lower()
+            transactions = block.get("transactions")
+            if not isinstance(transactions, list):
+                raise EthereumMainnetDataError(
+                    "RPC returned an invalid block transaction list"
+                )
+            for value in transactions:
+                transaction = self._mapping(value, "block transaction")
+                transaction_to = transaction.get("to")
+                if not isinstance(transaction_to, str):
+                    continue
+                if self._address(transaction_to).lower() != recipient.lower():
+                    continue
+                transaction_block = self._quantity(
+                    transaction.get("blockNumber"),
+                    "transaction block number",
+                )
+                transaction_block_hash = self._hash32(
+                    transaction.get("blockHash")
+                )[2:].lower()
+                if (
+                    transaction_block != block_number
+                    or transaction_block_hash != block_hash
+                ):
+                    raise EthereumMainnetDataError(
+                        "Transaction block identity does not match its containing block"
+                    )
+                sender_value = transaction.get("from")
+                if not isinstance(sender_value, str):
+                    raise EthereumMainnetDataError(
+                        "RPC returned a transaction without a valid sender"
+                    )
+                sender = self._address(sender_value)
+                tx_hash = self._hash32(transaction.get("hash"))
+                amount = self._quantity(transaction.get("value"), "native transfer value")
+                if amount <= 0:
+                    continue
+                found.append(
+                    {
+                        "tx_hash": tx_hash,
+                        "from": sender,
+                        "to": recipient,
+                        "value_wei": amount,
+                        "block_number": block_number,
+                        "block_hash": block_hash,
+                        "event_index": -1,
+                    }
+                )
+        return found
+
+    async def get_token_transfers(
+        self,
+        address: str,
+        contract: str,
+        from_block: int,
+        to_block: int,
+    ) -> list[dict[str, object]]:
+        recipient = self._address(address)
+        token_contract = self._address(contract)
+        self._validate_scan_range(from_block, to_block)
+        asset = next(
+            (
+                registered
+                for registered in self.assets.values()
+                if registered.kind == "token"
+                and registered.contract_or_mint is not None
+                and registered.contract_or_mint.lower() == token_contract.lower()
+            ),
+            None,
+        )
+        if asset is None:
+            raise EthereumMainnetDataError(
+                "Ethereum token contract is not explicitly configured"
+            )
+        await self._validate_token_contract(token_contract, asset.decimals)
+        recipient_topic = "0x" + recipient[2:].lower().rjust(64, "0")
+        result = await self.rpc.call(
+            "eth_getLogs",
+            [
+                {
+                    "fromBlock": hex(from_block),
+                    "toBlock": hex(to_block),
+                    "address": token_contract,
+                    "topics": [_TRANSFER_TOPIC, None, recipient_topic],
+                }
+            ],
+        )
+        if not isinstance(result, list):
+            raise EthereumMainnetDataError("RPC returned an invalid transfer-log list")
+        transfers: list[dict[str, object]] = []
+        for value in result:
+            log = self._mapping(value, "token transfer log")
+            topics = log.get("topics")
+            if (
+                not isinstance(topics, list)
+                or len(topics) != 3
+                or topics[0] != _TRANSFER_TOPIC
+                or topics[2] != recipient_topic
+            ):
+                raise EthereumMainnetDataError(
+                    "RPC returned a log that does not match the requested Transfer event"
+                )
+            log_address = log.get("address")
+            if (
+                not isinstance(log_address, str)
+                or self._address(log_address).lower() != token_contract.lower()
+            ):
+                raise EthereumMainnetDataError(
+                    "RPC returned a transfer from a different token contract"
+                )
+            sender_topic = topics[1]
+            if (
+                not isinstance(sender_topic, str)
+                or len(sender_topic) != 66
+                or not sender_topic.startswith("0x")
+                or not _HEX_DATA.fullmatch(sender_topic[2:26])
+                or sender_topic[2:26] != "0" * 24
+            ):
+                raise EthereumMainnetDataError(
+                    "RPC returned an invalid Transfer sender topic"
+                )
+            sender = self._address("0x" + sender_topic[-40:])
+            amount = self._abi_uint256(log.get("data"), "token transfer amount")
+            if amount <= 0:
+                continue
+            block_number = self._quantity(
+                log.get("blockNumber"),
+                "transfer block number",
+            )
+            if not from_block <= block_number <= to_block:
+                raise EthereumMainnetDataError(
+                    "RPC returned a transfer outside the requested block range"
+                )
+            if log.get("removed") is True:
+                continue
+            transfers.append(
+                {
+                    "tx_hash": self._hash32(log.get("transactionHash")),
+                    "from": sender,
+                    "to": recipient,
+                    "value": amount,
+                    "block_number": block_number,
+                    "block_hash": self._hash32(log.get("blockHash"))[2:].lower(),
+                    "event_index": self._quantity(log.get("logIndex"), "log index"),
+                    "contract_address": token_contract,
+                }
+            )
+        return transfers
+
+    async def verify_token_transfer_event(
+        self,
+        *,
+        transaction_hash: str,
+        event_index: int,
+        recipient: str,
+        contract: str,
+        amount_base_units: int,
+        expected_block_hash: str | None = None,
+    ) -> bool:
+        if type(event_index) is not int or event_index < 0:
+            raise ValueError("Token transfer event index must be non-negative")
+        if type(amount_base_units) is not int or amount_base_units <= 0:
+            raise ValueError("Token transfer amount must be positive base units")
+        normalized_recipient = self._address(recipient)
+        normalized_contract = self._address(contract)
+        route = next(
+            (
+                asset
+                for asset in self.assets.values()
+                if asset.kind == "token"
+                and asset.contract_or_mint is not None
+                and asset.contract_or_mint.lower() == normalized_contract.lower()
+            ),
+            None,
+        )
+        if route is None:
+            raise EthereumMainnetDataError(
+                "Ethereum token contract is not explicitly configured"
+            )
+        await self._validate_token_contract(normalized_contract, route.decimals)
+        receipt = await self.get_receipt(transaction_hash)
+        if receipt is None or self._quantity(
+            receipt.get("status"),
+            "receipt status",
+        ) != 1:
+            return False
+        receipt_block_hash = self._hash32(receipt.get("blockHash"))[2:].lower()
+        receipt_block_number = self._quantity(
+            receipt.get("blockNumber"),
+            "receipt block number",
+        )
+        canonical_block = await self.get_block_by_number(receipt_block_number)
+        if (
+            canonical_block is None
+            or self._hash32(canonical_block.get("hash"))[2:].lower()
+            != receipt_block_hash
+        ):
+            return False
+        if (
+            expected_block_hash is not None
+            and expected_block_hash.removeprefix("0x").lower()
+            != receipt_block_hash
+        ):
+            return False
+        logs = receipt.get("logs")
+        if not isinstance(logs, list):
+            raise EthereumMainnetDataError("Receipt has an invalid log list")
+        target_logs: list[Mapping[str, object]] = []
+        for value in logs:
+            log = self._mapping(value, "receipt log")
+            if self._quantity(log.get("logIndex"), "receipt log index") == event_index:
+                target_logs.append(log)
+        if len(target_logs) != 1:
+            return False
+        log = target_logs[0]
+        topics = log.get("topics")
+        log_address = log.get("address")
+        log_transaction_hash = log.get("transactionHash")
+        log_block_hash = log.get("blockHash")
+        receipt_transaction_hash = receipt.get("transactionHash")
+        if (
+            not isinstance(topics, list)
+            or len(topics) != 3
+            or not isinstance(topics[1], str)
+            or len(topics[1]) != 66
+            or not topics[1].startswith("0x")
+            or topics[1][2:26] != "0" * 24
+            or not _HEX_DATA.fullmatch(topics[1][2:])
+            or not Web3.is_address("0x" + topics[1][-40:])
+            or topics[0] != _TRANSFER_TOPIC
+            or not isinstance(topics[2], str)
+            or topics[2].lower()
+            != "0x" + normalized_recipient[2:].lower().rjust(64, "0")
+            or not isinstance(log_address, str)
+            or self._address(log_address).lower() != normalized_contract.lower()
+            or not isinstance(log_transaction_hash, str)
+            or not isinstance(receipt_transaction_hash, str)
+            or log_transaction_hash.lower() != receipt_transaction_hash.lower()
+            or not isinstance(log_block_hash, str)
+            or log_block_hash.removeprefix("0x").lower() != receipt_block_hash
+            or self._quantity(log.get("blockNumber"), "receipt log block number")
+            != receipt_block_number
+            or self._abi_uint256(log.get("data"), "token transfer amount")
+            != amount_base_units
+            or route.decimals != 6
+        ):
+            return False
+        return True
+
+    async def verify_native_transfer_event(
+        self,
+        *,
+        transaction_hash: str,
+        recipient: str,
+        amount_wei: int,
+        expected_block_hash: str | None = None,
+    ) -> bool:
+        if type(amount_wei) is not int or amount_wei <= 0:
+            raise ValueError("Native transfer amount must be positive wei")
+        normalized_recipient = self._address(recipient)
+        transaction = await self.get_transaction(transaction_hash)
+        if transaction is None:
+            return False
+        transaction_recipient = transaction.get("to")
+        if (
+            not isinstance(transaction_recipient, str)
+            or self._address(transaction_recipient).lower()
+            != normalized_recipient.lower()
+            or self._quantity(transaction.get("value"), "native transfer value")
+            != amount_wei
+        ):
+            return False
+        receipt = await self.get_receipt(transaction_hash)
+        if receipt is None or self._quantity(
+            receipt.get("status"),
+            "receipt status",
+        ) != 1:
+            return False
+        receipt_block_hash = self._hash32(receipt.get("blockHash"))[2:].lower()
+        if (
+            expected_block_hash is not None
+            and expected_block_hash.removeprefix("0x").lower()
+            != receipt_block_hash
+        ):
+            return False
+        receipt_block_number = self._quantity(
+            receipt.get("blockNumber"),
+            "receipt block number",
+        )
+        transaction_block_number = transaction.get("blockNumber")
+        if (
+            transaction_block_number is not None
+            and self._quantity(
+                transaction_block_number,
+                "transaction block number",
+            )
+            != receipt_block_number
+        ):
+            return False
+        canonical_block = await self.get_block_by_number(receipt_block_number)
+        return (
+            canonical_block is not None
+            and self._hash32(canonical_block.get("hash"))[2:].lower()
+            == receipt_block_hash
+        )
 
     async def estimate_gas(
         self,
@@ -358,6 +775,17 @@ class EthereumMainnetProvider:
         if expected_hash is not None and returned_hash.lower() != expected_hash.lower():
             raise EthereumMainnetDataError("Block hash does not match the query")
 
+    @staticmethod
+    def _validate_scan_range(from_block: int, to_block: int) -> None:
+        if (
+            type(from_block) is not int
+            or type(to_block) is not int
+            or from_block < 0
+            or to_block < from_block
+            or to_block - from_block + 1 > _MAX_DEPOSIT_SCAN_BLOCKS
+        ):
+            raise ValueError("Ethereum deposit scan range is invalid or too large")
+
     def _registered_asset(self, asset: MainnetAssetRoute) -> MainnetAssetRoute:
         registered = self.assets.get(asset.symbol)
         if (
@@ -399,7 +827,7 @@ class EthereumMainnetProvider:
             )
 
     @staticmethod
-    def _address(value: str) -> str:
+    def _address(value: object) -> str:
         if not isinstance(value, str) or not Web3.is_address(value):
             raise ValueError("Invalid Ethereum address")
         return Web3.to_checksum_address(value)

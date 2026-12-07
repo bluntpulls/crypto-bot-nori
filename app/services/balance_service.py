@@ -155,7 +155,13 @@ class BalanceService:
 
     async def _ethereum_mainnet_lines(self, wallet: Wallet) -> list[BalanceLine]:
         if self.ethereum_mainnet_provider is None:
-            if not self.settings.ethereum_mainnet_rpc_url.get_secret_value().strip():
+            rpc_setting = getattr(self.settings, "ethereum_mainnet_rpc_url", None)
+            if rpc_setting is None:
+                return []
+            get_secret_value = getattr(rpc_setting, "get_secret_value", None)
+            if not callable(get_secret_value):
+                raise TypeError("Ethereum Mainnet RPC setting must be a SecretStr")
+            if not get_secret_value().strip():
                 return []
             self.ethereum_mainnet_provider = EthereumMainnetProvider.from_settings(
                 self.settings

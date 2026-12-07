@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 
 import httpx
 import pytest
+from web3 import Web3
 
 from app.blockchain.adapters.ethereum_mainnet import (
     EthereumMainnetDataError,
@@ -369,6 +371,379 @@ def test_transaction_receipt_rejects_hash_mismatch() -> None:
 
     with pytest.raises(EthereumMainnetDataError, match="does not match"):
         asyncio.run(_provider(handler).get_receipt(query_hash))
+
+
+def test_transaction_info_checks_canonical_receipt_and_counts_confirmations() -> None:
+    transaction_hash = "0x" + "aa" * 32
+    block_hash = "0x" + "cc" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if method == "eth_getTransactionByHash":
+            return _rpc_response(
+                request,
+                {
+                    "hash": transaction_hash,
+                    "chainId": "0x1",
+                    "from": _OWNER,
+                    "to": _RECIPIENT,
+                    "value": "0xde0b6b3a7640000",
+                    "blockNumber": "0x10",
+                },
+            )
+        if method == "eth_getTransactionReceipt":
+            return _rpc_response(
+                request,
+                {
+                    "transactionHash": transaction_hash,
+                    "status": "0x1",
+                    "blockNumber": "0x10",
+                    "blockHash": block_hash,
+                    "gasUsed": "0x5208",
+                    "effectiveGasPrice": "0x3e8",
+                },
+            )
+        if method == "eth_getBlockByNumber":
+            return _rpc_response(
+                request,
+                {"number": "0x10", "hash": block_hash},
+            )
+        if method == "eth_blockNumber":
+            return _rpc_response(request, "0x20")
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    info = asyncio.run(
+        _provider(handler).get_transaction_info(transaction_hash)
+    )
+
+    assert info is not None
+    assert info.status == "success"
+    assert info.block_number == 16
+    assert info.confirmations == 17
+    assert info.from_address == _OWNER
+    assert info.to_address == _RECIPIENT
+    assert info.value_wei == 10**18
+    assert info.network_fee == Decimal("0.000000000021")
+    assert info.block_hash == "cc" * 32
+
+
+def test_transaction_info_keeps_noncanonical_receipt_uncertain() -> None:
+    transaction_hash = "0x" + "aa" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if method == "eth_getTransactionByHash":
+            return _rpc_response(
+                request,
+                {
+                    "hash": transaction_hash,
+                    "chainId": "0x1",
+                    "from": _OWNER,
+                    "to": _RECIPIENT,
+                    "value": "0x1",
+                    "blockNumber": "0x10",
+                },
+            )
+        if method == "eth_getTransactionReceipt":
+            return _rpc_response(
+                request,
+                {
+                    "transactionHash": transaction_hash,
+                    "status": "0x1",
+                    "blockNumber": "0x10",
+                    "blockHash": "0x" + "cc" * 32,
+                },
+            )
+        if method == "eth_getBlockByNumber":
+            return _rpc_response(
+                request,
+                {"number": "0x10", "hash": "0x" + "dd" * 32},
+            )
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    info = asyncio.run(
+        _provider(handler).get_transaction_info(transaction_hash)
+    )
+
+    assert info is not None
+    assert info.status == "pending"
+    assert info.block_number is None
+    assert info.confirmations == 0
+
+
+def test_native_deposit_scan_validates_transaction_and_block_identity() -> None:
+    block_hash = "0x" + "cc" * 32
+    transaction_hash = "0x" + "aa" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["method"] == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if payload["method"] == "eth_getBlockByNumber":
+            assert payload["params"] == ["0x10", True]
+            return _rpc_response(
+                request,
+                {
+                    "number": "0x10",
+                    "hash": block_hash,
+                    "transactions": [
+                        {
+                            "hash": transaction_hash,
+                            "from": _RECIPIENT,
+                            "to": _OWNER,
+                            "value": "0xde0b6b3a7640000",
+                            "blockNumber": "0x10",
+                            "blockHash": block_hash,
+                        },
+                        {
+                            "hash": "0x" + "bb" * 32,
+                            "from": _OWNER,
+                            "to": _RECIPIENT,
+                            "value": "0x1",
+                            "blockNumber": "0x10",
+                            "blockHash": block_hash,
+                        },
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected RPC method: {payload['method']}")
+
+    deposits = asyncio.run(
+        _provider(handler).get_native_incoming(_OWNER, 16, 16)
+    )
+
+    assert deposits == [
+        {
+            "tx_hash": transaction_hash,
+            "from": _RECIPIENT,
+            "to": _OWNER,
+            "value_wei": 10**18,
+            "block_number": 16,
+            "block_hash": "cc" * 32,
+            "event_index": -1,
+        }
+    ]
+
+
+def test_erc20_deposit_scan_filters_and_validates_transfer_logs() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDT_CONTRACT=_CONTRACT,
+    )
+    transfer_topic = Web3.keccak(
+        text="Transfer(address,address,uint256)"
+    ).hex()
+    sender_topic = "0x" + _RECIPIENT[2:].lower().rjust(64, "0")
+    recipient_topic = "0x" + _OWNER[2:].lower().rjust(64, "0")
+    block_hash = "0x" + "cc" * 32
+    transaction_hash = "0x" + "aa" * 32
+    methods: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        methods.append(method)
+        if method == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if method == "eth_getCode":
+            return _rpc_response(request, "0x6000")
+        if method == "eth_call":
+            return _rpc_response(request, _word(6))
+        if method == "eth_getLogs":
+            log_filter = payload["params"][0]
+            assert log_filter == {
+                "fromBlock": "0x10",
+                "toBlock": "0x10",
+                "address": _CONTRACT,
+                "topics": [transfer_topic, None, recipient_topic],
+            }
+            return _rpc_response(
+                request,
+                [
+                    {
+                        "address": _CONTRACT,
+                        "topics": [transfer_topic, sender_topic, recipient_topic],
+                        "data": _word(1_234_567),
+                        "blockNumber": "0x10",
+                        "blockHash": block_hash,
+                        "transactionHash": transaction_hash,
+                        "logIndex": "0x2",
+                        "removed": False,
+                    }
+                ],
+            )
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    deposits = asyncio.run(
+        _provider(handler, settings).get_token_transfers(
+            _OWNER,
+            _CONTRACT,
+            16,
+            16,
+        )
+    )
+
+    assert deposits == [
+        {
+            "tx_hash": transaction_hash,
+            "from": _RECIPIENT,
+            "to": _OWNER,
+            "value": 1_234_567,
+            "block_number": 16,
+            "block_hash": "cc" * 32,
+            "event_index": 2,
+            "contract_address": _CONTRACT,
+        }
+    ]
+    assert methods == [
+        "eth_chainId",
+        "eth_getCode",
+        "eth_chainId",
+        "eth_call",
+        "eth_chainId",
+        "eth_getLogs",
+    ]
+
+
+def test_token_deposit_confirmation_matches_persisted_receipt_log() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDT_CONTRACT=_CONTRACT,
+    )
+    transaction_hash = "0x" + "aa" * 32
+    block_hash = "0x" + "cc" * 32
+    transfer_topic = Web3.keccak(
+        text="Transfer(address,address,uint256)"
+    ).hex()
+    sender_topic = "0x" + _RECIPIENT[2:].lower().rjust(64, "0")
+    recipient_topic = "0x" + _OWNER[2:].lower().rjust(64, "0")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["method"] == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if payload["method"] == "eth_getCode":
+            return _rpc_response(request, "0x6000")
+        if payload["method"] == "eth_call":
+            return _rpc_response(request, _word(6))
+        if payload["method"] == "eth_getTransactionReceipt":
+            return _rpc_response(
+                request,
+                {
+                    "transactionHash": transaction_hash,
+                    "status": "0x1",
+                    "blockNumber": "0x10",
+                    "blockHash": block_hash,
+                    "logs": [
+                        {
+                            "address": _CONTRACT,
+                            "topics": [
+                                transfer_topic,
+                                sender_topic,
+                                recipient_topic,
+                            ],
+                            "data": _word(1_234_567),
+                            "blockNumber": "0x10",
+                            "blockHash": block_hash,
+                            "transactionHash": transaction_hash,
+                            "logIndex": "0x2",
+                        }
+                    ],
+                },
+            )
+        if payload["method"] == "eth_getBlockByNumber":
+            return _rpc_response(
+                request,
+                {"number": "0x10", "hash": block_hash},
+            )
+        raise AssertionError(f"Unexpected RPC method: {payload['method']}")
+
+    provider = _provider(handler, settings)
+    assert asyncio.run(
+        provider.verify_token_transfer_event(
+            transaction_hash=transaction_hash,
+            event_index=2,
+            recipient=_OWNER,
+            contract=_CONTRACT,
+            amount_base_units=1_234_567,
+            expected_block_hash="cc" * 32,
+        )
+    )
+    assert not asyncio.run(
+        provider.verify_token_transfer_event(
+            transaction_hash=transaction_hash,
+            event_index=2,
+            recipient=_OWNER,
+            contract=_CONTRACT,
+            amount_base_units=1_234_568,
+            expected_block_hash="cc" * 32,
+        )
+    )
+
+
+def test_native_deposit_confirmation_requires_successful_canonical_transfer() -> None:
+    transaction_hash = "0x" + "aa" * 32
+    block_hash = "0x" + "cc" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if method == "eth_getTransactionByHash":
+            return _rpc_response(
+                request,
+                {
+                    "hash": transaction_hash,
+                    "chainId": "0x1",
+                    "from": _RECIPIENT,
+                    "to": _OWNER,
+                    "value": "0xde0b6b3a7640000",
+                    "blockNumber": "0x10",
+                },
+            )
+        if method == "eth_getTransactionReceipt":
+            return _rpc_response(
+                request,
+                {
+                    "transactionHash": transaction_hash,
+                    "status": "0x1",
+                    "blockNumber": "0x10",
+                    "blockHash": block_hash,
+                },
+            )
+        if method == "eth_getBlockByNumber":
+            return _rpc_response(
+                request,
+                {"number": "0x10", "hash": block_hash},
+            )
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    provider = _provider(handler)
+    assert asyncio.run(
+        provider.verify_native_transfer_event(
+            transaction_hash=transaction_hash,
+            recipient=_OWNER,
+            amount_wei=10**18,
+            expected_block_hash="cc" * 32,
+        )
+    )
+    assert not asyncio.run(
+        provider.verify_native_transfer_event(
+            transaction_hash=transaction_hash,
+            recipient=_OWNER,
+            amount_wei=10**18,
+            expected_block_hash="dd" * 32,
+        )
+    )
 
 
 def test_provider_rejects_non_ethereum_pool() -> None:

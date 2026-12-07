@@ -119,6 +119,21 @@ def test_unconfigured_mainnet_rpc_does_not_make_mainnet_requests() -> None:
     assert lines == []
 
 
+def test_balance_service_without_mainnet_setting_skips_optional_provider() -> None:
+    settings = SimpleNamespace(is_testnet=True)
+    service = _service(settings)  # type: ignore[arg-type]
+    service.ethereum_mainnet_provider = None
+    wallet = SimpleNamespace(
+        network_id=10,
+        asset_token_id=1,
+        addresses=[SimpleNamespace(network_id=10, address="0xwallet")],
+    )
+
+    lines = asyncio.run(service.get_wallet_balances(wallet))  # type: ignore[arg-type]
+
+    assert lines == []
+
+
 def test_mainnet_balance_cache_is_scoped_to_token_contract() -> None:
     settings = Settings(_env_file=None, TELEGRAM_BOT_TOKEN="123456789:test")
     service = _service(settings)
