@@ -17,18 +17,19 @@ from web3.exceptions import TransactionNotFound
 
 from app.blockchain.adapters.base import BroadcastResult, FeeEstimate
 from app.blockchain.adapters.evm import EvmAdapter
+from app.blockchain.adapters.evm_token_metadata import decode_erc20_symbol
 from app.core import financial_execution
 from app.core.config import Settings
 from app.core.mainnet_networks import EVM_MAINNET_NETWORKS
 from app.database.enums import AssetKind
+from app.services.ethereum_signing_provider import (
+    EthereumSigningProvider,
+    RemoteEthereumSigningProvider,
+)
 from app.services.mainnet_asset_registry import (
     asset_route_for,
     asset_route_matches,
     assets_for_network,
-)
-from app.services.ethereum_signing_provider import (
-    EthereumSigningProvider,
-    RemoteEthereumSigningProvider,
 )
 
 _HASH32 = re.compile(r"0x[0-9a-fA-F]{64}\Z")
@@ -409,6 +410,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             )
             if route is None:
                 raise ValueError("EVM token is not an enabled configured asset")
+            await self.verify_network_identity()
             code = await self._run(self._w3.eth.get_code, contract)
             if not code:
                 raise ValueError("Configured Ethereum token has no contract code")
@@ -427,6 +429,16 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
             actual_decimals = await self._run(token.functions.decimals().call)
             if actual_decimals != token_decimals:
                 raise ValueError("EVM token decimals do not match configuration")
+            symbol_data = await self._run(
+                self._w3.eth.call,
+                {"to": contract, "data": "0x95d89b41"},
+            )
+            try:
+                actual_symbol = decode_erc20_symbol(symbol_data)
+            except ValueError as exc:
+                raise ValueError("EVM token symbol metadata is invalid") from exc
+            if actual_symbol.casefold() != route.symbol.casefold():
+                raise ValueError("EVM token symbol does not match configuration")
         else:
             route = asset_route_for(
                 self.rpc_network_key,

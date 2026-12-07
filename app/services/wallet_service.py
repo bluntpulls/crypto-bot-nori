@@ -14,10 +14,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.mainnet_networks import (
+    evm_mainnet_identity,
+    is_evm_mainnet_network,
+)
 from app.core.security import KeyVault
 from app.database.enums import AssetKind, UserStatus, WalletMode
 from app.database.models import SupportedNetwork, SupportedToken, User, Wallet, WalletAddress
 from app.database.repositories import AuditRepository, NetworkRepository, WalletRepository
+from app.services.mainnet_asset_registry import (
+    asset_route_for,
+    asset_route_identity_matches,
+)
 from app.services.tron_wallet import (
     generate_tron_keypair,
     tron_address_from_private_key,
@@ -50,7 +58,15 @@ def available_wallet_routes(
         ):
             continue
         try:
-            rpc_url = settings.rpc_for(network.key)
+            mainnet_identity = evm_mainnet_identity(network.key)
+            if mainnet_identity is not None:
+                if not is_evm_mainnet_network(network):
+                    continue
+                rpc_urls = settings.mainnet_rpc_urls_for(mainnet_identity[0])
+                if not rpc_urls:
+                    continue
+            else:
+                rpc_url = settings.rpc_for(network.key)
             adapter = adapters.get(
                 network.key,
                 network.chain_id,
@@ -59,7 +75,10 @@ def available_wallet_routes(
         except (KeyError, ValueError):
             continue
         if (
-            not rpc_url
+            (
+                mainnet_identity is None
+                and not rpc_url
+            )
             or not callable(getattr(adapter, "get_balance", None))
             or not callable(getattr(adapter, "estimate_fee", None))
             or not callable(getattr(adapter, "send_transaction", None))
@@ -99,6 +118,19 @@ def available_wallet_routes(
                     continue
             else:
                 continue
+            if mainnet_identity is not None:
+                asset_route = asset_route_for(
+                    mainnet_identity[0],
+                    token.symbol,
+                    settings,
+                )
+                if not asset_route_identity_matches(
+                    asset_route,
+                    kind=token.kind,
+                    contract_address=token.contract_address,
+                    decimals=token.decimals,
+                ):
+                    continue
             routes.append((network, token))
     return routes
 

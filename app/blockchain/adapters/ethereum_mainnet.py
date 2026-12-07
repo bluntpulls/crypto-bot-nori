@@ -10,6 +10,7 @@ import httpx
 from web3 import Web3
 
 from app.blockchain.adapters.base import TxInfo
+from app.blockchain.adapters.evm_token_metadata import decode_erc20_symbol
 from app.blockchain.adapters.mainnet_readonly_rpc import (
     MainnetReadOnlyRpcPool,
     MainnetRpcError,
@@ -155,6 +156,7 @@ class EthereumMainnetProvider:
             address,
             registered_asset.contract_or_mint,
             expected_decimals=registered_asset.decimals,
+            expected_symbol=registered_asset.symbol,
         )
 
     async def _get_erc20_balance(
@@ -163,6 +165,7 @@ class EthereumMainnetProvider:
         contract_address: str,
         *,
         expected_decimals: int,
+        expected_symbol: str,
     ) -> int:
         owner = self._address(address)
         contract = self._address(contract_address)
@@ -171,7 +174,11 @@ class EthereumMainnetProvider:
             or not 0 <= expected_decimals <= 18
         ):
             raise EthereumMainnetDataError("Unsupported EVM token decimals")
-        await self._validate_token_contract(contract, expected_decimals)
+        await self._validate_token_contract(
+            contract,
+            expected_decimals,
+            expected_symbol,
+        )
         call_data = "0x70a08231" + owner[2:].lower().rjust(64, "0")
         result = await self.rpc.call(
             "eth_call",
@@ -443,7 +450,11 @@ class EthereumMainnetProvider:
             raise EthereumMainnetDataError(
                 "Ethereum token contract is not explicitly configured"
             )
-        await self._validate_token_contract(token_contract, asset.decimals)
+        await self._validate_token_contract(
+            token_contract,
+            asset.decimals,
+            asset.symbol,
+        )
         recipient_topic = "0x" + recipient[2:].lower().rjust(64, "0")
         result = await self.rpc.call(
             "eth_getLogs",
@@ -548,7 +559,11 @@ class EthereumMainnetProvider:
             raise EthereumMainnetDataError(
                 "Ethereum token contract is not explicitly configured"
             )
-        await self._validate_token_contract(normalized_contract, route.decimals)
+        await self._validate_token_contract(
+            normalized_contract,
+            route.decimals,
+            route.symbol,
+        )
         receipt = await self.get_receipt(transaction_hash)
         if receipt is None or self._quantity(
             receipt.get("status"),
@@ -730,6 +745,7 @@ class EthereumMainnetProvider:
             await self._validate_token_contract(
                 contract,
                 registered_asset.decimals,
+                registered_asset.symbol,
             )
             value_wei = 0
             data = (
@@ -835,6 +851,7 @@ class EthereumMainnetProvider:
         self,
         contract_address: str,
         expected_decimals: int,
+        expected_symbol: str,
     ) -> None:
         code = await self.rpc.call("eth_getCode", [contract_address, "latest"])
         if not isinstance(code, str) or not code.startswith("0x"):
@@ -851,6 +868,20 @@ class EthereumMainnetProvider:
         if decimals != expected_decimals:
             raise EthereumMainnetDataError(
                 "Token contract decimals do not match the configured asset"
+            )
+        symbol_result = await self.rpc.call(
+            "eth_call",
+            [{"to": contract_address, "data": "0x95d89b41"}, "latest"],
+        )
+        try:
+            symbol = decode_erc20_symbol(symbol_result)
+        except ValueError as exc:
+            raise EthereumMainnetDataError(
+                "Token contract returned invalid symbol metadata"
+            ) from exc
+        if symbol.casefold() != expected_symbol.casefold():
+            raise EthereumMainnetDataError(
+                "Token contract symbol does not match the configured asset"
             )
 
     @staticmethod

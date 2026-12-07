@@ -12,6 +12,7 @@ from app.blockchain.adapters.ethereum_mainnet import (
     EthereumMainnetDataError,
     EthereumMainnetProvider,
 )
+from app.blockchain.adapters.evm_token_metadata import decode_erc20_symbol
 from app.blockchain.adapters.mainnet_readonly_rpc import (
     MainnetReadOnlyRpcPool,
     MainnetRpcError,
@@ -26,6 +27,17 @@ _CONTRACT = "0x" + "11" * 20
 
 def _word(value: int) -> str:
     return "0x" + format(value, "064x")
+
+
+def _abi_string(value: str) -> str:
+    encoded = value.encode("ascii")
+    padded = encoded + b"\x00" * ((-len(encoded)) % 32)
+    return (
+        "0x"
+        + (32).to_bytes(32, "big").hex()
+        + len(encoded).to_bytes(32, "big").hex()
+        + padded.hex()
+    )
 
 
 def _rpc_response(request: httpx.Request, result: object) -> httpx.Response:
@@ -116,6 +128,8 @@ def test_erc20_balance_requires_code_and_expected_decimals() -> None:
             call_data.append(call["data"])
             if call["data"] == "0x313ce567":
                 return _rpc_response(request, _word(6))
+            if call["data"] == "0x95d89b41":
+                return _rpc_response(request, _abi_string("USDT"))
             return _rpc_response(request, _word(1_234_567))
         raise AssertionError(f"Unexpected RPC method: {method}")
 
@@ -127,8 +141,50 @@ def test_erc20_balance_requires_code_and_expected_decimals() -> None:
     assert amount == 1_234_567
     assert call_data == [
         "0x313ce567",
+        "0x95d89b41",
         "0x70a08231" + _OWNER[2:].rjust(64, "0"),
     ]
+
+
+def test_erc20_balance_rejects_contract_with_unexpected_symbol() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDT_CONTRACT=_CONTRACT,
+    )
+    usdt = next(
+        asset for asset in assets_for_network("ethereum", settings)
+        if asset.symbol == "USDT"
+    )
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        calls.append(method)
+        if method == "eth_chainId":
+            return _rpc_response(request, "0x1")
+        if method == "eth_getCode":
+            return _rpc_response(request, "0x6000")
+        if method == "eth_call":
+            call_data = payload["params"][0]["data"]
+            if call_data == "0x313ce567":
+                return _rpc_response(request, _word(6))
+            if call_data == "0x95d89b41":
+                return _rpc_response(request, _abi_string("NOT-USDT"))
+            raise AssertionError(f"Unexpected token call: {call_data}")
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    with pytest.raises(EthereumMainnetDataError, match="symbol"):
+        asyncio.run(_provider(handler, settings).get_asset_balance(_OWNER, usdt))
+    assert "eth_getBalance" not in calls
+
+
+def test_erc20_symbol_decoder_supports_dynamic_and_bytes32_metadata() -> None:
+    bytes32_symbol = "0x" + b"USDT".ljust(32, b"\x00").hex()
+
+    assert decode_erc20_symbol(_abi_string("USDT")) == "USDT"
+    assert decode_erc20_symbol(bytes32_symbol) == "USDT"
 
 
 def test_unconfigured_asset_and_wrong_token_decimals_fail_closed() -> None:
@@ -296,6 +352,66 @@ def test_legacy_gas_price_fallback_handles_unsupported_priority_fee_rpc() -> Non
     assert quote.maximum_fee_wei == 21_000_000
 
 
+@pytest.mark.parametrize(
+    (
+        "network_key",
+        "chain_id",
+        "native_symbol",
+        "fee_model",
+        "expected_max_fee",
+    ),
+    (
+        ("bsc", "0x38", "BNB", "legacy", 1_000),
+        ("polygon", "0x89", "POL", "eip1559", 205),
+    ),
+)
+def test_bsc_and_polygon_fee_estimation_uses_chain_specific_identity_and_model(
+    network_key: str,
+    chain_id: str,
+    native_symbol: str,
+    fee_model: str,
+    expected_max_fee: int,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "eth_chainId":
+            return _rpc_response(request, chain_id)
+        if method == "eth_estimateGas":
+            return _rpc_response(request, "0x5208")
+        if method == "eth_getBlockByNumber":
+            block = {
+                "number": "0x20",
+                "hash": "0x" + "cc" * 32,
+            }
+            if network_key == "polygon":
+                block["baseFeePerGas"] = "0x64"
+            return _rpc_response(request, block)
+        if method == "eth_maxPriorityFeePerGas":
+            return _rpc_response(request, "0x5")
+        if method == "eth_gasPrice":
+            return _rpc_response(request, "0x3e8")
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    asset = next(
+        asset
+        for asset in assets_for_network(network_key)
+        if asset.symbol == native_symbol
+    )
+    estimate = asyncio.run(
+        _provider(handler, network_key=network_key).estimate_transfer_fee(
+            from_address=_OWNER,
+            to_address=_RECIPIENT,
+            amount_base_units=1,
+            asset=asset,
+        )
+    )
+
+    assert estimate.fee_model == fee_model
+    assert estimate.max_fee_per_gas_wei == expected_max_fee
+    assert estimate.maximum_fee_wei == 21_000 * expected_max_fee
+
+
 def test_erc20_transfer_fee_validates_contract_and_encodes_transfer() -> None:
     settings = Settings(
         _env_file=None,
@@ -320,8 +436,12 @@ def test_erc20_transfer_fee_validates_contract_and_encodes_transfer() -> None:
         if method == "eth_getCode":
             return _rpc_response(request, "0x6000")
         if method == "eth_call":
-            assert payload["params"][0]["data"] == "0x313ce567"
-            return _rpc_response(request, _word(6))
+            call_data = payload["params"][0]["data"]
+            if call_data == "0x313ce567":
+                return _rpc_response(request, _word(6))
+            if call_data == "0x95d89b41":
+                return _rpc_response(request, _abi_string("USDT"))
+            raise AssertionError(f"Unexpected token call: {call_data}")
         if method == "eth_estimateGas":
             call = payload["params"][0]
             assert call["to"] == _CONTRACT
@@ -560,7 +680,12 @@ def test_erc20_deposit_scan_filters_and_validates_transfer_logs() -> None:
         if method == "eth_getCode":
             return _rpc_response(request, "0x6000")
         if method == "eth_call":
-            return _rpc_response(request, _word(6))
+            call_data = payload["params"][0]["data"]
+            if call_data == "0x313ce567":
+                return _rpc_response(request, _word(6))
+            if call_data == "0x95d89b41":
+                return _rpc_response(request, _abi_string("USDT"))
+            raise AssertionError(f"Unexpected token call: {call_data}")
         if method == "eth_getLogs":
             log_filter = payload["params"][0]
             assert log_filter == {
@@ -613,6 +738,8 @@ def test_erc20_deposit_scan_filters_and_validates_transfer_logs() -> None:
         "eth_chainId",
         "eth_call",
         "eth_chainId",
+        "eth_call",
+        "eth_chainId",
         "eth_getLogs",
     ]
 
@@ -638,7 +765,12 @@ def test_token_deposit_confirmation_matches_persisted_receipt_log() -> None:
         if payload["method"] == "eth_getCode":
             return _rpc_response(request, "0x6000")
         if payload["method"] == "eth_call":
-            return _rpc_response(request, _word(6))
+            call_data = payload["params"][0]["data"]
+            if call_data == "0x313ce567":
+                return _rpc_response(request, _word(6))
+            if call_data == "0x95d89b41":
+                return _rpc_response(request, _abi_string("USDT"))
+            raise AssertionError(f"Unexpected token call: {call_data}")
         if payload["method"] == "eth_getTransactionReceipt":
             return _rpc_response(
                 request,
@@ -818,6 +950,7 @@ def test_configured_mainnet_token_balance_validates_chain_and_decimals(
         TELEGRAM_BOT_TOKEN="123456789:test",
         **{contract_setting: _CONTRACT},
     )
+    symbol = "USDT" if network_key == "bsc" else "USDC"
 
     async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
@@ -827,13 +960,15 @@ def test_configured_mainnet_token_balance_validates_chain_and_decimals(
         if method == "eth_getCode":
             return _rpc_response(request, "0x60006000")
         if method == "eth_call":
-            if payload["params"][0]["data"] == "0x313ce567":
+            call_data = payload["params"][0]["data"]
+            if call_data == "0x313ce567":
                 return _rpc_response(request, _word(decimals))
+            if call_data == "0x95d89b41":
+                return _rpc_response(request, _abi_string(symbol))
             return _rpc_response(request, _word(123))
         raise AssertionError(f"Unexpected RPC method: {method}")
 
     provider = _provider(handler, settings, network_key=network_key)
-    symbol = "USDT" if network_key == "bsc" else "USDC"
     route = next(
         asset
         for asset in assets_for_network(network_key, settings)

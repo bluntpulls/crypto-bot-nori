@@ -195,6 +195,73 @@ def test_wallet_routes_omit_tokens_without_a_real_contract() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("network_key", "rpc_key", "chain_id", "native_symbol", "token_decimals"),
+    [
+        ("bsc_mainnet", "bsc", 56, "BNB", 18),
+        ("polygon_mainnet", "polygon", 137, "POL", 6),
+    ],
+)
+def test_mainnet_wallet_routes_use_mainnet_rpc_and_configured_asset_identity(
+    network_key: str,
+    rpc_key: str,
+    chain_id: int,
+    native_symbol: str,
+    token_decimals: int,
+) -> None:
+    contract = "0x" + "1" * 40
+    native = _token(chain_id, native_symbol)
+    usdt = _token(
+        chain_id + 1,
+        "USDT",
+        AssetKind.ERC20,
+        contract=contract,
+        decimals=token_decimals,
+    )
+    network = SimpleNamespace(
+        id=chain_id,
+        key=network_key,
+        name=network_key,
+        network_family="evm",
+        chain_id=chain_id,
+        native_symbol=native_symbol,
+        is_testnet=False,
+        is_active=True,
+        tokens=[native, usdt],
+    )
+    adapter = MagicMock()
+    adapter.get_balance = AsyncMock()
+    adapter.get_token_balance = AsyncMock()
+    adapter.estimate_fee = AsyncMock()
+    adapter.send_transaction = AsyncMock()
+    adapter.validate_address = MagicMock(side_effect=lambda address: address)
+    adapters = MagicMock()
+    adapters.get.return_value = adapter
+    settings = SimpleNamespace(
+        is_testnet=False,
+        mainnet_rpc_urls_for=MagicMock(
+            return_value=("https://rpc.example",)
+        ),
+        rpc_for=MagicMock(side_effect=AssertionError("testnet RPC used")),
+        ethereum_mainnet_usdt_contract="",
+        ethereum_mainnet_usdc_contract="",
+        bsc_mainnet_usdt_contract=contract if rpc_key == "bsc" else "",
+        bsc_mainnet_usdc_contract="",
+        polygon_mainnet_usdt_contract=contract if rpc_key == "polygon" else "",
+        polygon_mainnet_usdc_contract="",
+    )
+
+    routes = available_wallet_routes([network], settings, adapters)
+
+    assert [(route.key, token.symbol) for route, token in routes] == [
+        (network_key, native_symbol),
+        (network_key, "USDT"),
+    ]
+    settings.mainnet_rpc_urls_for.assert_called_once_with(rpc_key)
+    settings.rpc_for.assert_not_called()
+    adapters.get.assert_called_once_with(network_key, chain_id, native_symbol)
+
+
 def test_wallet_routes_include_shasta_native_trx_but_not_tron_mainnet() -> None:
     native_trx = _token(21, "TRX", decimals=6)
     testnet_trc20_usdt = _token(
