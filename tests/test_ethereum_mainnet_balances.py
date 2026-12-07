@@ -58,14 +58,20 @@ class _MainnetProvider:
         return 10**asset.decimals
 
 
-def _service(settings: Settings) -> BalanceService:
+def _service(
+    settings: Settings,
+    *,
+    network_key: str = "ethereum",
+    chain_id: int = 11155111,
+    is_testnet: bool = True,
+) -> BalanceService:
     network = SimpleNamespace(
         id=1,
-        key="ethereum",
+        key=network_key,
         network_family="evm",
-        chain_id=11155111,
-        is_testnet=True,
-        name="Ethereum Sepolia",
+        chain_id=chain_id,
+        is_testnet=is_testnet,
+        name="Ethereum Mainnet" if not is_testnet else "Ethereum Sepolia",
     )
     service = BalanceService(
         _Session(network),  # type: ignore[arg-type]
@@ -102,6 +108,34 @@ def test_shared_balance_service_returns_mainnet_balances_separately() -> None:
     assert all(line.network_name == "Ethereum Mainnet" for line in lines)
     assert all(line.amount == 1 for line in lines)
     assert all(line.usd is not None for line in lines)
+
+
+def test_mainnet_network_record_uses_mainnet_balance_provider() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDT_CONTRACT="0x" + "11" * 20,
+        ETHEREUM_MAINNET_USDC_CONTRACT="0x" + "22" * 20,
+    )
+    service = _service(
+        settings,
+        network_key="ethereum_mainnet",
+        chain_id=1,
+        is_testnet=False,
+    )
+    wallet = SimpleNamespace(
+        network_id=None,
+        asset_token_id=None,
+        addresses=[SimpleNamespace(network_id=1, address=_ADDRESS)],
+    )
+
+    lines = asyncio.run(service._ethereum_mainnet_lines(wallet))  # type: ignore[arg-type]
+
+    assert {(line.network_key, line.symbol) for line in lines} == {
+        ("ethereum_mainnet", "ETH"),
+        ("ethereum_mainnet", "USDT"),
+        ("ethereum_mainnet", "USDC"),
+    }
 
 
 def test_unconfigured_mainnet_rpc_does_not_make_mainnet_requests() -> None:

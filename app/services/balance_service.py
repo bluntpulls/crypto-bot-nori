@@ -184,11 +184,17 @@ class BalanceService:
             network = network_by_id.get(address.network_id)
             if (
                 network is None
-                or network.key != "ethereum"
+                or network.key not in {"ethereum", "ethereum_mainnet"}
                 or network.network_family != "evm"
             ):
                 continue
-            if network.is_testnet:
+            if network.key == "ethereum_mainnet":
+                if (
+                    network.is_testnet
+                    or network.chain_id != EVM_MAINNET_CHAIN_IDS["ethereum"]
+                ):
+                    continue
+            elif network.is_testnet:
                 if network.chain_id != TESTNET_CHAIN_IDS["ethereum"]:
                     continue
             elif network.chain_id != EVM_MAINNET_CHAIN_IDS["ethereum"]:
