@@ -1205,7 +1205,7 @@ async def _operator_approve(
     quote_id: UUID,
     idempotency_key: str,
 ) -> TronWithdrawalIntent:
-    settings = get_settings()
+    settings = get_settings().model_copy(update={"network_mode": "mainnet"})
     result = await ReviewedWithdrawalService(
         session,
         settings,
@@ -2077,6 +2077,7 @@ async def test_postgres_definitive_failure_releases_reservation_once(
             operation_id=intent.operation_id,
             evidence_hash="c" * 64,
             actor="isolated-idempotency-test",
+            actual_fee_sun=0,
         )
 
     async with withdrawal_sessions() as session:
