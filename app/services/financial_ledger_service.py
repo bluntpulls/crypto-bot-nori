@@ -1348,6 +1348,7 @@ class FinancialLedgerService:
                     )
                 if (
                     broadcast_attempted
+                    and not succeeded
                     and (
                         transaction is None
                         or transaction.status != TxStatus.FAILED

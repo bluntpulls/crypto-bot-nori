@@ -3914,6 +3914,7 @@ async def test_ethereum_mainnet_withdrawal_settlement_accounts_for_actual_gas(
         )
         session.add(operation)
         await session.flush()
+        operation_id = operation.id
 
         wallet_account = await ledger._get_or_create_account(
             account_type="customer_wallet",
@@ -4028,7 +4029,7 @@ async def test_ethereum_mainnet_withdrawal_settlement_accounts_for_actual_gas(
             select(func.count())
             .select_from(FinancialJournal)
             .where(
-                FinancialJournal.operation_id == operation.id,
+                FinancialJournal.operation_id == operation_id,
                 FinancialJournal.journal_type.in_(
                     ("withdrawal_settlement", "withdrawal_release")
                 ),

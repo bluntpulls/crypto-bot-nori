@@ -377,11 +377,14 @@ async def _seed_withdrawal(
         quote_id=quote.id,
         operation_type="withdrawal",
         idempotency_key=f"recovery-operation-{suffix}",
-        status=operation_status,
+        status="reserved",
         review_status="approved",
     )
     session.add(operation)
     await session.flush()
+    if operation_status != "reserved":
+        operation.status = operation_status
+        await session.flush()
     reserved_account = await ledger._get_or_create_account(
         account_type="customer_reserved",
         wallet_id=wallet.id,
