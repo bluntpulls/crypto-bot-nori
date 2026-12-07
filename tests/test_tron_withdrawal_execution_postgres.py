@@ -22,7 +22,11 @@ from app.blockchain.adapters.tron_mainnet_readonly import (
     TronTransactionInfo,
 )
 from app.core.config import get_settings
-from app.core.tron_mainnet import TRON_MAINNET_USDT_CONTRACT
+from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+    TRON_MAINNET_NATIVE_EVENT_MARKER,
+    TRON_MAINNET_USDT_CONTRACT,
+)
 from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC, TronTransferEvent
 from app.database.enums import WalletMode
 from app.database.models import (
@@ -357,11 +361,22 @@ async def _create_race_withdrawals(
                 )
                 session.add(trx_clearing_account)
             session.add(trx_wallet_account)
+            trx_observation = _opening_deposit_observation(
+                network_id=network.id,
+                token=trx,
+                wallet_address_id=wallet_address.id,
+                recipient_address=wallet_address_value,
+                suffix=suffix,
+                amount_base_units=1_000_000,
+                now=now,
+            )
+            session.add(trx_observation)
             await session.flush()
             await FinancialLedgerService(session)._post_journal(
                 operation_id=None,
                 journal_type="deposit",
-                idempotency_key=f"race-opening-trx:{observation.id}",
+                idempotency_key=f"race-opening-trx:{trx_observation.id}",
+                deposit_observation_id=trx_observation.id,
                 postings=(
                     (trx_clearing_account.id, "debit", Decimal("1")),
                     (trx_wallet_account.id, "credit", Decimal("1")),
@@ -617,6 +632,50 @@ def _successful_transfer_event(
     )
 
 
+def _opening_deposit_observation(
+    *,
+    network_id: int,
+    token: SupportedToken,
+    wallet_address_id: int,
+    recipient_address: str,
+    suffix: str,
+    amount_base_units: int,
+    now: datetime,
+) -> TronDepositObservation:
+    is_native = token.symbol == "TRX"
+    evidence = f"opening:{suffix}:{token.symbol}"
+    return TronDepositObservation(
+        network_id=network_id,
+        token_id=token.id,
+        wallet_address_id=wallet_address_id,
+        transaction_hash=hashlib.sha256(evidence.encode()).hexdigest(),
+        event_index=0,
+        token_contract_address=(
+            TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            if is_native
+            else TRON_MAINNET_USDT_CONTRACT
+        ),
+        event_topic=(
+            TRON_MAINNET_NATIVE_EVENT_MARKER
+            if is_native
+            else TRC20_TRANSFER_TOPIC
+        ),
+        block_number=100,
+        block_id=hashlib.sha256(f"block:{suffix}".encode()).hexdigest(),
+        sender_address=tron_address_from_private_key("04" * 32),
+        recipient_address=recipient_address,
+        amount_base_units=amount_base_units,
+        token_decimals=token.decimals,
+        state="CREDITED",
+        confirmations=20,
+        solidified_block_number=120,
+        provider_agreement=True,
+        evidence_hash=hashlib.sha256(evidence.encode()).hexdigest(),
+        confirmed_at=now,
+        credited_at=now,
+    )
+
+
 async def _create_signed_intent(
     sessions: async_sessionmaker[AsyncSession],
     *,
@@ -663,14 +722,14 @@ async def _create_signed_intent(
             session.add_all([user, wallet])
             await session.flush()
             address = tron_address_from_private_key(suffix.rjust(64, "0"))
-            session.add(
-                WalletAddress(
-                    wallet_id=wallet.id,
-                    network_id=network.id,
-                    address=address,
-                    last_scanned_block=0,
-                )
+            wallet_address = WalletAddress(
+                wallet_id=wallet.id,
+                network_id=network.id,
+                address=address,
+                last_scanned_block=0,
             )
+            session.add(wallet_address)
+            await session.flush()
             now = datetime.now(UTC)
             confirmed_at = (
                 now - timedelta(minutes=2)
@@ -803,12 +862,32 @@ async def _create_signed_intent(
                     trx_reserved_account,
                 ]
             )
+            usdt_opening_deposit = _opening_deposit_observation(
+                network_id=network.id,
+                token=usdt,
+                wallet_address_id=wallet_address.id,
+                recipient_address=address,
+                suffix=suffix,
+                amount_base_units=60_000_000,
+                now=now,
+            )
+            trx_opening_deposit = _opening_deposit_observation(
+                network_id=network.id,
+                token=trx,
+                wallet_address_id=wallet_address.id,
+                recipient_address=address,
+                suffix=suffix,
+                amount_base_units=1_000_000,
+                now=now,
+            )
+            session.add_all([usdt_opening_deposit, trx_opening_deposit])
             await session.flush()
             ledger = FinancialLedgerService(session)
             await ledger._post_journal(
                 operation_id=None,
                 journal_type="deposit",
                 idempotency_key=f"withdrawal-opening-usdt:{suffix}",
+                deposit_observation_id=usdt_opening_deposit.id,
                 postings=(
                     (usdt_clearing_account.id, "debit", Decimal("60")),
                     (wallet_account.id, "credit", Decimal("60")),
@@ -818,6 +897,7 @@ async def _create_signed_intent(
                 operation_id=None,
                 journal_type="deposit",
                 idempotency_key=f"withdrawal-opening-trx:{suffix}",
+                deposit_observation_id=trx_opening_deposit.id,
                 postings=(
                     (trx_clearing_account.id, "debit", Decimal("1")),
                     (trx_wallet_account.id, "credit", Decimal("1")),
