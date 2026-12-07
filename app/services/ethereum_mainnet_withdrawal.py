@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from web3 import Web3
 
@@ -218,6 +218,41 @@ class EthereumMainnetWithdrawalBroadcaster:
             quote_id=quote.id,
         )
         await adapter.verify_network_identity()
+        locked_network = await self.session.scalar(
+            select(SupportedNetwork)
+            .where(SupportedNetwork.id == network.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if (
+            locked_network is None
+            or locked_network.key != "ethereum_mainnet"
+            or locked_network.network_family != "evm"
+            or locked_network.chain_id != 1
+            or locked_network.is_testnet
+            or not locked_network.is_active
+        ):
+            raise FinancialLedgerConflict(
+                "Ethereum Mainnet network is no longer executable"
+            )
+        unresolved_sender_execution = await self.session.scalar(
+            select(EthereumWithdrawalExecution.id)
+            .where(
+                EthereumWithdrawalExecution.network_id == network.id,
+                EthereumWithdrawalExecution.operation_id != operation.id,
+                func.lower(EthereumWithdrawalExecution.sender_address)
+                == sender.lower(),
+                EthereumWithdrawalExecution.recovery_status.not_in(
+                    ("confirmed", "failed")
+                ),
+            )
+            .limit(1)
+            .with_for_update()
+        )
+        if unresolved_sender_execution is not None:
+            raise FinancialLedgerConflict(
+                "Another Ethereum Mainnet withdrawal for this sender is unresolved"
+            )
 
         execution = await self.session.scalar(
             select(EthereumWithdrawalExecution)

@@ -296,6 +296,25 @@ async def test_panel_transaction_feed_includes_wallet_fees_and_operation_state()
     assert fields["Ethereum recovery state"] == "broadcast_uncertain"
     assert fields["Ethereum recovery details"] == "Reconcile by sender and nonce"
 
+    operation.status = "reserved"
+    execution.recovery_status = "signing"
+    [signing_row] = await _transactions(session, "", "", 10)
+    assert signing_row["status"] == "signing"
+
+    execution.recovery_status = "pending"
+    tx.status = "pending"
+    [broadcast_row] = await _transactions(session, "", "", 10)
+    assert broadcast_row["status"] == "broadcast"
+
+    tx.status = "confirming"
+    [confirming_row] = await _transactions(session, "", "", 10)
+    assert confirming_row["status"] == "confirming"
+
+    execution.recovery_status = "confirmed"
+    tx.status = "confirmed"
+    [confirmed_row] = await _transactions(session, "", "", 10)
+    assert confirmed_row["status"] == "confirmed"
+
 
 @pytest.mark.asyncio
 async def test_panel_withdrawal_feed_includes_unbroadcast_reviewed_quote() -> None:
@@ -353,6 +372,7 @@ async def test_panel_withdrawal_feed_includes_unbroadcast_reviewed_quote() -> No
     assert fields["Комиссия платформы"] == "0.2 USDT (≈ $0.2)"
     assert fields["Оценка комиссии сети"] == "0.001 ETH (≈ $2)"
     assert fields["Максимальная комиссия сети"] == "0.002 ETH"
+    assert fields["Получатель"] == "destination"
 
 
 def test_panel_routes_load_require_auth_and_logout() -> None:

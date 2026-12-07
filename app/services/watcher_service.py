@@ -628,7 +628,12 @@ class WatcherService:
                         SupportedNetwork.is_testnet.is_(True),
                         and_(
                             SupportedNetwork.key == "ethereum_mainnet",
-                            Transaction.direction == TxDirection.DEPOSIT,
+                            Transaction.direction.in_(
+                                (
+                                    TxDirection.DEPOSIT,
+                                    TxDirection.WITHDRAWAL,
+                                )
+                            ),
                         ),
                     ),
                     Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
@@ -990,22 +995,38 @@ class WatcherService:
             canonical_hash = canonical_hash.lower()
             if old_hash == canonical_hash:
                 continue
-            if deposit.ledger_state == "credited":
+            if (
+                network.key == "ethereum_mainnet"
+                and deposit.ledger_state in {"credited", "review_required"}
+            ):
                 ledger = FinancialLedgerService(session)
                 try:
-                    if network.key == "ethereum_mainnet":
-                        await ledger.reverse_ethereum_mainnet_deposit(
-                            deposit.id,
-                            old_block_hash=old_hash,
-                            canonical_block_hash=canonical_hash,
-                        )
-                    else:
-                        await ledger.reverse_testnet_deposit(
-                            deposit.id,
-                            settings=self.settings,
-                            old_block_hash=old_hash,
-                            canonical_block_hash=canonical_hash,
-                        )
+                    await ledger.reverse_ethereum_mainnet_deposit(
+                        deposit.id,
+                        old_block_hash=old_hash,
+                        canonical_block_hash=canonical_hash,
+                    )
+                except FinancialLedgerConflict as exc:
+                    deposit.ledger_state = "review_required"
+                    deposit.credit_error_code = "reorg_reversal_requires_review"
+                    transaction.error_message = (
+                        "Ethereum Mainnet deposit reorg requires ledger review"
+                    )
+                    logger.warning(
+                        "ethereum_mainnet_deposit_reversal_requires_review",
+                        deposit_id=deposit.id,
+                        error=str(exc),
+                    )
+                    continue
+            elif deposit.ledger_state == "credited":
+                ledger = FinancialLedgerService(session)
+                try:
+                    await ledger.reverse_testnet_deposit(
+                        deposit.id,
+                        settings=self.settings,
+                        old_block_hash=old_hash,
+                        canonical_block_hash=canonical_hash,
+                    )
                 except FinancialExecutionDisabledError:
                     logger.warning(
                         "deposit_reorg_reversal_disabled",
@@ -1019,11 +1040,12 @@ class WatcherService:
                 transaction.status = TxStatus.FAILED
                 transaction.confirmations = 0
                 transaction.error_message = (
-                    "Deposit block was removed by a testnet reorganization"
+                    f"Deposit block was removed by a {network.key} reorganization"
                 )
             logger.warning(
-                "testnet_deposit_reorg_detected",
+                "deposit_reorg_detected",
                 deposit_id=deposit.id,
+                network=network.key,
                 tx_hash=transaction.tx_hash,
                 old_block_hash=old_hash,
                 canonical_block_hash=canonical_hash,

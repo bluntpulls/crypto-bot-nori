@@ -219,15 +219,27 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
 
 
 @pytest.mark.asyncio
-async def test_miniapp_history_shows_uncertain_status_for_existing_transaction(
+@pytest.mark.parametrize(
+    ("recovery_status", "transaction_status", "expected_status"),
+    [
+        ("broadcast_uncertain", "pending", "uncertain"),
+        ("signing", "pending", "signing"),
+        ("pending", "pending", "broadcast"),
+        ("pending", "confirming", "confirming"),
+    ],
+)
+async def test_miniapp_history_projects_withdrawal_execution_status(
     monkeypatch: pytest.MonkeyPatch,
     miniapp_check_route_dependencies: SimpleNamespace,
+    recovery_status: str,
+    transaction_status: str,
+    expected_status: str,
 ) -> None:
     dependencies = miniapp_check_route_dependencies
     created_at = datetime.now(timezone.utc)
     operation = SimpleNamespace(
         review_status="approved",
-        status="uncertain",
+        status="reserved",
         created_at=created_at,
     )
     quote = SimpleNamespace(
@@ -246,7 +258,7 @@ async def test_miniapp_history_shows_uncertain_status_for_existing_transaction(
         direction=SimpleNamespace(value="withdrawal"),
         amount="40",
         asset_symbol="USDT",
-        status=SimpleNamespace(value="pending"),
+        status=SimpleNamespace(value=transaction_status),
         tx_hash="0xuncertain",
         created_at=created_at,
         fee_amount=None,
@@ -264,7 +276,11 @@ async def test_miniapp_history_shows_uncertain_status_for_existing_transaction(
         "list_for_user",
         list_transactions,
     )
-    dependencies.session.scalars.side_effect = [[], [], []]
+    execution = SimpleNamespace(
+        transaction_id=transaction.id,
+        recovery_status=recovery_status,
+    )
+    dependencies.session.scalars.side_effect = [[], [execution], []]
     dependencies.session.execute.side_effect = [
         [(operation, quote, network, token, transaction, wallet)],
         [],
@@ -279,7 +295,7 @@ async def test_miniapp_history_shows_uncertain_status_for_existing_transaction(
             "direction": "withdrawal",
             "amount": "40",
             "symbol": "USDT",
-            "status": "uncertain",
+            "status": expected_status,
             "ref": "0xuncertain",
             "transaction_id": 99,
             "quote_id": "quote-uncertain",

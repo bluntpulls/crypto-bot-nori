@@ -10,12 +10,14 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import NullPool
 
 from app.blockchain.adapters.base import BroadcastResult
@@ -48,6 +50,7 @@ from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
 )
+from app.services.watcher_service import WatcherService
 
 
 @pytest.fixture
@@ -197,6 +200,87 @@ class StaticBroadcastAdapter:
         return BroadcastResult(tx_hash=self.tx_hash)
 
 
+class StaticMainnetWatcherProvider:
+    rpc_url = "https://rpc.invalid"
+
+    def __init__(self) -> None:
+        self.latest_block = 302
+        self.native_event: dict[str, object] | None = None
+        self.transaction_info: SimpleNamespace | None = None
+        self.canonical_hashes: dict[int, str] = {}
+
+    async def verify_network_identity(self) -> None:
+        return None
+
+    async def get_latest_block(self) -> int:
+        return self.latest_block
+
+    async def get_native_incoming(
+        self,
+        address: str,
+        start_block: int,
+        end_block: int,
+    ) -> list[dict[str, object]]:
+        assert address.startswith("0x")
+        event = self.native_event
+        if (
+            event is None
+            or not start_block <= int(event["block_number"]) <= end_block
+        ):
+            return []
+        return [event]
+
+    async def get_token_transfers(
+        self,
+        address: str,
+        contract_address: str,
+        start_block: int,
+        end_block: int,
+    ) -> list[dict[str, object]]:
+        assert address.startswith("0x")
+        assert contract_address.startswith("0x")
+        assert start_block <= end_block
+        return []
+
+    @staticmethod
+    def validate_address(address: str) -> str:
+        return address.lower()
+
+    async def verify_native_transfer_event(
+        self,
+        *,
+        transaction_hash: str,
+        recipient: str,
+        amount_wei: int,
+        expected_block_hash: str | None,
+    ) -> bool:
+        event = self.native_event
+        return (
+            event is not None
+            and transaction_hash == event["tx_hash"]
+            and recipient.lower() == str(event["to"]).lower()
+            and amount_wei == event["value_wei"]
+            and expected_block_hash == event["block_hash"]
+        )
+
+    async def get_transaction_info(self, _transaction_hash: str) -> SimpleNamespace:
+        assert _transaction_hash.startswith("0x")
+        assert self.transaction_info is not None
+        return self.transaction_info
+
+    async def get_block_hash(self, block_number: int) -> str:
+        return self.canonical_hashes.get(block_number, "a" * 64)
+
+
+class StaticAdapterRegistry:
+    def __init__(self, adapter: StaticRecoveryAdapter) -> None:
+        self.adapter = adapter
+
+    def get(self, *args: object) -> StaticRecoveryAdapter:
+        assert len(args) == 3
+        return self.adapter
+
+
 class StaticWalletService:
     @staticmethod
     def validate_wallet_route(
@@ -344,6 +428,9 @@ async def _seed_withdrawal(
             (wallet_account.id, "credit", Decimal("0.25")),
         ),
     )
+    deposit.ledger_state = "credited"
+    deposit.credited_at = now
+    await session.flush()
     quote = TransferQuote(
         user_id=user.id,
         wallet_id=wallet.id,
@@ -363,7 +450,7 @@ async def _seed_withdrawal(
         estimated_network_fee_usd=Decimal("3"),
         maximum_network_fee=Decimal("0.003"),
         maximum_network_fee_usd=Decimal("9"),
-        price_provenance={},
+        price_provenance={"prices": {"network_fee": {"price_usd": "3000"}}},
         policy_version="test",
         request_fingerprint="0" * 64,
         status="confirmed",
@@ -452,10 +539,133 @@ async def _seed_withdrawal(
         operation=operation,
         transaction=transaction,
         execution=execution,
+        deposit=deposit,
+        address=address,
         reserved_account=reserved_account,
         sender=sender,
         recipient=recipient,
         signed_hash=signed_hash,
+    )
+
+
+async def _seed_additional_broadcast_intent(
+    session: AsyncSession,
+    existing: SimpleNamespace,
+) -> SimpleNamespace:
+    suffix = uuid4().hex
+    now = datetime.now(UTC)
+    quote = TransferQuote(
+        user_id=existing.user.id,
+        wallet_id=existing.wallet.id,
+        operation_type="withdrawal",
+        network_id=existing.network.id,
+        asset_token_id=existing.eth.id,
+        recipient_address="0x" + "3" * 40,
+        amount=Decimal("0.02"),
+        recipient_amount=Decimal("0.02"),
+        amount_usd=Decimal("60"),
+        idempotency_key=f"parallel-quote-{suffix}",
+        fee_token_id=existing.quote.fee_token_id,
+        platform_fee_amount=Decimal("0"),
+        platform_fee_usd=Decimal("0"),
+        network_fee_token_id=existing.eth.id,
+        estimated_network_fee=Decimal("0.001"),
+        estimated_network_fee_usd=Decimal("3"),
+        maximum_network_fee=Decimal("0.003"),
+        maximum_network_fee_usd=Decimal("9"),
+        price_provenance={"prices": {"network_fee": {"price_usd": "3000"}}},
+        policy_version="test",
+        request_fingerprint="1" * 64,
+        status="confirmed",
+        expires_at=now + timedelta(minutes=5),
+        created_at=now,
+        confirmed_at=now,
+    )
+    session.add(quote)
+    await session.flush()
+    operation = FinancialOperation(
+        quote_id=quote.id,
+        operation_type="withdrawal",
+        idempotency_key=f"parallel-operation-{suffix}",
+        status="reserved",
+        review_status="approved",
+    )
+    session.add(operation)
+    await session.flush()
+    ledger = FinancialLedgerService(session)
+    wallet_account = await ledger._get_or_create_account(
+        account_type="customer_wallet",
+        wallet_id=existing.wallet.id,
+        network_id=existing.network.id,
+        asset_token_id=existing.eth.id,
+    )
+    reserved_account = await ledger._get_or_create_account(
+        account_type="customer_reserved",
+        wallet_id=existing.wallet.id,
+        network_id=existing.network.id,
+        asset_token_id=existing.eth.id,
+    )
+    await ledger._post_journal(
+        operation_id=operation.id,
+        journal_type="withdrawal_reservation",
+        idempotency_key=f"parallel-reservation-{suffix}",
+        postings=(
+            (wallet_account.id, "debit", Decimal("0.023")),
+            (reserved_account.id, "credit", Decimal("0.023")),
+        ),
+    )
+    transaction = Transaction(
+        user_id=existing.user.id,
+        wallet_id=existing.wallet.id,
+        network_id=existing.network.id,
+        token_id=existing.eth.id,
+        direction=TxDirection.WITHDRAWAL,
+        status=TxStatus.PENDING,
+        amount=Decimal("0.02"),
+        amount_usd=Decimal("60"),
+        transfer_quote_id=quote.id,
+        service_fee_token_id=existing.quote.fee_token_id,
+        service_fee_amount=Decimal("0"),
+        service_fee_usd=Decimal("0"),
+        asset_symbol="ETH",
+        from_address=existing.sender,
+        to_address=quote.recipient_address,
+        idempotency_key=f"parallel-transaction-{suffix}",
+    )
+    session.add(transaction)
+    await session.flush()
+    execution = EthereumWithdrawalExecution(
+        operation_id=operation.id,
+        quote_id=quote.id,
+        transaction_id=transaction.id,
+        network_id=existing.network.id,
+        sender_address=existing.sender,
+        chain_id=1,
+        recovery_status="awaiting_signature",
+    )
+    session.add(execution)
+    session.add(
+        WithdrawalReviewDecision(
+            operation_id=operation.id,
+            action="approved",
+            actor="admin:integration-test",
+            idempotency_key=f"parallel-approval-{suffix}",
+            reason="Isolated concurrent withdrawal test",
+        )
+    )
+    await session.commit()
+    return SimpleNamespace(
+        network=existing.network,
+        eth=existing.eth,
+        user=existing.user,
+        wallet=existing.wallet,
+        quote=quote,
+        operation=operation,
+        transaction=transaction,
+        execution=execution,
+        reserved_account=reserved_account,
+        sender=existing.sender,
+        recipient=quote.recipient_address,
     )
 
 
@@ -504,6 +714,21 @@ async def _prepare_broadcast_intent(
     )
     await session.commit()
     return data
+
+
+def _watcher_for(
+    provider: StaticMainnetWatcherProvider,
+    recovery_adapter: StaticRecoveryAdapter,
+) -> WatcherService:
+    watcher = WatcherService.__new__(WatcherService)
+    watcher.settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+    )
+    watcher.adapters = StaticAdapterRegistry(recovery_adapter)  # type: ignore[assignment]
+    watcher._verified_evm_networks = set()
+    watcher._ethereum_mainnet_provider = provider
+    return watcher
 
 
 def _broadcaster_for(session: AsyncSession) -> EthereumMainnetWithdrawalBroadcaster:
@@ -835,4 +1060,249 @@ async def test_expired_unattempted_execution_releases_reservation(
         assert data.transaction.status == TxStatus.FAILED
         assert data.operation.status == "failed"
         assert await ledger._account_balance(data.reserved_account.id) == Decimal("0")
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_direct_broadcaster_serializes_different_withdrawals_for_one_sender(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_isolated_broadcast(monkeypatch)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    adapter = StaticBroadcastAdapter(
+        tx_hash="0x" + "f" * 64,
+        started=started,
+        release=release,
+    )
+    async with recovery_sessions() as first_session:
+        first = await _prepare_broadcast_intent(first_session)
+        second = await _seed_additional_broadcast_intent(first_session, first)
+        first_attempt = asyncio.create_task(_broadcast(first_session, first, adapter))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            async with recovery_sessions() as second_session:
+                with pytest.raises(
+                    FinancialLedgerConflict,
+                    match="Another Ethereum Mainnet withdrawal for this sender is unresolved",
+                ):
+                    await _broadcast(second_session, second, adapter)
+            assert adapter.calls == 1
+        finally:
+            release.set()
+        result = await asyncio.wait_for(first_attempt, timeout=10)
+        assert result.tx_hash == adapter.tx_hash
+        assert adapter.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_postgres_rejects_duplicate_active_sender_nonce(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    async with recovery_sessions() as session:
+        first = await _seed_withdrawal(session)
+        second = await _seed_additional_broadcast_intent(session, first)
+        with pytest.raises(IntegrityError):
+            async with session.begin_nested():
+                second.execution.nonce = 7
+                second.execution.signed_transaction_hash = "0x" + "c" * 64
+                second.execution.signer_id = "isolated-test-signer"
+                second.execution.recovery_status = "prepared"
+                await session.flush()
+        active_nonce_count = await session.scalar(
+            select(func.count())
+            .select_from(EthereumWithdrawalExecution)
+            .where(
+                EthereumWithdrawalExecution.network_id == first.network.id,
+                EthereumWithdrawalExecution.sender_address == first.sender,
+                EthereumWithdrawalExecution.nonce == 7,
+                EthereumWithdrawalExecution.recovery_status.in_(
+                    (
+                        "prepared",
+                        "broadcast_uncertain",
+                        "pending",
+                        "replaced",
+                        "dropped",
+                        "manual_review",
+                    )
+                ),
+            )
+        )
+        assert active_nonce_count == 1
+
+
+@pytest.mark.asyncio
+async def test_watcher_confirms_and_settles_mainnet_withdrawal_after_restart(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    async with recovery_sessions() as session:
+        data = await _seed_withdrawal(session)
+        data.network.confirmations = 1
+        provider = StaticMainnetWatcherProvider()
+        provider.transaction_info = SimpleNamespace(
+            status="success",
+            confirmations=1,
+            block_number=501,
+            block_hash="b" * 64,
+            network_fee=Decimal("0.001"),
+            finalized=False,
+        )
+        recovery_adapter = _adapter_for(
+            data,
+            _observation(
+                original={
+                    "hash": bytes.fromhex(data.signed_hash[2:]),
+                    "from": data.sender,
+                    "nonce": 7,
+                }
+            ),
+        )
+        watcher = _watcher_for(provider, recovery_adapter)
+
+        await watcher._update_pending(session)
+
+        ledger = FinancialLedgerService(session)
+        assert data.transaction.status == TxStatus.CONFIRMED
+        assert data.transaction.network_fee_is_actual is True
+        assert data.transaction.fee_amount == Decimal("0.001")
+        assert data.transaction.network_fee_usd == Decimal("3.000")
+        assert data.operation.status == "succeeded"
+        assert data.execution.recovery_status == "confirmed"
+        assert await ledger._account_balance(data.reserved_account.id) == Decimal("0")
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_mainnet_watcher_scans_idempotently_and_handles_reorg_funds_safely(
+    recovery_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_isolated_broadcast(monkeypatch)
+    event_hash = "0x" + "c" * 64
+    event = {
+        "tx_hash": event_hash,
+        "value_wei": 100_000_000_000_000_000,
+        "from": "0x" + "4" * 40,
+        "to": "0x" + "1" * 40,
+        "block_number": 301,
+        "block_hash": "d" * 64,
+        "event_index": -1,
+    }
+    provider = StaticMainnetWatcherProvider()
+    provider.native_event = event
+    provider.transaction_info = SimpleNamespace(
+        status="success",
+        confirmations=1,
+        block_number=301,
+        block_hash="d" * 64,
+        network_fee=None,
+        finalized=False,
+    )
+    provider.canonical_hashes = {300: "e" * 64, 301: "d" * 64}
+
+    async with recovery_sessions() as session:
+        data = await _seed_withdrawal(
+            session,
+            attempt_count=0,
+            operation_status="reserved",
+        )
+        data.network.confirmations = 1
+        data.address.deposit_scan_state = "active"
+        await session.flush()
+        address = await session.scalar(
+            select(WalletAddress)
+            .options(
+                selectinload(WalletAddress.network),
+                selectinload(WalletAddress.wallet),
+            )
+            .where(WalletAddress.id == data.address.id)
+        )
+        assert address is not None
+        watcher = _watcher_for(
+            provider,
+            _adapter_for(data, _observation()),
+        )
+
+        await watcher._scan_address(session, address)
+        await watcher._scan_address(session, address)
+        matching_transactions = await session.scalar(
+            select(func.count())
+            .select_from(Transaction)
+            .where(
+                Transaction.network_id == data.network.id,
+                Transaction.tx_hash == event_hash,
+            )
+        )
+        assert matching_transactions == 1
+
+        await watcher._update_pending(session)
+        await watcher._credit_confirmed_deposits(session)
+        deposit = await session.scalar(
+            select(Deposit)
+            .join(Transaction, Deposit.transaction_id == Transaction.id)
+            .where(Transaction.tx_hash == event_hash)
+        )
+        assert deposit is not None
+        assert deposit.ledger_state == "credited"
+        deposit_journal_count = await session.scalar(
+            select(func.count())
+            .select_from(FinancialJournal)
+            .where(
+                FinancialJournal.deposit_id == deposit.id,
+                FinancialJournal.journal_type == "deposit",
+            )
+        )
+        assert deposit_journal_count == 1
+
+        provider.canonical_hashes[301] = "f" * 64
+        await watcher._check_deposit_reorgs(session)
+        assert deposit.ledger_state == "reversed"
+        reversal_count = await session.scalar(
+            select(func.count())
+            .select_from(FinancialJournal)
+            .where(
+                FinancialJournal.deposit_id == deposit.id,
+                FinancialJournal.journal_type == "deposit_reversal",
+            )
+        )
+        assert reversal_count == 1
+
+        provider.canonical_hashes[300] = "a" * 64
+        await watcher._check_deposit_reorgs(session)
+        assert data.deposit.ledger_state == "review_required"
+        assert data.deposit.credit_error_code == "reorg_reversal_requires_review"
+        assert data.transaction.status == TxStatus.PENDING
+        funding_transaction = await session.get(Transaction, data.deposit.transaction_id)
+        assert funding_transaction is not None
+        assert funding_transaction.status == TxStatus.CONFIRMED
+        funding_reversal_count = await session.scalar(
+            select(func.count())
+            .select_from(FinancialJournal)
+            .where(
+                FinancialJournal.deposit_id == data.deposit.id,
+                FinancialJournal.journal_type == "deposit_reversal",
+            )
+        )
+        assert funding_reversal_count == 0
+
+        await FinancialLedgerService(session).settle_reviewed_withdrawal(
+            quote_id=data.quote.id,
+            succeeded=False,
+        )
+        await watcher._check_deposit_reorgs(session)
+        assert data.deposit.ledger_state == "reversed"
+        assert data.operation.status == "failed"
+        funding_transaction = await session.get(Transaction, data.deposit.transaction_id)
+        assert funding_transaction is not None
+        assert funding_transaction.status == TxStatus.FAILED
+        funding_reversal_count = await session.scalar(
+            select(func.count())
+            .select_from(FinancialJournal)
+            .where(
+                FinancialJournal.deposit_id == data.deposit.id,
+                FinancialJournal.journal_type == "deposit_reversal",
+            )
+        )
+        assert funding_reversal_count == 1
         await session.commit()

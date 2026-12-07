@@ -98,6 +98,10 @@ def test_status_labels_and_icons_are_centralized() -> None:
     assert status_emoji_key(SimpleNamespace(value="confirmed")) == "success"
     assert status_label(SimpleNamespace(value="pending")) == "В обработке"
     assert status_emoji_key(SimpleNamespace(value="pending")) == "pending"
+    assert status_label(SimpleNamespace(value="signing")) == "Подписывается"
+    assert status_label(SimpleNamespace(value="broadcast")) == "Отправлено в сеть"
+    assert status_label(SimpleNamespace(value="uncertain")) == "Проверяется · не повторяйте"
+    assert status_emoji_key(SimpleNamespace(value="uncertain")) == "warning"
 
 
 def test_network_and_asset_buttons_use_registry_labels_without_changing_callbacks() -> None:

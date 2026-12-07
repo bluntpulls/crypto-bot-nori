@@ -28,6 +28,7 @@ from app.core.tron_mainnet import (
 from app.database.enums import AssetKind, CheckStatus, LedgerKind, TxStatus, UserStatus
 from app.database.models import (
     Deposit,
+    EthereumWithdrawalExecution,
     FinancialAccount,
     FinancialJournal,
     FinancialOperation,
@@ -585,6 +586,7 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
 
         txs = await TransactionRepository(session).list_for_user(user.id, limit=30)
         deposit_by_transaction: dict[int, Deposit] = {}
+        execution_by_transaction: dict[int, EthereumWithdrawalExecution] = {}
         if txs:
             deposit_rows = await session.scalars(
                 select(Deposit).where(
@@ -593,6 +595,16 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
             )
             deposit_by_transaction = {
                 deposit.transaction_id: deposit for deposit in deposit_rows
+            }
+            execution_rows = await session.scalars(
+                select(EthereumWithdrawalExecution).where(
+                    EthereumWithdrawalExecution.transaction_id.in_(
+                        [tx.id for tx in txs]
+                    )
+                )
+            )
+            execution_by_transaction = {
+                execution.transaction_id: execution for execution in execution_rows
             }
         reviewed_withdrawals = await session.execute(
             select(
@@ -639,10 +651,16 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
         reviewed_withdrawal_metadata: dict[UUID, dict] = {}
         reviewed_withdrawal_items: list[dict] = []
         for operation, quote, network, token, transaction, wallet in reviewed_withdrawals:
+            execution = (
+                execution_by_transaction.get(transaction.id)
+                if transaction is not None
+                else None
+            )
             status = reviewed_withdrawal_display_status(
                 operation.review_status,
                 operation.status,
                 transaction.status if transaction is not None else None,
+                execution.recovery_status if execution is not None else None,
             )
             fees = []
             if Decimal(str(getattr(quote, "platform_fee_usd", 0) or 0)) > 0:
@@ -698,6 +716,7 @@ async def miniapp_history(x_telegram_init_data: str | None = Header(default=None
         items: list[dict] = []
         for tx in txs:
             deposit = deposit_by_transaction.get(tx.id)
+            execution = execution_by_transaction.get(tx.id)
             operation_data = (
                 reviewed_withdrawal_metadata.get(tx.transfer_quote_id)
                 if tx.transfer_quote_id is not None

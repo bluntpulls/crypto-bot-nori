@@ -11,23 +11,43 @@ def reviewed_withdrawal_display_status(
     review_status: object | None,
     operation_status: object | None,
     transaction_status: object | None = None,
+    execution_status: object | None = None,
 ) -> str:
     review = _state(review_status)
     operation = _state(operation_status)
     transaction = _state(transaction_status)
+    execution = _state(execution_status)
 
     if review == "pending_review":
         return "pending_review"
     if review == "rejected":
         return "rejected"
-    if operation == "uncertain":
+    if execution in {
+        "broadcast_uncertain",
+        "dropped",
+        "manual_review",
+    }:
         return "uncertain"
-    if operation == "succeeded" or transaction == "confirmed":
+    if execution == "failed":
+        return "failed"
+    if operation == "succeeded":
+        return "completed"
+    if execution == "confirmed":
+        return "confirmed"
+    if transaction == "confirmed":
         return "completed"
     if operation == "failed" or transaction == "failed":
         return "failed"
     if operation == "cancelled" or transaction == "cancelled":
         return "cancelled"
+    if transaction == "confirming":
+        return "confirming"
+    if execution in {"awaiting_signature", "signing", "prepared"}:
+        return "signing"
+    if execution in {"pending", "replaced"}:
+        return "broadcast"
+    if operation == "uncertain":
+        return "uncertain"
     if transaction in {"pending", "confirming"} and review in {
         "approved",
         "legacy_confirmed",

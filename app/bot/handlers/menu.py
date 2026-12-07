@@ -45,6 +45,7 @@ from app.core.config import Settings
 from app.database.enums import TxDirection
 from app.database.models import (
     Deposit,
+    EthereumWithdrawalExecution,
     FinancialOperation,
     PaymentCheckClaim,
     SupportedNetwork,
@@ -1738,6 +1739,18 @@ async def _render_history(
         user.id,
         limit=offset + limit + 1,
     )
+    execution_by_transaction = {}
+    if transactions:
+        executions = await session.scalars(
+            select(EthereumWithdrawalExecution).where(
+                EthereumWithdrawalExecution.transaction_id.in_(
+                    [tx.id for tx in transactions]
+                )
+            )
+        )
+        execution_by_transaction = {
+            execution.transaction_id: execution for execution in executions
+        }
     reviewed_rows = await session.execute(
         select(
             FinancialOperation,
@@ -1787,10 +1800,16 @@ async def _render_history(
     ]
     reviewed_items = []
     for operation, quote, network, token, wallet, transaction in reviewed_rows:
+        execution = (
+            execution_by_transaction.get(transaction.id)
+            if transaction is not None
+            else None
+        )
         status = reviewed_withdrawal_display_status(
             operation.review_status,
             operation.status,
             transaction.status if transaction is not None else None,
+            execution.recovery_status if execution is not None else None,
         )
         if transaction is not None:
             reviewed_by_transaction[transaction.id] = (status, quote, wallet)

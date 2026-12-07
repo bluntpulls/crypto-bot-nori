@@ -18,6 +18,7 @@ from app.core.redis import get_redis
 from app.database.enums import TxDirection, TxStatus
 from app.database.models import (
     Deposit,
+    EthereumWithdrawalExecution,
     FinancialJournal,
     FinancialOperation,
     PaymentCheck,
@@ -450,6 +451,18 @@ async def list_transaction_status(
         .limit(offset + limit)
     )
     transactions = list(transaction_rows)
+    execution_by_transaction: dict[int, EthereumWithdrawalExecution] = {}
+    if transactions:
+        execution_rows = await session.scalars(
+            select(EthereumWithdrawalExecution).where(
+                EthereumWithdrawalExecution.transaction_id.in_(
+                    [row[0].id for row in transactions]
+                )
+            )
+        )
+        execution_by_transaction = {
+            execution.transaction_id: execution for execution in execution_rows
+        }
 
     operation_filters = [Transaction.id.is_(None)]
     if user_id is not None:
@@ -563,6 +576,7 @@ async def list_transaction_status(
         wallet_label,
         service_fee_symbol,
     ) in transactions:
+        execution = execution_by_transaction.get(tx.id)
         quote_id = quote.id if quote is not None else None
         fees = []
         service_fee_usd = Decimal(str(getattr(tx, "service_fee_usd", 0) or 0))
@@ -612,6 +626,7 @@ async def list_transaction_status(
                 operation.review_status,
                 operation.status,
                 tx.status,
+                execution.recovery_status if execution is not None else None,
             )
         elif deposit is not None:
             display_status = deposit_display_status(tx.status, deposit.ledger_state)
@@ -635,6 +650,9 @@ async def list_transaction_status(
                 "operation_status": operation.status if operation is not None else None,
                 "review_status": (
                     operation.review_status if operation is not None else None
+                ),
+                "ethereum_execution_status": (
+                    execution.recovery_status if execution is not None else None
                 ),
                 "deposit_ledger_state": (
                     deposit.ledger_state if deposit is not None else None

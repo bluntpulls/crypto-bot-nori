@@ -2945,9 +2945,6 @@ class FinancialLedgerService:
         old_block_hash: str,
         canonical_block_hash: str,
     ) -> FinancialJournal:
-        financial_execution.assert_financial_execution_allowed(
-            "Ethereum Mainnet deposit reorganization reversal"
-        )
         if (
             not re.fullmatch(r"[0-9a-fA-F]{64}", old_block_hash)
             or not re.fullmatch(r"[0-9a-fA-F]{64}", canonical_block_hash)
@@ -2990,7 +2987,8 @@ class FinancialLedgerService:
                 or transaction.network_id != network.id
                 or transaction.block_hash is None
                 or transaction.block_hash.lower() != old_block_hash.lower()
-                or deposit.ledger_state not in {"credited", "reversed"}
+                or deposit.ledger_state
+                not in {"credited", "review_required", "reversed"}
             ):
                 raise FinancialLedgerConflict(
                     "Only the matching credited Ethereum Mainnet deposit can be reversed"
@@ -3035,10 +3033,38 @@ class FinancialLedgerService:
                     )
                 await self._assert_journal(existing, expected=inverse)
                 return existing
-            if deposit.ledger_state != "credited":
+            if deposit.ledger_state not in {"credited", "review_required"}:
                 raise FinancialLedgerConflict(
                     "Ethereum Mainnet deposit is not in a reversible credited state"
                 )
+            debit_account_ids = {
+                posting.account_id
+                for posting in original_postings
+                if posting.side == "credit"
+            }
+            locked_accounts = list(
+                await self.session.scalars(
+                    select(FinancialAccount)
+                    .where(FinancialAccount.id.in_(debit_account_ids))
+                    .order_by(FinancialAccount.id)
+                    .with_for_update()
+                )
+            )
+            account_ids = {account.id for account in locked_accounts}
+            if account_ids != debit_account_ids:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit wallet account is missing"
+                )
+            for posting in original_postings:
+                if posting.side == "credit" and await self._account_balance(
+                    posting.account_id
+                ) < Decimal(posting.amount):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet deposit funds are not available for safe reorg reversal"
+                    )
+            if deposit.ledger_state == "review_required":
+                deposit.ledger_state = "credited"
+                await self.session.flush([deposit])
             journal = await self._post_journal(
                 operation_id=None,
                 journal_type="deposit_reversal",

@@ -30,6 +30,34 @@ def test_reviewed_withdrawal_status_projection(
 
 
 @pytest.mark.parametrize(
+    ("operation", "transaction", "execution", "expected"),
+    [
+        ("reserved", "pending", "signing", "signing"),
+        ("uncertain", "pending", "pending", "broadcast"),
+        ("reserved", "confirming", "pending", "confirming"),
+        ("uncertain", "pending", "broadcast_uncertain", "uncertain"),
+        ("reserved", "confirmed", "confirmed", "confirmed"),
+        ("succeeded", "confirmed", "confirmed", "completed"),
+    ],
+)
+def test_withdrawal_execution_status_projection(
+    operation: str,
+    transaction: str,
+    execution: str,
+    expected: str,
+) -> None:
+    assert (
+        reviewed_withdrawal_display_status(
+            "approved",
+            operation,
+            transaction,
+            execution,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
     ("transaction", "ledger", "expected"),
     [
         ("confirmed", "credited", "completed"),

@@ -1419,6 +1419,7 @@ async def _transactions(
                 operation.review_status,
                 operation.status,
                 tx.status,
+                execution.recovery_status if execution is not None else None,
             )
         else:
             status = transaction_status
@@ -1518,6 +1519,7 @@ async def _transactions(
         if execution is not None:
             fields.extend(
                 [
+                    ("Статус исполнения Ethereum", execution.recovery_status),
                     ("Ethereum chain ID", execution.chain_id),
                     ("Ethereum sender nonce", execution.nonce if execution.nonce is not None else "—"),
                     (
