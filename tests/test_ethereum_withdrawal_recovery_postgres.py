@@ -1078,11 +1078,14 @@ async def test_direct_broadcaster_serializes_different_withdrawals_for_one_sende
     )
     async with recovery_sessions() as first_session:
         first = await _prepare_broadcast_intent(first_session)
-        second = await _seed_additional_broadcast_intent(first_session, first)
         first_attempt = asyncio.create_task(_broadcast(first_session, first, adapter))
         try:
             await asyncio.wait_for(started.wait(), timeout=10)
             async with recovery_sessions() as second_session:
+                second = await _seed_additional_broadcast_intent(
+                    second_session,
+                    first,
+                )
                 with pytest.raises(
                     FinancialLedgerConflict,
                     match="Another Ethereum Mainnet withdrawal for this sender is unresolved",

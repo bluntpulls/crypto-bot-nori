@@ -42,6 +42,7 @@ async def test_transaction_status_returns_persisted_deposit_and_journals() -> No
     deposit = SimpleNamespace(id=9, ledger_state="credited")
     session = SimpleNamespace(
         scalar=AsyncMock(side_effect=[1, 0]),
+        scalars=AsyncMock(return_value=[]),
         execute=AsyncMock(
             side_effect=[
                 [(tx, "ethereum", "ETH", None, None, deposit, 4, "primary", None)],
@@ -226,6 +227,7 @@ async def test_transaction_status_filters_and_paginates_combined_records() -> No
     )
     session = SimpleNamespace(
         scalar=AsyncMock(side_effect=[2, 1]),
+        scalars=AsyncMock(return_value=[]),
         execute=AsyncMock(
             side_effect=[
                 txs,
