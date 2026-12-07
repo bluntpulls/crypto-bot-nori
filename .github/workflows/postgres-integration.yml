@@ -30,6 +30,12 @@ jobs:
       RPC_POLYGON: ""
       RPC_ARBITRUM: ""
       RPC_BASE: ""
+      ETHEREUM_MAINNET_RPC_URL: ""
+      ETHEREUM_MAINNET_SECONDARY_RPC_URL: ""
+      ETHEREUM_MAINNET_USDT_CONTRACT: ""
+      ETHEREUM_MAINNET_USDC_CONTRACT: ""
+      ETHEREUM_SIGNING_SERVICE_URL: ""
+      ETHEREUM_SIGNING_SERVICE_TOKEN: ""
       TRON_SHASTA_RPC_URL: ""
       TRON_MAINNET_RPC_URL: ""
       PYTHONUNBUFFERED: "1"
@@ -74,13 +80,22 @@ jobs:
           node --check app/admin_panel/app.js
           node --check app/miniapp/app.js
           ruff check --select F \
+            app/blockchain/adapters/ethereum_mainnet_withdrawal.py \
+            app/api/routes/admin.py \
+            app/api/routes/panel.py \
             app/core/financial_execution.py \
+            app/database/models/entities.py \
+            app/services/ethereum_mainnet_withdrawal.py \
+            app/services/ethereum_signing_provider.py \
             app/services/financial_ledger_service.py \
             app/services/treasury_liquidity.py \
             app/services/transaction_service.py \
             app/services/tron_withdrawal.py \
             tests/test_admin_panel.py \
             tests/test_deposit_watcher_postgres.py \
+            tests/test_ethereum_signing_provider.py \
+            tests/test_ethereum_withdrawal_recovery.py \
+            tests/test_ethereum_withdrawal_recovery_postgres.py \
             tests/test_financial_ledger_service.py \
             tests/test_testnet_deposit_ledger_postgres.py \
             tests/test_transfer_quote_service.py \
@@ -165,13 +180,13 @@ jobs:
           run_alembic "$shared_template_url" upgrade 0061_review_guard
           clone_database nori_ci_template_0059 nori_ci_migration_0061
           clone_database nori_ci_template_0059 stage352_test_nori_r2
-          run_alembic "$shared_template_url" upgrade 0063_ethereum_mainnet
+          run_alembic "$shared_template_url" upgrade 0064_ethereum_withdrawal_recovery
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
           ledger_test_url="$(runner_url stage25_ledger_test)"
-          echo "Upgrading stage25_ledger_test to 0063_ethereum_mainnet"
-          run_alembic "$ledger_test_url" upgrade 0063_ethereum_mainnet
+          echo "Upgrading stage25_ledger_test to 0064_ethereum_withdrawal_recovery"
+          run_alembic "$ledger_test_url" upgrade 0064_ethereum_withdrawal_recovery
           run_alembic "$ledger_test_url" check
 
           migrate_database nori_ci_clean_upgrade head
@@ -183,8 +198,8 @@ jobs:
             nori_ci_migration_0060 \
             nori_ci_migration_0061; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0063_ethereum_mainnet"
-            run_alembic "$url" upgrade 0063_ethereum_mainnet
+            echo "Upgrading $database to 0064_ethereum_withdrawal_recovery"
+            run_alembic "$url" upgrade 0064_ethereum_withdrawal_recovery
             run_alembic "$url" check
             revision="$(
               PGPASSWORD="$runner_password" psql --no-psqlrc \
@@ -192,7 +207,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0063_ethereum_mainnet" ]]; then
+            if [[ "$revision" != "0064_ethereum_withdrawal_recovery" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi
@@ -258,7 +273,7 @@ jobs:
           export_ci_url STAGE_2_6_2_TEST_DATABASE_URL stage262_test_ci
           export_ci_url STAGE_2_6_3_TEST_DATABASE_URL stage263_test_ci
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
-          echo "Clean upgrade and 0059/0060/0061-to-0063 migration paths verified."
+          echo "Clean upgrade and 0059/0060/0061-to-0064 migration paths verified."
 
       - name: Verify financial execution remains disabled
         run: |

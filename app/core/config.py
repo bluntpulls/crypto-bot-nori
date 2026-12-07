@@ -132,6 +132,32 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         alias="ETHEREUM_MAINNET_SECONDARY_RPC_URL",
     )
+    ethereum_signing_service_url: str = Field(
+        default="",
+        alias="ETHEREUM_SIGNING_SERVICE_URL",
+    )
+    ethereum_signing_service_token: SecretStr = Field(
+        default=SecretStr(""),
+        alias="ETHEREUM_SIGNING_SERVICE_TOKEN",
+    )
+    ethereum_signing_service_timeout_seconds: float = Field(
+        default=10.0,
+        ge=0.5,
+        le=30.0,
+        alias="ETHEREUM_SIGNING_SERVICE_TIMEOUT_SECONDS",
+    )
+    ethereum_withdrawal_drop_timeout_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        alias="ETHEREUM_WITHDRAWAL_DROP_TIMEOUT_SECONDS",
+    )
+    ethereum_withdrawal_recovery_max_scan_blocks: int = Field(
+        default=10000,
+        ge=1,
+        le=100000,
+        alias="ETHEREUM_WITHDRAWAL_RECOVERY_MAX_SCAN_BLOCKS",
+    )
     bsc_mainnet_rpc_url: SecretStr = Field(
         default=SecretStr(""),
         alias="BSC_MAINNET_RPC_URL",
@@ -544,6 +570,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "TREASURY_SIGNING_AUTHORIZATION_AUDIENCE is required"
                 )
+        if bool(self.ethereum_signing_service_url.strip()) != bool(
+            self.ethereum_signing_service_token.get_secret_value().strip()
+        ):
+            raise ValueError(
+                "ETHEREUM_SIGNING_SERVICE_URL and "
+                "ETHEREUM_SIGNING_SERVICE_TOKEN must be configured together"
+            )
         if self.deployment_environment == "production":
             if not self.database_url:
                 raise ValueError("DATABASE_URL is required in production")
@@ -615,6 +648,26 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.lower().strip()
         return value
+
+    @field_validator("ethereum_signing_service_url")
+    @classmethod
+    def _validate_ethereum_signing_service_url(cls, value: object) -> object:
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "ETHEREUM_SIGNING_SERVICE_URL must be an HTTPS URL without "
+                "embedded credentials, query, or fragment"
+            )
+        return value.strip().rstrip("/")
 
     @field_validator("tron_shasta_rpc_url", mode="before")
     @classmethod

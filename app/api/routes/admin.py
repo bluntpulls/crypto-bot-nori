@@ -116,6 +116,7 @@ async def list_withdrawals_pending_review(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     fee_token = aliased(SupportedToken)
+    network_fee_token = aliased(SupportedToken)
     filters = (
         FinancialOperation.operation_type == "withdrawal",
         FinancialOperation.review_status == "pending_review",
@@ -135,11 +136,16 @@ async def list_withdrawals_pending_review(
             SupportedNetwork,
             SupportedToken,
             fee_token,
+            network_fee_token,
         )
         .join(TransferQuote, TransferQuote.id == FinancialOperation.quote_id)
         .join(SupportedNetwork, SupportedNetwork.id == TransferQuote.network_id)
         .join(SupportedToken, SupportedToken.id == TransferQuote.asset_token_id)
         .join(fee_token, fee_token.id == TransferQuote.fee_token_id)
+        .outerjoin(
+            network_fee_token,
+            network_fee_token.id == TransferQuote.network_fee_token_id,
+        )
         .where(*filters)
         .order_by(FinancialOperation.created_at, FinancialOperation.id)
         .limit(limit)
@@ -167,8 +173,23 @@ async def list_withdrawals_pending_review(
             "asset": token.symbol.upper(),
             "amount": str(quote.amount),
             "recipient_address": quote.recipient_address,
+            "estimated_network_fee": str(quote.estimated_network_fee),
+            "estimated_network_fee_asset": (
+                network_fee_token.symbol.upper()
+                if network_fee_token is not None
+                else None
+            ),
+            "maximum_network_fee": (
+                str(quote.maximum_network_fee)
+                if quote.maximum_network_fee is not None
+                else None
+            ),
             "platform_fee_amount": str(quote.platform_fee_amount),
             "platform_fee_asset": fee_token.symbol.upper(),
+            "reserved_principal_amount": str(quote.amount),
+            "reserved_principal_asset": token.symbol.upper(),
+            "reserved_service_fee_amount": str(quote.platform_fee_amount),
+            "reserved_service_fee_asset": fee_token.symbol.upper(),
             "status": operation.status,
             "review_status": operation.review_status,
             "source": "payment_check" if quote.id in claims_by_quote else "withdrawal",
@@ -198,7 +219,7 @@ async def list_withdrawals_pending_review(
                 else None
             ),
         }
-        for operation, quote, network, token, fee_token in rows
+        for operation, quote, network, token, fee_token, network_fee_token in rows
     ]
     return {"items": items, "total": total or 0, "limit": limit, "offset": offset}
 

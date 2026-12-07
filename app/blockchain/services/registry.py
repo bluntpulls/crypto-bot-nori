@@ -12,6 +12,9 @@ from app.blockchain.adapters.evm import (
     EvmAdapter,
     PolygonAdapter,
 )
+from app.blockchain.adapters.ethereum_mainnet_withdrawal import (
+    EthereumMainnetWithdrawalAdapter,
+)
 from app.blockchain.adapters.solana import SolanaAdapter
 from app.blockchain.adapters.tron import TronAdapter
 from app.core.config import Settings
@@ -32,6 +35,10 @@ def build_adapter(
     native_symbol: str,
     settings: Settings,
 ) -> Any:
+    if network_key == "ethereum_mainnet":
+        if chain_id != 1 or native_symbol.upper() != "ETH":
+            raise ValueError("Invalid Ethereum Mainnet chain identity")
+        return EthereumMainnetWithdrawalAdapter(settings)
     if network_key not in TESTNET_CHAIN_IDS or TESTNET_CHAIN_IDS[network_key] != chain_id:
         raise ValueError(f"Invalid testnet chain identity for '{network_key}'")
     rpc = settings.rpc_for(network_key)

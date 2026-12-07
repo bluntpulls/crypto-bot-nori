@@ -14,6 +14,7 @@ from app.core import financial_execution
 from app.core.config import Settings
 from app.database.enums import CheckStatus, TxStatus
 from app.database.models import (
+    EthereumWithdrawalExecution,
     FinancialOperation,
     PaymentCheck,
     PaymentCheckClaim,
@@ -27,6 +28,10 @@ from app.database.models import (
 from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
+)
+from app.services.mainnet_asset_registry import (
+    asset_route_for,
+    asset_route_matches,
 )
 from app.services.price_service import PriceService
 from app.services.transaction_service import (
@@ -57,7 +62,12 @@ class ReviewedWithdrawalService:
         idempotency_key: str,
         commit: bool = True,
     ) -> tuple[FinancialOperation, TransferQuote]:
-        financial_execution.assert_testnet_execution_enabled(self.settings)
+        if self.settings.is_testnet:
+            financial_execution.assert_testnet_execution_enabled(self.settings)
+        else:
+            financial_execution.assert_financial_execution_allowed(
+                "Mainnet withdrawal review request"
+            )
         return await self.ledger.reserve_reviewed_withdrawal(
             quote_id=quote_id,
             user_id=user_id,
@@ -201,28 +211,100 @@ class ReviewedWithdrawalService:
                         SupportedNetwork,
                         quote.network_id,
                     )
-                    if (
-                        network is None
-                        or (
-                            network.network_family not in {"evm", "solana"}
-                            and not (
+                    mainnet_ethereum = (
+                        network is not None
+                        and network.key == "ethereum_mainnet"
+                        and network.network_family == "evm"
+                        and network.chain_id == 1
+                        and not network.is_testnet
+                        and not self.settings.is_testnet
+                    )
+                    testnet = (
+                        network is not None
+                        and network.is_testnet
+                        and self.settings.is_testnet
+                        and (
+                            network.network_family in {"evm", "solana"}
+                            or (
                                 network.key == "tron_shasta"
                                 and network.network_family == "tron"
                             )
                         )
+                    )
+                    if (
+                        network is None
                         or not network.is_active
-                        or not network.is_testnet
-                        or not self.settings.is_testnet
+                        or not (mainnet_ethereum or testnet)
                     ):
                         raise FinancialLedgerConflict(
-                            "Only supported active testnet withdrawals can be approved"
+                            "Only supported active withdrawal networks can be approved"
                         )
-                    financial_execution.assert_testnet_execution_allowed(
-                        self.settings,
-                        network_key=network.key,
-                        network_is_testnet=network.is_testnet,
-                        chain_id=network.chain_id,
-                    )
+                    if mainnet_ethereum:
+                        asset = await self.session.get(
+                            SupportedToken,
+                            quote.asset_token_id,
+                        )
+                        fee_token = await self.session.get(
+                            SupportedToken,
+                            quote.fee_token_id,
+                        )
+                        network_fee_token = (
+                            await self.session.get(
+                                SupportedToken,
+                                quote.network_fee_token_id,
+                            )
+                            if quote.network_fee_token_id is not None
+                            else None
+                        )
+                        if (
+                            asset is None
+                            or fee_token is None
+                            or network_fee_token is None
+                            or not asset_route_matches(
+                                asset_route_for(
+                                    "ethereum",
+                                    asset.symbol,
+                                    self.settings,
+                                ),
+                                kind=asset.kind,
+                                contract_address=asset.contract_address,
+                                decimals=asset.decimals,
+                            )
+                            or not asset_route_matches(
+                                asset_route_for(
+                                    "ethereum",
+                                    fee_token.symbol,
+                                    self.settings,
+                                ),
+                                kind=fee_token.kind,
+                                contract_address=fee_token.contract_address,
+                                decimals=fee_token.decimals,
+                            )
+                            or not asset_route_matches(
+                                asset_route_for(
+                                    "ethereum",
+                                    network_fee_token.symbol,
+                                    self.settings,
+                                ),
+                                kind=network_fee_token.kind,
+                                contract_address=network_fee_token.contract_address,
+                                decimals=network_fee_token.decimals,
+                            )
+                            or network_fee_token.symbol.upper() != "ETH"
+                        ):
+                            raise FinancialLedgerConflict(
+                                "Ethereum Mainnet assets or fees are not configured"
+                            )
+                        financial_execution.assert_financial_execution_allowed(
+                            "Ethereum Mainnet withdrawal approval"
+                        )
+                    else:
+                        financial_execution.assert_testnet_execution_allowed(
+                            self.settings,
+                            network_key=network.key,
+                            network_is_testnet=network.is_testnet,
+                            chain_id=network.chain_id,
+                        )
 
                 operation.review_status = action
                 decision = WithdrawalReviewDecision(
@@ -292,7 +374,12 @@ class ReviewedWithdrawalService:
                 "Unresolved withdrawal has no persisted transaction identity"
             )
 
-        financial_execution.assert_testnet_execution_enabled(self.settings)
+        if self.settings.is_testnet:
+            financial_execution.assert_testnet_execution_enabled(self.settings)
+        else:
+            financial_execution.assert_financial_execution_allowed(
+                "Mainnet reviewed withdrawal execution"
+            )
         wallet = await self.session.scalar(
             select(Wallet)
             .where(Wallet.id == quote.wallet_id, Wallet.user_id == quote.user_id)
@@ -348,8 +435,25 @@ class ReviewedWithdrawalService:
         except ValueError:
             existing = await self.transactions.txs.get_by_idempotency(transaction_key)
             if existing is not None and existing.tx_hash is not None:
-                await self.ledger.mark_reviewed_withdrawal_uncertain(quote.id)
-                return existing
+                execution = (
+                    await self.session.scalar(
+                        select(EthereumWithdrawalExecution).where(
+                            EthereumWithdrawalExecution.operation_id
+                            == operation.id
+                        )
+                    )
+                    if network.key == "ethereum_mainnet"
+                    else None
+                )
+                if (
+                    network.key != "ethereum_mainnet"
+                    or (
+                        execution is not None
+                        and execution.broadcast_attempt_count == 1
+                    )
+                ):
+                    await self.ledger.mark_reviewed_withdrawal_uncertain(quote.id)
+                    return existing
             await self.ledger.settle_reviewed_withdrawal(
                 quote_id=quote.id,
                 succeeded=False,

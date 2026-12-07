@@ -237,16 +237,45 @@ async def test_panel_transaction_feed_includes_wallet_fees_and_operation_state()
     )
     deposit = None
     wallet = SimpleNamespace(id=9, label="Primary")
+    quote = SimpleNamespace(
+        operation_type="withdrawal",
+        amount=Decimal("3"),
+        maximum_network_fee=Decimal("0.001"),
+        platform_fee_amount=Decimal("0.25"),
+    )
     operation = SimpleNamespace(
         operation_type="withdrawal",
         status="uncertain",
         review_status="approved",
     )
     fee_token = SimpleNamespace(symbol="USDT")
+    network_fee_token = SimpleNamespace(symbol="ETH")
+    execution = SimpleNamespace(
+        chain_id=1,
+        nonce=7,
+        signed_transaction_hash="0x" + "a" * 64,
+        broadcast_status="uncertain",
+        broadcast_attempt_count=1,
+        broadcast_attempted_at=created_at,
+        replacement_tx_hash=None,
+        recovery_status="broadcast_uncertain",
+        recovery_error="Reconcile by sender and nonce",
+    )
     session = SimpleNamespace(
         execute=AsyncMock(
             return_value=SimpleNamespace(all=lambda: [
-                (tx, user, network, deposit, wallet, operation, fee_token)
+                (
+                    tx,
+                    user,
+                    network,
+                    deposit,
+                    wallet,
+                    quote,
+                    operation,
+                    fee_token,
+                    network_fee_token,
+                    execution,
+                )
             ])
         )
     )
@@ -261,6 +290,11 @@ async def test_panel_transaction_feed_includes_wallet_fees_and_operation_state()
     assert fields["Комиссия платформы"] == "0.25 USDT (≈ $0.75)"
     assert fields["Фактическая комиссия сети"] == "0.0004 ETH"
     assert fields["Статус проверки"] == "approved"
+    assert fields["Максимальная комиссия сети"] == "0.001 ETH"
+    assert fields["Ethereum sender nonce"] == "7"
+    assert fields["Ethereum broadcast state"] == "uncertain"
+    assert fields["Ethereum recovery state"] == "broadcast_uncertain"
+    assert fields["Ethereum recovery details"] == "Reconcile by sender and nonce"
 
 
 @pytest.mark.asyncio
@@ -280,6 +314,7 @@ async def test_panel_withdrawal_feed_includes_unbroadcast_reviewed_quote() -> No
         platform_fee_usd=Decimal("0.2"),
         estimated_network_fee=Decimal("0.001"),
         estimated_network_fee_usd=Decimal("2"),
+        maximum_network_fee=Decimal("0.002"),
         recipient_address="destination",
     )
     user = SimpleNamespace(username="alice", telegram_id=101)
@@ -314,8 +349,10 @@ async def test_panel_withdrawal_feed_includes_unbroadcast_reviewed_quote() -> No
     assert row["status"] == "pending_review"
     assert row["amount"] == "12"
     assert fields["Кошелёк"] == "Primary #9"
+    assert fields["Зарезервированный principal"] == "12 ETH"
     assert fields["Комиссия платформы"] == "0.2 USDT (≈ $0.2)"
     assert fields["Оценка комиссии сети"] == "0.001 ETH (≈ $2)"
+    assert fields["Максимальная комиссия сети"] == "0.002 ETH"
 
 
 def test_panel_routes_load_require_auth_and_logout() -> None:
@@ -986,6 +1023,7 @@ async def test_receipt_details_separate_service_and_network_fees() -> None:
         platform_fee_usd=Decimal("20"),
         estimated_network_fee=Decimal("0.001"),
         estimated_network_fee_usd=Decimal("3"),
+        maximum_network_fee=Decimal("0.003"),
         amount_usd=Decimal("1000"),
         recipient_address="0xrecipient",
         created_at=now,
@@ -1002,6 +1040,9 @@ async def test_receipt_details_separate_service_and_network_fees() -> None:
         tx_hash="0xhash",
         status=SimpleNamespace(value="confirming"),
         fee_amount=Decimal("0.0012"),
+        from_address="0xsender",
+        confirmations=2,
+        error_message=None,
         created_at=now,
         updated_at=now,
     )
@@ -1018,6 +1059,8 @@ async def test_receipt_details_separate_service_and_network_fees() -> None:
                     network_fee_asset,
                     transaction,
                     None,
+                    None,
+                    None,
                 )
             ])
         )
@@ -1031,6 +1074,9 @@ async def test_receipt_details_separate_service_and_network_fees() -> None:
     assert fields["Estimated network fee"] == "0.001 ETH (≈ $3)"
     assert fields["Transaction fee field (not verified final)"] == "0.0012 ETH"
     assert fields["Transaction hash"] == "0xhash"
+    assert fields["Source wallet"] == "0xsender"
+    assert fields["Reserved maximum network fee"] == "0.003 ETH"
+    assert fields["Confirmation count"] == "2"
     assert fields["Destination"] == "0xrecipient"
 
 
@@ -1081,6 +1127,9 @@ async def test_transaction_feed_includes_deposit_ledger_state_and_failure() -> N
                         ),
                         deposit,
                         SimpleNamespace(label="Primary", id=9),
+                        None,
+                        None,
+                        None,
                         None,
                         None,
                     )

@@ -430,6 +430,192 @@ class Transaction(Base, TimestampMixin):
     network: Mapped[SupportedNetwork] = relationship()
 
 
+class EthereumWithdrawalExecution(Base):
+    __tablename__ = "ethereum_withdrawal_executions"
+    __table_args__ = (
+        CheckConstraint(
+            "chain_id = 1",
+            name="ck_ethereum_withdrawal_execution_chain",
+        ),
+        CheckConstraint(
+            "sender_address ~ '^0x[a-fA-F0-9]{40}$'",
+            name="ck_ethereum_withdrawal_execution_sender",
+        ),
+        CheckConstraint(
+            "nonce IS NULL OR nonce >= 0",
+            name="ck_ethereum_withdrawal_execution_nonce",
+        ),
+        CheckConstraint(
+            "(nonce IS NULL) = (signed_transaction_hash IS NULL)",
+            name="ck_ethereum_withdrawal_execution_signed_identity",
+        ),
+        CheckConstraint(
+            "signed_transaction_hash IS NULL OR "
+            "signed_transaction_hash ~ '^0x[a-fA-F0-9]{64}$'",
+            name="ck_ethereum_withdrawal_execution_signed_hash",
+        ),
+        CheckConstraint(
+            "(signed_transaction_hash IS NULL AND signer_id IS NULL) OR "
+            "(signed_transaction_hash IS NOT NULL AND "
+            "length(trim(signer_id)) > 0)",
+            name="ck_ethereum_withdrawal_execution_signer_identity",
+        ),
+        CheckConstraint(
+            "broadcast_attempt_count IN (0, 1)",
+            name="ck_ethereum_withdrawal_execution_broadcast_once",
+        ),
+        CheckConstraint(
+            "(broadcast_attempt_count = 0 AND broadcast_status IS NULL "
+            "AND broadcast_attempted_at IS NULL AND broadcast_finished_at IS NULL "
+            "AND broadcast_response_hash IS NULL) OR "
+            "(broadcast_attempt_count = 1 AND broadcast_status IN "
+            "('started', 'accepted', 'rejected', 'uncertain') "
+            "AND broadcast_attempted_at IS NOT NULL "
+            "AND ((broadcast_status = 'started' AND broadcast_finished_at IS NULL) "
+            "OR (broadcast_status <> 'started' AND broadcast_finished_at IS NOT NULL)))",
+            name="ck_ethereum_withdrawal_execution_broadcast_state",
+        ),
+        CheckConstraint(
+            "broadcast_response_hash IS NULL OR "
+            "broadcast_response_hash ~ '^0x[a-fA-F0-9]{64}$'",
+            name="ck_ethereum_withdrawal_execution_response_hash",
+        ),
+        CheckConstraint(
+            "replacement_tx_hash IS NULL OR "
+            "(signed_transaction_hash IS NOT NULL AND "
+            "replacement_tx_hash ~ '^0x[a-fA-F0-9]{64}$' AND "
+            "replacement_tx_hash <> signed_transaction_hash)",
+            name="ck_ethereum_withdrawal_execution_replacement_hash",
+        ),
+        CheckConstraint(
+            "broadcast_start_block IS NULL OR broadcast_start_block >= 0",
+            name="ck_ethereum_withdrawal_execution_start_block",
+        ),
+        CheckConstraint(
+            "recovery_status IN ('awaiting_signature', 'prepared', 'signing', "
+            "'broadcast_uncertain', 'pending', 'confirmed', 'failed', "
+            "'replaced', 'dropped', 'manual_review')",
+            name="ck_ethereum_withdrawal_execution_recovery_status",
+        ),
+        ForeignKeyConstraint(
+            ["operation_id"],
+            ["financial_operations.id"],
+            name="fk_ethereum_withdrawal_execution_operation",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["quote_id"],
+            ["transfer_quotes.id"],
+            name="fk_ethereum_withdrawal_execution_quote",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["transaction_id"],
+            ["transactions.id"],
+            name="fk_ethereum_withdrawal_execution_transaction",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["network_id"],
+            ["supported_networks.id"],
+            name="fk_ethereum_withdrawal_execution_network",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "operation_id",
+            name="uq_ethereum_withdrawal_execution_operation",
+        ),
+        UniqueConstraint(
+            "quote_id",
+            name="uq_ethereum_withdrawal_execution_quote",
+        ),
+        UniqueConstraint(
+            "transaction_id",
+            name="uq_ethereum_withdrawal_execution_transaction",
+        ),
+        UniqueConstraint(
+            "signed_transaction_hash",
+            name="uq_ethereum_withdrawal_execution_signed_hash",
+        ),
+        Index(
+            "uq_ethereum_withdrawal_execution_active_nonce",
+            "network_id",
+            "sender_address",
+            "nonce",
+            unique=True,
+            postgresql_where=text(
+                "nonce IS NOT NULL AND recovery_status IN "
+                "('prepared', 'broadcast_uncertain', 'pending', 'replaced', "
+                "'dropped', 'manual_review')"
+            ),
+        ),
+        Index(
+            "ix_ethereum_withdrawal_execution_recovery",
+            "recovery_status",
+            "broadcast_attempted_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    operation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    quote_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    transaction_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    network_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sender_address: Mapped[str] = mapped_column(String(42), nullable=False)
+    chain_id: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
+    nonce: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    signed_transaction_hash: Mapped[str | None] = mapped_column(
+        String(66),
+        nullable=True,
+    )
+    signer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    broadcast_attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
+    broadcast_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    broadcast_attempted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    broadcast_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    broadcast_start_block: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    broadcast_response_hash: Mapped[str | None] = mapped_column(String(66), nullable=True)
+    replacement_tx_hash: Mapped[str | None] = mapped_column(String(66), nullable=True)
+    recovery_status: Mapped[str] = mapped_column(
+        String(24),
+        default="awaiting_signature",
+        server_default=text("'awaiting_signature'"),
+        nullable=False,
+    )
+    recovery_last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    recovery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class Deposit(Base, TimestampMixin):
     __tablename__ = "deposits"
     __table_args__ = (

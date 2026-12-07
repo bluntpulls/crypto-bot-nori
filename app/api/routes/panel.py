@@ -28,6 +28,7 @@ from app.database.enums import TxDirection, TxStatus
 from app.database.models import (
     AuditLog,
     Deposit,
+    EthereumWithdrawalExecution,
     FinancialOperation,
     LedgerEntry,
     OperationalAlert,
@@ -104,6 +105,7 @@ _PANEL_SCHEMA_REVISION_ORDER = {
     "0061_review_guard": 61,
     "0062_check_reviewed_claims": 62,
     "0063_ethereum_mainnet": 63,
+    "0064_ethereum_withdrawal_recovery": 64,
 }
 
 
@@ -1325,6 +1327,7 @@ async def _transactions(
     direction: TxDirection | None = None,
 ) -> list[dict]:
     service_fee_token = aliased(SupportedToken)
+    network_fee_token = aliased(SupportedToken)
     stmt = (
         select(
             Transaction,
@@ -1332,8 +1335,11 @@ async def _transactions(
             SupportedNetwork,
             Deposit,
             Wallet,
+            TransferQuote,
             FinancialOperation,
             service_fee_token,
+            network_fee_token,
+            EthereumWithdrawalExecution,
         )
         .join(User, User.id == Transaction.user_id)
         .join(SupportedNetwork, SupportedNetwork.id == Transaction.network_id)
@@ -1342,8 +1348,16 @@ async def _transactions(
         .outerjoin(TransferQuote, TransferQuote.id == Transaction.transfer_quote_id)
         .outerjoin(FinancialOperation, FinancialOperation.quote_id == TransferQuote.id)
         .outerjoin(
+            network_fee_token,
+            network_fee_token.id == TransferQuote.network_fee_token_id,
+        )
+        .outerjoin(
             service_fee_token,
             service_fee_token.id == Transaction.service_fee_token_id,
+        )
+        .outerjoin(
+            EthereumWithdrawalExecution,
+            EthereumWithdrawalExecution.transaction_id == Transaction.id,
         )
         .order_by(Transaction.created_at.desc())
         .limit(limit)
@@ -1359,6 +1373,9 @@ async def _transactions(
                 Transaction.asset_symbol.ilike(pattern),
                 Transaction.error_message.ilike(pattern),
                 Transaction.idempotency_key.ilike(pattern),
+                EthereumWithdrawalExecution.signed_transaction_hash.ilike(pattern),
+                EthereumWithdrawalExecution.replacement_tx_hash.ilike(pattern),
+                EthereumWithdrawalExecution.recovery_status.ilike(pattern),
                 Deposit.contract_address.ilike(pattern),
                 Deposit.ledger_state.ilike(pattern),
                 Deposit.credit_error_code.ilike(pattern),
@@ -1379,7 +1396,18 @@ async def _transactions(
         )
     rows = (await session.execute(stmt)).all()
     out = []
-    for tx, user, network, deposit, wallet, operation, service_fee_token in rows:
+    for (
+        tx,
+        user,
+        network,
+        deposit,
+        wallet,
+        quote,
+        operation,
+        service_fee_token,
+        network_fee_token,
+        execution,
+    ) in rows:
         direction = _enum(tx.direction)
         transaction_status = _enum(tx.status)
         ledger_state = deposit.ledger_state if deposit else None
@@ -1412,6 +1440,114 @@ async def _transactions(
             if tx.fee_amount is not None
             else "—"
         )
+        fields = [
+            ("ID", tx.id),
+            ("Котировка", tx.transfer_quote_id or "—"),
+            ("Направление", direction),
+            ("Статус", status),
+            ("Статус транзакции", transaction_status),
+            ("Статус операции", operation.status if operation else "—"),
+            ("Статус проверки", operation.review_status if operation else "—"),
+            ("Сумма", f"{amount} {tx.asset_symbol}"),
+            ("Кошелёк", f"{wallet.label} #{wallet.id}"),
+            ("Комиссия платформы", service_fee),
+            (network_fee_label, network_fee),
+            ("Сеть", f"{network.name} ({network.key})"),
+            ("От", tx.from_address or "—"),
+            ("Кому", tx.to_address or "—"),
+            ("TX", tx.tx_hash or "—"),
+            ("Блок", tx.block_number if tx.block_number is not None else "—"),
+            ("Подтверждения", tx.confirmations),
+            ("Ledger", ledger_state or "—"),
+            (
+                "Ошибка зачисления",
+                deposit.credit_error_code if deposit and deposit.credit_error_code else "—",
+            ),
+            (
+                "Контракт актива",
+                deposit.contract_address if deposit and deposit.contract_address else "native / —",
+            ),
+            (
+                "Зачислено",
+                _iso(deposit.credited_at) if deposit and deposit.credited_at else "—",
+            ),
+            (
+                "Отменено",
+                _iso(deposit.reversed_at) if deposit and deposit.reversed_at else "—",
+            ),
+            ("Уведомлено", deposit.notified if deposit else "—"),
+            ("Пользователь", _user_label(user)),
+            ("Telegram ID", user.telegram_id),
+            ("Ошибка", tx.error_message or "—"),
+            ("Idempotency", tx.idempotency_key or "—"),
+            ("Создано", _iso(tx.created_at)),
+            ("Обновлено", _iso(tx.updated_at)),
+            (
+                "Explorer",
+                f"{network.explorer_url.rstrip('/')}/tx/{tx.tx_hash}"
+                if tx.tx_hash
+                else "—",
+            ),
+        ]
+        if quote is not None and quote.operation_type == "withdrawal":
+            fields.extend(
+                [
+                    ("Зарезервированный principal", f"{_money(quote.amount)} {tx.asset_symbol}"),
+                    (
+                        "Максимальная комиссия сети",
+                        (
+                            f"{_money(quote.maximum_network_fee)} "
+                            f"{network_fee_token.symbol.upper()}"
+                            if quote.maximum_network_fee is not None
+                            and network_fee_token is not None
+                            else "—"
+                        ),
+                    ),
+                    (
+                        "Зарезервированная комиссия сервиса",
+                        (
+                            f"{_money(quote.platform_fee_amount)} "
+                            f"{service_fee_token.symbol.upper()}"
+                            if service_fee_token is not None
+                            else "—"
+                        ),
+                    ),
+                ]
+            )
+        if execution is not None:
+            fields.extend(
+                [
+                    ("Ethereum chain ID", execution.chain_id),
+                    ("Ethereum sender nonce", execution.nonce if execution.nonce is not None else "—"),
+                    (
+                        "Подписанный Ethereum hash",
+                        execution.signed_transaction_hash or "—",
+                    ),
+                    (
+                        "Ethereum broadcast state",
+                        execution.broadcast_status or "not started",
+                    ),
+                    (
+                        "Ethereum broadcast attempts",
+                        execution.broadcast_attempt_count,
+                    ),
+                    (
+                        "Ethereum broadcast attempted",
+                        _iso(execution.broadcast_attempted_at)
+                        if execution.broadcast_attempted_at
+                        else "—",
+                    ),
+                    (
+                        "Ethereum replacement hash",
+                        execution.replacement_tx_hash or "—",
+                    ),
+                    ("Ethereum recovery state", execution.recovery_status),
+                    (
+                        "Ethereum recovery details",
+                        execution.recovery_error or "—",
+                    ),
+                ]
+            )
         out.append(
             {
                 "uid": f"tx:{tx.id}",
@@ -1422,50 +1558,7 @@ async def _transactions(
                 "symbol": tx.asset_symbol,
                 "status": status,
                 "when": _iso(tx.created_at),
-                "fields": [
-                    ("ID", tx.id),
-                    ("Котировка", tx.transfer_quote_id or "—"),
-                    ("Направление", direction),
-                    ("Статус", status),
-                    ("Статус транзакции", transaction_status),
-                    ("Статус операции", operation.status if operation else "—"),
-                    ("Статус проверки", operation.review_status if operation else "—"),
-                    ("Сумма", f"{amount} {tx.asset_symbol}"),
-                    ("Кошелёк", f"{wallet.label} #{wallet.id}"),
-                    ("Комиссия платформы", service_fee),
-                    (network_fee_label, network_fee),
-                    ("Сеть", f"{network.name} ({network.key})"),
-                    ("От", tx.from_address or "—"),
-                    ("Кому", tx.to_address or "—"),
-                    ("TX", tx.tx_hash or "—"),
-                    ("Блок", tx.block_number if tx.block_number is not None else "—"),
-                    ("Подтверждения", tx.confirmations),
-                    ("Ledger", ledger_state or "—"),
-                    (
-                        "Ошибка зачисления",
-                        deposit.credit_error_code if deposit and deposit.credit_error_code else "—",
-                    ),
-                    (
-                        "Контракт актива",
-                        deposit.contract_address if deposit and deposit.contract_address else "native / —",
-                    ),
-                    (
-                        "Зачислено",
-                        _iso(deposit.credited_at) if deposit and deposit.credited_at else "—",
-                    ),
-                    (
-                        "Отменено",
-                        _iso(deposit.reversed_at) if deposit and deposit.reversed_at else "—",
-                    ),
-                    ("Уведомлено", deposit.notified if deposit else "—"),
-                    ("Пользователь", _user_label(user)),
-                    ("Telegram ID", user.telegram_id),
-                    ("Ошибка", tx.error_message or "—"),
-                    ("Idempotency", tx.idempotency_key or "—"),
-                    ("Создано", _iso(tx.created_at)),
-                    ("Обновлено", _iso(tx.updated_at)),
-                    ("Explorer", f"{network.explorer_url.rstrip('/')}/tx/{tx.tx_hash}" if tx.tx_hash else "—"),
-                ],
+                "fields": fields,
             }
         )
     return [_pack(row) for row in out]
@@ -1588,6 +1681,7 @@ async def _reviewed_withdrawal_items(
                     ("Кошелёк", f"{wallet.label} #{wallet.id}"),
                     ("Сеть", f"{network.name} ({network.key})"),
                     ("Сумма", f"{amount} {token.symbol.upper()}"),
+                    ("Зарезервированный principal", f"{amount} {token.symbol.upper()}"),
                     ("Статус проверки", operation.review_status),
                     ("Статус операции", operation.status),
                     (
@@ -1599,6 +1693,16 @@ async def _reviewed_withdrawal_items(
                     (
                         "Оценка комиссии сети",
                         f"{network_fee} (≈ ${_money(quote.estimated_network_fee_usd)})",
+                    ),
+                    (
+                        "Максимальная комиссия сети",
+                        (
+                            f"{_money(quote.maximum_network_fee)} "
+                            f"{network_cost_token.symbol.upper()}"
+                            if quote.maximum_network_fee is not None
+                            and network_cost_token is not None
+                            else "—"
+                        ),
                     ),
                     ("Получатель", quote.recipient_address or "—"),
                     ("Создано", _iso(operation.created_at)),
@@ -1628,6 +1732,8 @@ async def _receipts(
             network_fee_token,
             Transaction,
             TronWithdrawalIntent,
+            FinancialOperation,
+            EthereumWithdrawalExecution,
         )
         .join(User, User.id == TransferQuote.user_id)
         .join(Wallet, Wallet.id == TransferQuote.wallet_id)
@@ -1649,6 +1755,14 @@ async def _receipts(
             TronWithdrawalIntent,
             TronWithdrawalIntent.quote_id == TransferQuote.id,
         )
+        .outerjoin(
+            FinancialOperation,
+            FinancialOperation.quote_id == TransferQuote.id,
+        )
+        .outerjoin(
+            EthereumWithdrawalExecution,
+            EthereumWithdrawalExecution.transaction_id == Transaction.id,
+        )
         .order_by(TransferQuote.created_at.desc())
         .limit(limit)
     )
@@ -1662,6 +1776,9 @@ async def _receipts(
                 TransferQuote.recipient_address.ilike(pattern),
                 TransferQuote.idempotency_key.ilike(pattern),
                 Transaction.tx_hash.ilike(pattern),
+                EthereumWithdrawalExecution.signed_transaction_hash.ilike(pattern),
+                EthereumWithdrawalExecution.replacement_tx_hash.ilike(pattern),
+                EthereumWithdrawalExecution.recovery_status.ilike(pattern),
                 User.username.ilike(pattern),
                 cast(User.telegram_id, String).ilike(pattern),
                 Wallet.label.ilike(pattern),
@@ -1683,6 +1800,8 @@ async def _receipts(
         network_cost_token,
         transaction,
         withdrawal_intent,
+        operation,
+        execution,
     ) in rows:
         amount = _money(quote.amount)
         service_fee = _money(quote.platform_fee_amount)
@@ -1735,6 +1854,85 @@ async def _receipts(
                 else quote.confirmed_at
             )
         )
+        fields = [
+            ("Quote ID", quote.id),
+            ("Transaction ID", transaction.id if transaction is not None else "—"),
+            ("User", _user_label(user)),
+            ("Telegram ID", user.telegram_id),
+            ("Wallet", f"{wallet.label} #{wallet.id}"),
+            ("Asset", token.symbol.upper()),
+            ("Network", f"{network.name} ({network.key})"),
+            ("Amount", f"{amount} {token.symbol.upper()}"),
+            (
+                "NORI service fee",
+                f"{service_fee} {platform_fee_token.symbol.upper()} "
+                f"(≈ ${_money(quote.platform_fee_usd)})",
+            ),
+            ("Estimated network fee", estimated_network_fee_detail),
+            (
+                "Reserved maximum network fee",
+                (
+                    f"{_money(quote.maximum_network_fee)} "
+                    f"{network_cost_token.symbol.upper()}"
+                    if quote.maximum_network_fee is not None
+                    and network_cost_token is not None
+                    else "Not reserved"
+                ),
+            ),
+            (
+                "Transaction fee field (not verified final)",
+                recorded_network_fee_detail,
+            ),
+            ("Total quoted cost (USD)", _money(total_cost_usd)),
+            ("Destination", quote.recipient_address or "Internal transfer"),
+            ("Source wallet", transaction.from_address if transaction else "—"),
+            ("Transaction hash", tx_hash or "—"),
+            ("Status", status),
+            (
+                "Confirmation count",
+                transaction.confirmations if transaction is not None else "—",
+            ),
+            (
+                "Approval state",
+                operation.review_status if operation is not None else "—",
+            ),
+            (
+                "Operation state",
+                operation.status if operation is not None else "—",
+            ),
+            ("Created", _iso(quote.created_at)),
+            ("Confirmed / last updated", _iso(last_updated)),
+            (
+                "Failure / uncertainty",
+                (
+                    transaction.error_message
+                    if transaction is not None and transaction.error_message
+                    else (
+                        execution.recovery_error
+                        if execution is not None and execution.recovery_error
+                        else "—"
+                    )
+                ),
+            ),
+        ]
+        if execution is not None:
+            fields.extend(
+                [
+                    ("Chain ID", execution.chain_id),
+                    ("Sender nonce", execution.nonce if execution.nonce is not None else "—"),
+                    ("Signed transaction hash", execution.signed_transaction_hash or "—"),
+                    ("Broadcast state", execution.broadcast_status or "not started"),
+                    ("Broadcast attempts", execution.broadcast_attempt_count),
+                    (
+                        "Broadcast attempted",
+                        _iso(execution.broadcast_attempted_at)
+                        if execution.broadcast_attempted_at
+                        else "—",
+                    ),
+                    ("Replacement transaction hash", execution.replacement_tx_hash or "—"),
+                    ("Recovery state", execution.recovery_status),
+                ]
+            )
         out.append(
             {
                 "uid": f"receipt:{quote.id}",
@@ -1749,32 +1947,7 @@ async def _receipts(
                     if transaction is not None
                     else quote.created_at
                 ),
-                "fields": [
-                    ("Quote ID", quote.id),
-                    ("Transaction ID", transaction.id if transaction is not None else "—"),
-                    ("User", _user_label(user)),
-                    ("Telegram ID", user.telegram_id),
-                    ("Wallet", f"{wallet.label} #{wallet.id}"),
-                    ("Asset", token.symbol.upper()),
-                    ("Network", f"{network.name} ({network.key})"),
-                    ("Amount", f"{amount} {token.symbol.upper()}"),
-                    (
-                        "NORI service fee",
-                        f"{service_fee} {platform_fee_token.symbol.upper()} "
-                        f"(≈ ${_money(quote.platform_fee_usd)})",
-                    ),
-                    ("Estimated network fee", estimated_network_fee_detail),
-                    (
-                        "Transaction fee field (not verified final)",
-                        recorded_network_fee_detail,
-                    ),
-                    ("Total quoted cost (USD)", _money(total_cost_usd)),
-                    ("Destination", quote.recipient_address or "Internal transfer"),
-                    ("Transaction hash", tx_hash or "—"),
-                    ("Status", status),
-                    ("Created", _iso(quote.created_at)),
-                    ("Confirmed / last updated", _iso(last_updated)),
-                ],
+                "fields": fields,
             }
         )
     return [_pack(row) for row in out]

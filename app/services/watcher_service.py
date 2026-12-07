@@ -20,6 +20,7 @@ from app.database.enums import AssetKind, TxDirection, TxStatus
 from app.database.models import (
     AuditLog,
     Deposit,
+    EthereumWithdrawalExecution,
     FinancialOperation,
     SupportedNetwork,
     SupportedToken,
@@ -38,6 +39,9 @@ from app.services.financial_ledger_service import (
 )
 from app.services.notification_service import NotificationService
 from app.services.price_service import PriceService
+from app.services.ethereum_mainnet_withdrawal import (
+    EthereumMainnetWithdrawalRecoveryService,
+)
 
 logger = get_logger(__name__)
 
@@ -135,7 +139,15 @@ class WatcherService:
                     Transaction.network_id == SupportedNetwork.id,
                 )
                 .where(
-                    SupportedNetwork.is_testnet.is_(True),
+                    or_(
+                        SupportedNetwork.is_testnet.is_(True),
+                        and_(
+                            SupportedNetwork.key == "ethereum_mainnet",
+                            SupportedNetwork.network_family == "evm",
+                            SupportedNetwork.chain_id == 1,
+                            SupportedNetwork.is_testnet.is_(False),
+                        ),
+                    ),
                     Transaction.direction == TxDirection.DEPOSIT,
                     Transaction.status == TxStatus.CONFIRMED,
                     Deposit.ledger_state == "pending",
@@ -147,20 +159,32 @@ class WatcherService:
         ledger = FinancialLedgerService(session)
         for deposit in deposits:
             try:
-                await ledger.credit_testnet_deposit(
-                    deposit.id,
-                    settings=self.settings,
+                transaction = await session.get(Transaction, deposit.transaction_id)
+                network = (
+                    await session.get(SupportedNetwork, transaction.network_id)
+                    if transaction is not None
+                    else None
                 )
+                if network is not None and network.key == "ethereum_mainnet":
+                    await ledger.credit_ethereum_mainnet_deposit(
+                        deposit.id,
+                        settings=self.settings,
+                    )
+                else:
+                    await ledger.credit_testnet_deposit(
+                        deposit.id,
+                        settings=self.settings,
+                    )
             except FinancialExecutionDisabledError:
                 logger.info(
-                    "testnet_deposit_credit_disabled",
+                    "deposit_credit_disabled",
                     deposit_id=deposit.id,
                 )
             except FinancialLedgerConflict as exc:
                 deposit.ledger_state = "review_required"
                 deposit.credit_error_code = "ledger_invariant_conflict"
                 logger.error(
-                    "testnet_deposit_requires_review",
+                    "deposit_requires_review",
                     deposit_id=deposit.id,
                     reason=str(exc),
                 )
@@ -168,13 +192,13 @@ class WatcherService:
                 deposit.ledger_state = "review_required"
                 deposit.credit_error_code = "ledger_source_missing"
                 logger.error(
-                    "testnet_deposit_source_missing",
+                    "deposit_source_missing",
                     deposit_id=deposit.id,
                     reason=str(exc),
                 )
             else:
                 logger.info(
-                    "testnet_deposit_credited",
+                    "deposit_credited",
                     deposit_id=deposit.id,
                 )
 
@@ -618,6 +642,27 @@ class WatcherService:
             if network is None or not tx.tx_hash:
                 continue
             adapter = self._adapter_for_network(network)
+            if (
+                network.key == "ethereum_mainnet"
+                and tx.direction == TxDirection.WITHDRAWAL
+                and tx.transfer_quote_id is not None
+            ):
+                recovery_adapter = self.adapters.get(
+                    "ethereum_mainnet",
+                    1,
+                    "ETH",
+                )
+                terminal = await EthereumMainnetWithdrawalRecoveryService(
+                    session,
+                    self.settings,
+                ).reconcile(
+                    transaction=tx,
+                    adapter=recovery_adapter,
+                )
+                if terminal:
+                    continue
+                if tx.status in {TxStatus.FAILED, TxStatus.CANCELLED}:
+                    continue
             await self._verify_network_identity(network, adapter)
             if network.key == "ethereum_mainnet":
                 info = await adapter.get_transaction_info(tx.tx_hash)
@@ -765,6 +810,27 @@ class WatcherService:
                         quote_id=tx.transfer_quote_id,
                         succeeded=tx.status == TxStatus.CONFIRMED,
                     )
+                    execution = await session.scalar(
+                        select(EthereumWithdrawalExecution)
+                        .join(
+                            SupportedNetwork,
+                            SupportedNetwork.id
+                            == EthereumWithdrawalExecution.network_id,
+                        )
+                        .where(
+                            EthereumWithdrawalExecution.transaction_id == tx.id,
+                            SupportedNetwork.key == "ethereum_mainnet",
+                        )
+                        .with_for_update()
+                    )
+                    if execution is not None:
+                        execution.recovery_status = (
+                            "confirmed"
+                            if tx.status == TxStatus.CONFIRMED
+                            else "failed"
+                        )
+                        execution.recovery_error = None
+                        execution.recovery_last_checked_at = datetime.now(UTC)
 
         unsigned_cutoff = datetime.now(UTC) - _UNSIGNED_REVIEWED_WITHDRAWAL_TIMEOUT
         unsigned_reviewed = list(
@@ -781,10 +847,29 @@ class WatcherService:
             )
         )
         for tx in unsigned_reviewed:
+            execution = await session.scalar(
+                select(EthereumWithdrawalExecution)
+                .where(EthereumWithdrawalExecution.transaction_id == tx.id)
+                .with_for_update()
+            )
+            if execution is not None and execution.broadcast_attempt_count == 1:
+                execution.recovery_status = "manual_review"
+                execution.recovery_error = (
+                    "Broadcast attempt exists without a persisted transaction hash"
+                )
+                execution.recovery_last_checked_at = datetime.now(UTC)
+                tx.error_message = (
+                    "Ethereum broadcast identity is inconsistent; reservation retained"
+                )
+                continue
             tx.status = TxStatus.FAILED
             tx.error_message = (
                     "Withdrawal stopped before its signed transaction identity was persisted"
             )
+            if execution is not None:
+                execution.recovery_status = "failed"
+                execution.recovery_error = None
+                execution.recovery_last_checked_at = datetime.now(UTC)
             withdrawal = await session.scalar(
                     select(Withdrawal).where(Withdrawal.transaction_id == tx.id)
             )
@@ -868,7 +953,9 @@ class WatcherService:
                     SupportedNetwork.is_testnet.is_(True),
                     and_(
                         SupportedNetwork.key == "ethereum_mainnet",
-                        Deposit.ledger_state.in_(("pending", "review_required")),
+                        Deposit.ledger_state.in_(
+                            ("pending", "credited", "review_required")
+                        ),
                     ),
                 ),
                 Transaction.direction == TxDirection.DEPOSIT,
@@ -904,12 +991,28 @@ class WatcherService:
             if old_hash == canonical_hash:
                 continue
             if deposit.ledger_state == "credited":
-                await FinancialLedgerService(session).reverse_testnet_deposit(
-                    deposit.id,
-                    settings=self.settings,
-                    old_block_hash=old_hash,
-                    canonical_block_hash=canonical_hash,
-                )
+                ledger = FinancialLedgerService(session)
+                try:
+                    if network.key == "ethereum_mainnet":
+                        await ledger.reverse_ethereum_mainnet_deposit(
+                            deposit.id,
+                            old_block_hash=old_hash,
+                            canonical_block_hash=canonical_hash,
+                        )
+                    else:
+                        await ledger.reverse_testnet_deposit(
+                            deposit.id,
+                            settings=self.settings,
+                            old_block_hash=old_hash,
+                            canonical_block_hash=canonical_hash,
+                        )
+                except FinancialExecutionDisabledError:
+                    logger.warning(
+                        "deposit_reorg_reversal_disabled",
+                        deposit_id=deposit.id,
+                        network=network.key,
+                    )
+                    continue
             else:
                 deposit.ledger_state = "reorged"
                 deposit.credit_error_code = "reorg_detected"

@@ -7,6 +7,7 @@ from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
 )
+from app.database.enums import AssetKind
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -200,4 +201,46 @@ def assets_for_network(
         if route.symbol in contracts
         else route
         for route in routes
+    )
+
+
+def asset_route_for(
+    network_key: str,
+    symbol: str,
+    settings: Settings | None = None,
+) -> MainnetAssetRoute | None:
+    normalized_symbol = symbol.strip().upper()
+    return next(
+        (
+            route
+            for route in assets_for_network(network_key, settings)
+            if route.symbol.upper() == normalized_symbol
+        ),
+        None,
+    )
+
+
+def asset_route_matches(
+    route: MainnetAssetRoute | None,
+    *,
+    kind: str | AssetKind,
+    contract_address: str | None,
+    decimals: int,
+) -> bool:
+    kind_value = kind.value if isinstance(kind, AssetKind) else kind
+    if (
+        route is None
+        or not route.production_ready
+        or type(decimals) is not int
+        or decimals != route.decimals
+    ):
+        return False
+    if route.kind == "native":
+        return kind_value == "native" and contract_address is None
+    return (
+        route.kind == "token"
+        and kind_value == "erc20"
+        and bool(route.contract_or_mint)
+        and bool(contract_address)
+        and route.contract_or_mint.lower() == contract_address.lower()
     )

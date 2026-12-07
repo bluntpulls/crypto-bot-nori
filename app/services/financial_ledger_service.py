@@ -29,6 +29,7 @@ from app.database.enums import AssetKind, CheckStatus, TxDirection, TxStatus, Us
 from app.database.models import (
     BingxPayoutDestinationVersion,
     Deposit,
+    EthereumWithdrawalExecution,
     FeeAssessment,
     FeePayout,
     FeePayoutOutbox,
@@ -63,6 +64,10 @@ from app.services.bingx_destination_approval import (
     BingxDestinationApprovalService,
 )
 from app.services.fee_payout_fingerprint import compute_fee_payout_intent_fingerprint
+from app.services.mainnet_asset_registry import (
+    asset_route_for,
+    asset_route_matches,
+)
 from app.services.transfer_quote_service import (
     MINIMUM_TRANSFER_USD,
     PLATFORM_FEE_USDT,
@@ -511,13 +516,19 @@ class FinancialLedgerService:
         execution_settings: Settings | None = None,
         commit: bool = True,
     ) -> tuple[FinancialOperation, TransferQuote]:
-        if expected_is_testnet is not True:
-            raise FinancialLedgerConflict(
-                "Reviewed withdrawals are restricted to testnet"
-            )
+        if type(expected_is_testnet) is not bool:
+            raise FinancialLedgerConflict("Withdrawal network mode is invalid")
         if execution_settings is None:
             financial_execution.assert_financial_execution_allowed(
-                "reviewed testnet withdrawal reservation"
+                "reviewed withdrawal reservation"
+            )
+        elif expected_is_testnet is False:
+            if execution_settings.is_testnet:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet withdrawals require explicit Mainnet mode"
+                )
+            financial_execution.assert_financial_execution_allowed(
+                "Ethereum Mainnet withdrawal reservation"
             )
         key = self._operation_key("reviewed-withdrawal", quote_id, idempotency_key)
         await self._require_read_committed()
@@ -535,12 +546,27 @@ class FinancialLedgerService:
             if quote is None:
                 raise LookupError("Transfer quote not found")
             network = await self.session.get(SupportedNetwork, quote.network_id)
-            financial_execution.assert_testnet_execution_allowed(
-                execution_settings,
-                network_key=network.key if network is not None else "",
-                network_is_testnet=network.is_testnet if network is not None else False,
-                chain_id=network.chain_id if network is not None else None,
-            )
+            if expected_is_testnet is False:
+                if (
+                    network is None
+                    or network.key != "ethereum_mainnet"
+                    or network.network_family != "evm"
+                    or network.chain_id != 1
+                    or network.is_testnet
+                ):
+                    raise FinancialLedgerConflict(
+                        "Mainnet reviewed withdrawals require Ethereum chain ID 1"
+                    )
+                financial_execution.assert_financial_execution_allowed(
+                    "Ethereum Mainnet withdrawal reservation"
+                )
+            else:
+                financial_execution.assert_testnet_execution_allowed(
+                    execution_settings,
+                    network_key=network.key if network is not None else "",
+                    network_is_testnet=network.is_testnet if network is not None else False,
+                    chain_id=network.chain_id if network is not None else None,
+                )
             asset = await self.session.get(SupportedToken, quote.asset_token_id)
             fee_token = await self.session.get(SupportedToken, quote.fee_token_id)
             network_fee_token = (
@@ -579,11 +605,85 @@ class FinancialLedgerService:
                     )
                 )
                 or not network.is_active
-                or not network.is_testnet
+                or network.is_testnet != expected_is_testnet
+                or (
+                    expected_is_testnet is False
+                    and (
+                        network.key != "ethereum_mainnet"
+                        or network.network_family != "evm"
+                        or network.chain_id != 1
+                    )
+                )
             ):
                 raise FinancialLedgerConflict(
-                    "Quote does not target a supported testnet withdrawal"
+                    "Quote does not target a supported withdrawal network"
                 )
+            if expected_is_testnet is False:
+                asset_route = asset_route_for(
+                    "ethereum",
+                    asset.symbol,
+                    execution_settings,
+                )
+                fee_route = asset_route_for(
+                    "ethereum",
+                    fee_token.symbol,
+                    execution_settings,
+                )
+                network_fee_route = (
+                    asset_route_for(
+                        "ethereum",
+                        network_fee_token.symbol,
+                        execution_settings,
+                    )
+                    if network_fee_token is not None
+                    else None
+                )
+                maximum_network_fee = (
+                    Decimal(str(quote.maximum_network_fee))
+                    if quote.maximum_network_fee is not None
+                    else _ZERO
+                )
+                if (
+                    not asset_route_matches(
+                        asset_route,
+                        kind=asset.kind,
+                        contract_address=asset.contract_address,
+                        decimals=asset.decimals,
+                    )
+                    or not asset_route_matches(
+                        fee_route,
+                        kind=fee_token.kind,
+                        contract_address=fee_token.contract_address,
+                        decimals=fee_token.decimals,
+                    )
+                    or not asset_route_matches(
+                        network_fee_route,
+                        kind=(
+                            network_fee_token.kind
+                            if network_fee_token is not None
+                            else None
+                        ),
+                        contract_address=(
+                            network_fee_token.contract_address
+                            if network_fee_token is not None
+                            else None
+                        ),
+                        decimals=(
+                            network_fee_token.decimals
+                            if network_fee_token is not None
+                            else -1
+                        ),
+                    )
+                    or network_fee_token is None
+                    or network_fee_token.symbol.upper() != "ETH"
+                    or network_fee_token.kind != AssetKind.NATIVE
+                    or network_fee_token.decimals != 18
+                    or not maximum_network_fee.is_finite()
+                    or maximum_network_fee <= 0
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet quote assets or fee policy are incomplete"
+                    )
 
             operation = await self.session.scalar(
                 select(FinancialOperation)
@@ -647,6 +747,34 @@ class FinancialLedgerService:
                         asset.decimals,
                     )
                 ).scaleb(-asset.decimals)
+                network_fee_amount = _ZERO
+                network_fee_account = None
+                network_fee_reserved_account = None
+                if network.key == "ethereum_mainnet":
+                    if network_fee_token is None or quote.maximum_network_fee is None:
+                        raise FinancialLedgerConflict(
+                            "Ethereum Mainnet withdrawal has no network-fee asset or ceiling"
+                        )
+                    network_fee_amount = Decimal(
+                        self._transfer_base_units(
+                            Decimal(str(quote.maximum_network_fee)),
+                            network_fee_token.decimals,
+                        )
+                    ).scaleb(-network_fee_token.decimals)
+                    network_fee_account = await self._get_or_create_account(
+                        account_type="customer_wallet",
+                        wallet_id=wallet.id,
+                        network_id=quote.network_id,
+                        asset_token_id=network_fee_token.id,
+                        token_locked=True,
+                    )
+                    network_fee_reserved_account = await self._get_or_create_account(
+                        account_type="customer_reserved",
+                        wallet_id=wallet.id,
+                        network_id=quote.network_id,
+                        asset_token_id=network_fee_token.id,
+                        token_locked=True,
+                    )
                 principal_account = await self._get_or_create_account(
                     account_type="customer_wallet",
                     wallet_id=wallet.id,
@@ -685,6 +813,8 @@ class FinancialLedgerService:
                         principal_reserved_account,
                         fee_account,
                         fee_reserved_account,
+                        network_fee_account,
+                        network_fee_reserved_account,
                     )
                     if account is not None
                 }
@@ -714,10 +844,36 @@ class FinancialLedgerService:
                 required_principal = principal_amount
                 if fee_amount > 0 and quote.fee_token_id == asset.id:
                     required_principal += fee_amount
+                if network_fee_token is not None and network_fee_token.id == asset.id:
+                    required_principal += network_fee_amount
                 if principal_available < required_principal:
                     raise FinancialLedgerConflict(
                         "Insufficient posted balance for withdrawal principal and fee"
                     )
+                if (
+                    network_fee_amount > 0
+                    and network_fee_account is not None
+                    and network_fee_reserved_account is not None
+                ):
+                    network_fee_account = accounts_by_id[network_fee_account.id]
+                    network_fee_reserved_account = accounts_by_id[
+                        network_fee_reserved_account.id
+                    ]
+                    if (
+                        not network_fee_account.is_active
+                        or not network_fee_reserved_account.is_active
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Ethereum Mainnet network-fee account is inactive"
+                        )
+                    if (
+                        network_fee_token.id != asset.id
+                        and await self._account_balance(network_fee_account.id)
+                        < network_fee_amount
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Insufficient posted ETH balance to reserve the network fee"
+                        )
                 if fee_account is not None and fee_reserved_account is not None:
                     fee_account = accounts_by_id[fee_account.id]
                     fee_reserved_account = accounts_by_id[fee_reserved_account.id]
@@ -742,6 +898,29 @@ class FinancialLedgerService:
                 )
                 self.session.add(operation)
                 await self.session.flush()
+                reservation_postings = [
+                    (principal_account.id, "debit", principal_amount),
+                    (
+                        principal_reserved_account.id,
+                        "credit",
+                        principal_amount,
+                    ),
+                ]
+                if (
+                    network_fee_amount > 0
+                    and network_fee_account is not None
+                    and network_fee_reserved_account is not None
+                ):
+                    reservation_postings.extend(
+                        (
+                            (network_fee_account.id, "debit", network_fee_amount),
+                            (
+                                network_fee_reserved_account.id,
+                                "credit",
+                                network_fee_amount,
+                            ),
+                        )
+                    )
                 await self._post_journal(
                     operation_id=operation.id,
                     journal_type="withdrawal_reservation",
@@ -750,14 +929,7 @@ class FinancialLedgerService:
                         quote.id,
                         idempotency_key,
                     ),
-                    postings=(
-                        (principal_account.id, "debit", principal_amount),
-                        (
-                            principal_reserved_account.id,
-                            "credit",
-                            principal_amount,
-                        ),
-                    ),
+                    postings=tuple(reservation_postings),
                 )
                 if fee_amount > 0:
                     await self.reserve_fee(
@@ -819,6 +991,7 @@ class FinancialLedgerService:
         quote_id: UUID,
     ) -> None:
         operation, quote, _ = await self._load_operation(operation_id)
+        network = await self.session.get(SupportedNetwork, quote.network_id)
         if (
             operation.operation_type != "withdrawal"
             or operation.status not in {"reserved", "uncertain"}
@@ -864,14 +1037,84 @@ class FinancialLedgerService:
             raise FinancialLedgerConflict(
                 "Withdrawal principal reservation is missing"
             )
+        expected_reservation = [
+            (wallet_account.id, "debit", amount),
+            (reserved_account.id, "credit", amount),
+        ]
+        reserved_principal_required = amount
+        if network.key == "ethereum_mainnet":
+            network_fee_token = (
+                await self.session.get(
+                    SupportedToken,
+                    quote.network_fee_token_id,
+                )
+                if quote.network_fee_token_id is not None
+                else None
+            )
+            if (
+                network_fee_token is None
+                or network_fee_token.network_id != network.id
+                or network_fee_token.symbol.upper() != "ETH"
+                or network_fee_token.kind != AssetKind.NATIVE
+                or network_fee_token.decimals != 18
+                or quote.maximum_network_fee is None
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet network-fee reservation identity is missing"
+                )
+            maximum_network_fee = Decimal(str(quote.maximum_network_fee))
+            if not maximum_network_fee.is_finite() or maximum_network_fee <= 0:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet network-fee ceiling is invalid"
+                )
+            network_fee_amount = Decimal(
+                self._transfer_base_units(
+                    maximum_network_fee,
+                    network_fee_token.decimals,
+                )
+            ).scaleb(-network_fee_token.decimals)
+            if network_fee_amount != maximum_network_fee:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet network-fee ceiling has invalid precision"
+                )
+            gas_wallet_account = await self._get_account(
+                account_type="customer_wallet",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
+            )
+            gas_reserved_account = await self._get_account(
+                account_type="customer_reserved",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
+            )
+            if (
+                gas_wallet_account is None
+                or gas_reserved_account is None
+                or not gas_wallet_account.is_active
+                or not gas_reserved_account.is_active
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet network-fee ledger accounts are missing"
+                )
+            expected_reservation.extend(
+                (
+                    (gas_wallet_account.id, "debit", network_fee_amount),
+                    (gas_reserved_account.id, "credit", network_fee_amount),
+                )
+            )
+            if network_fee_token.id == token.id:
+                reserved_principal_required += network_fee_amount
+            elif await self._account_balance(gas_reserved_account.id) < network_fee_amount:
+                raise FinancialLedgerConflict(
+                    "Reserved Ethereum Mainnet network fee is no longer available"
+                )
         await self._assert_journal(
             reservation,
-            expected=(
-                (wallet_account.id, "debit", amount),
-                (reserved_account.id, "credit", amount),
-            ),
+            expected=tuple(expected_reservation),
         )
-        if await self._account_balance(reserved_account.id) < amount:
+        if await self._account_balance(reserved_account.id) < reserved_principal_required:
             raise FinancialLedgerConflict(
                 "Reserved withdrawal principal is no longer available"
             )
@@ -976,6 +1219,11 @@ class FinancialLedgerService:
             operation.status = "succeeded" if succeeded else "failed"
             await self.session.flush()
             token = await self._lock_token(quote.network_id, quote.asset_token_id)
+            network = await self.session.get(SupportedNetwork, quote.network_id)
+            if network is None:
+                raise FinancialLedgerConflict(
+                    "Reviewed withdrawal network identity is missing"
+                )
             amount = Decimal(
                 self._transfer_base_units(
                     Decimal(str(quote.amount)),
@@ -994,6 +1242,172 @@ class FinancialLedgerService:
                 raise FinancialLedgerConflict(
                     "Reserved withdrawal principal is missing"
                 )
+            network_fee_postings: list[tuple[UUID, str, Decimal]] = []
+            if network is not None and network.key == "ethereum_mainnet":
+                fee_token = (
+                    await self._lock_token(
+                        quote.network_id,
+                        quote.network_fee_token_id,
+                    )
+                    if quote.network_fee_token_id is not None
+                    else None
+                )
+                if (
+                    fee_token is None
+                    or fee_token.symbol.upper() != "ETH"
+                    or fee_token.kind != AssetKind.NATIVE
+                    or fee_token.decimals != 18
+                    or quote.maximum_network_fee is None
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet settlement fee identity is missing"
+                    )
+                maximum_fee = Decimal(str(quote.maximum_network_fee))
+                if not maximum_fee.is_finite() or maximum_fee <= 0:
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet settlement fee ceiling is invalid"
+                    )
+                maximum_fee = Decimal(
+                    self._transfer_base_units(maximum_fee, fee_token.decimals)
+                ).scaleb(-fee_token.decimals)
+                transaction = await self.session.scalar(
+                    select(Transaction)
+                    .where(Transaction.transfer_quote_id == quote.id)
+                    .with_for_update()
+                )
+                execution = await self.session.scalar(
+                    select(EthereumWithdrawalExecution)
+                    .where(EthereumWithdrawalExecution.operation_id == operation.id)
+                    .with_for_update()
+                )
+                actual_fee = _ZERO
+                has_transaction_hash = (
+                    transaction is not None and transaction.tx_hash is not None
+                )
+                broadcast_attempted = (
+                    execution is not None
+                    and execution.broadcast_attempt_count == 1
+                )
+                if has_transaction_hash:
+                    if transaction is None or transaction.tx_hash is None:
+                        raise FinancialLedgerConflict(
+                            "Ethereum transaction identity could not be loaded"
+                        )
+                    if (
+                        execution is None
+                        or execution.signed_transaction_hash is None
+                        or transaction.tx_hash.lower()
+                        not in {
+                            execution.signed_transaction_hash.lower(),
+                            (execution.replacement_tx_hash or "").lower(),
+                        }
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Ethereum transaction hash has no matching durable execution"
+                        )
+                    if (
+                        not transaction.network_fee_is_actual
+                        or transaction.fee_amount is None
+                    ):
+                        if broadcast_attempted:
+                            raise FinancialLedgerConflict(
+                                "Ethereum Mainnet receipt fee is not verified"
+                            )
+                    else:
+                        actual_fee = Decimal(str(transaction.fee_amount))
+                        if (
+                            not actual_fee.is_finite()
+                            or actual_fee < 0
+                            or actual_fee > maximum_fee
+                        ):
+                            raise FinancialLedgerConflict(
+                                "Ethereum Mainnet actual fee exceeds its reserved ceiling"
+                            )
+                        if actual_fee > 0:
+                            self._transfer_base_units(actual_fee, fee_token.decimals)
+                elif succeeded:
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet success requires a persisted transaction receipt"
+                    )
+                elif broadcast_attempted:
+                    raise FinancialLedgerConflict(
+                        "Uncertain Ethereum broadcast cannot release its reservation"
+                    )
+                if succeeded and not (
+                    has_transaction_hash
+                    and execution is not None
+                    and execution.broadcast_attempt_count == 1
+                    and transaction is not None
+                    and transaction.network_fee_is_actual
+                    and transaction.status == TxStatus.CONFIRMED
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet success requires a verified broadcast receipt"
+                    )
+                if (
+                    broadcast_attempted
+                    and (
+                        transaction is None
+                        or transaction.status != TxStatus.FAILED
+                        or not transaction.network_fee_is_actual
+                    )
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet failure requires a verified failed receipt"
+                    )
+                gas_reserved_account = await self._get_account(
+                    account_type="customer_reserved",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=fee_token.id,
+                )
+                gas_wallet_account = await self._get_account(
+                    account_type="customer_wallet",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=fee_token.id,
+                )
+                if (
+                    gas_reserved_account is None
+                    or gas_wallet_account is None
+                    or not gas_reserved_account.is_active
+                    or not gas_wallet_account.is_active
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet network-fee reservation accounts are missing"
+                    )
+                required_gas_reserve = maximum_fee
+                if fee_token.id == token.id:
+                    required_gas_reserve += amount
+                if (
+                    await self._account_balance(gas_reserved_account.id)
+                    < required_gas_reserve
+                ):
+                    raise FinancialLedgerConflict(
+                        "Reserved Ethereum Mainnet network fee is missing"
+                    )
+                if actual_fee > 0:
+                    expense_account = await self._get_or_create_account(
+                        account_type="treasury_network_expense",
+                        wallet_id=None,
+                        network_id=quote.network_id,
+                        asset_token_id=fee_token.id,
+                        token_locked=True,
+                    )
+                    network_fee_postings.extend(
+                        (
+                            (gas_reserved_account.id, "debit", actual_fee),
+                            (expense_account.id, "credit", actual_fee),
+                        )
+                    )
+                unused_fee = maximum_fee - actual_fee
+                if unused_fee > 0:
+                    network_fee_postings.extend(
+                        (
+                            (gas_reserved_account.id, "debit", unused_fee),
+                            (gas_wallet_account.id, "credit", unused_fee),
+                        )
+                    )
             if succeeded:
                 clearing_account = await self._get_or_create_account(
                     account_type="withdrawal_clearing",
@@ -1010,9 +1424,12 @@ class FinancialLedgerService:
                         quote.id,
                         quote.idempotency_key or "",
                     ),
-                    postings=(
-                        (reserved_account.id, "debit", amount),
-                        (clearing_account.id, "credit", amount),
+                    postings=tuple(
+                        [
+                            (reserved_account.id, "debit", amount),
+                            (clearing_account.id, "credit", amount),
+                        ]
+                        + network_fee_postings
                     ),
                 )
                 await self._complete_payment_check_claim(quote)
@@ -1035,11 +1452,17 @@ class FinancialLedgerService:
                         quote.id,
                         quote.idempotency_key or "",
                     ),
-                    postings=(
-                        (reserved_account.id, "debit", amount),
-                        (wallet_account.id, "credit", amount),
+                    postings=tuple(
+                        [
+                            (reserved_account.id, "debit", amount),
+                            (wallet_account.id, "credit", amount),
+                        ]
+                        + network_fee_postings
                     ),
                 )
+            if network.key == "ethereum_mainnet" and execution is not None:
+                execution.recovery_status = "confirmed" if succeeded else "failed"
+                execution.recovery_last_checked_at = datetime.now(UTC)
             if Decimal(str(quote.platform_fee_amount)) > 0:
                 if succeeded:
                     await self.accrue_fee(
@@ -2301,6 +2724,333 @@ class FinancialLedgerService:
             deposit.credit_error_code = "reorg_detected"
             transaction.status = TxStatus.FAILED
             transaction.error_message = "Deposit block was removed by a testnet reorganization"
+            await self.session.flush()
+            return journal
+
+    async def credit_ethereum_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        settings: Settings,
+    ) -> FinancialJournal:
+        financial_execution.assert_financial_execution_allowed(
+            "Ethereum Mainnet deposit ledger credit"
+        )
+        async with self.session.begin_nested():
+            await self._require_read_committed()
+            deposit = await self.session.scalar(
+                select(Deposit)
+                .where(Deposit.id == deposit_id)
+                .with_for_update()
+            )
+            if deposit is None:
+                raise LookupError("Ethereum Mainnet deposit was not found")
+            transaction = await self.session.scalar(
+                select(Transaction)
+                .where(Transaction.id == deposit.transaction_id)
+                .with_for_update()
+            )
+            if transaction is None:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit transaction is missing"
+                )
+            network = await self.session.scalar(
+                select(SupportedNetwork)
+                .where(SupportedNetwork.id == transaction.network_id)
+                .with_for_update()
+            )
+            if network is None:
+                raise LookupError("Ethereum Mainnet deposit network was not found")
+            if (
+                network.key != "ethereum_mainnet"
+                or network.network_family != "evm"
+                or network.chain_id != 1
+                or network.is_testnet
+                or not network.is_active
+                or network.confirmations <= 0
+                or transaction.direction != TxDirection.DEPOSIT
+                or transaction.status != TxStatus.CONFIRMED
+                or transaction.network_id != network.id
+                or transaction.wallet_id is None
+                or transaction.token_id is None
+                or transaction.tx_hash is None
+                or transaction.block_number is None
+                or transaction.block_hash is None
+                or transaction.event_index < -1
+                or transaction.confirmations < network.confirmations
+                or not re.fullmatch(r"0x[0-9a-fA-F]{64}", transaction.tx_hash)
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", transaction.block_hash)
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit lacks a confirmed chain-1 identity"
+                )
+
+            token = await self._lock_token(network.id, transaction.token_id)
+            address = await self.session.scalar(
+                select(WalletAddress)
+                .where(
+                    WalletAddress.wallet_id == transaction.wallet_id,
+                    WalletAddress.network_id == network.id,
+                    WalletAddress.address == transaction.to_address,
+                )
+                .with_for_update()
+            )
+            wallet = await self.session.scalar(
+                select(Wallet)
+                .where(
+                    Wallet.id == transaction.wallet_id,
+                    Wallet.user_id == transaction.user_id,
+                )
+                .with_for_update()
+            )
+            user = (
+                await self.session.get(User, transaction.user_id)
+                if wallet is not None
+                else None
+            )
+            if (
+                address is None
+                or wallet is None
+                or user is None
+                or not wallet.is_active
+                or wallet.status != "active"
+                or wallet.wallet_type != "custodial"
+                or wallet.mode.value != "custodial"
+                or user.status != UserStatus.ACTIVE
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit recipient is not an active owned custodial wallet"
+                )
+            if wallet.network_id is not None and (
+                wallet.network_id != network.id
+                or wallet.asset_token_id != token.id
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit asset does not match the scoped wallet"
+                )
+            if (
+                not token.is_active
+                or token.symbol.upper() != transaction.asset_symbol.upper()
+                or token.decimals < 0
+                or token.decimals > 18
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit token identity is inactive or mismatched"
+                )
+            if token.kind == AssetKind.NATIVE:
+                if (
+                    token.symbol.upper() != "ETH"
+                    or network.native_symbol.upper() != "ETH"
+                    or deposit.contract_address is not None
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet native deposit identity is invalid"
+                    )
+            elif token.kind == AssetKind.ERC20:
+                from app.services.mainnet_asset_registry import assets_for_network
+
+                registered = {
+                    asset.symbol.upper(): asset
+                    for asset in assets_for_network("ethereum", settings)
+                }.get(token.symbol.upper())
+                if (
+                    registered is None
+                    or registered.kind != "token"
+                    or not registered.contract_or_mint
+                    or not token.contract_address
+                    or deposit.contract_address is None
+                    or registered.contract_or_mint.lower()
+                    != token.contract_address.lower()
+                    or token.contract_address.lower()
+                    != deposit.contract_address.lower()
+                    or token.decimals != registered.decimals
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum Mainnet token deposit does not match "
+                        "the configured asset registry"
+                    )
+            else:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit token standard is unsupported"
+                )
+
+            amount = Decimal(str(transaction.amount))
+            if (
+                not amount.is_finite()
+                or amount <= 0
+                or amount.scaleb(token.decimals)
+                != amount.scaleb(token.decimals).to_integral_value()
+                or amount >= Decimal("1e18")
+            ):
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit amount is invalid for its token precision"
+                )
+            existing = await self.session.scalar(
+                select(FinancialJournal)
+                .where(
+                    FinancialJournal.deposit_id == deposit.id,
+                    FinancialJournal.journal_type == "deposit",
+                )
+                .with_for_update()
+            )
+            wallet_account = await self._get_or_create_account(
+                account_type="customer_wallet",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=token.id,
+                token_locked=True,
+            )
+            clearing_account = await self._get_or_create_account(
+                account_type="deposit_clearing",
+                wallet_id=None,
+                network_id=network.id,
+                asset_token_id=token.id,
+                token_locked=True,
+            )
+            expected = (
+                (clearing_account.id, "debit", amount),
+                (wallet_account.id, "credit", amount),
+            )
+            if existing is not None:
+                if deposit.ledger_state != "credited":
+                    raise FinancialLedgerConflict(
+                        "An Ethereum Mainnet deposit journal exists without credited state"
+                    )
+                await self._assert_journal(existing, expected=expected)
+                return existing
+            if deposit.ledger_state != "pending":
+                raise FinancialLedgerConflict(
+                    "Only a pending confirmed Ethereum Mainnet deposit may be credited"
+                )
+            journal = await self._post_journal(
+                operation_id=None,
+                journal_type="deposit",
+                idempotency_key=f"ethereum-mainnet-deposit:{deposit.id}",
+                postings=expected,
+                deposit_id=deposit.id,
+            )
+            deposit.ledger_state = "credited"
+            deposit.credited_at = datetime.now(UTC)
+            deposit.credit_error_code = None
+            await self.session.flush()
+            return journal
+
+    async def reverse_ethereum_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        old_block_hash: str,
+        canonical_block_hash: str,
+    ) -> FinancialJournal:
+        financial_execution.assert_financial_execution_allowed(
+            "Ethereum Mainnet deposit reorganization reversal"
+        )
+        if (
+            not re.fullmatch(r"[0-9a-fA-F]{64}", old_block_hash)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", canonical_block_hash)
+            or old_block_hash.lower() == canonical_block_hash.lower()
+        ):
+            raise FinancialLedgerConflict(
+                "Ethereum Mainnet reorganization evidence is invalid"
+            )
+        async with self.session.begin_nested():
+            await self._require_read_committed()
+            deposit = await self.session.scalar(
+                select(Deposit)
+                .where(Deposit.id == deposit_id)
+                .with_for_update()
+            )
+            if deposit is None:
+                raise LookupError("Ethereum Mainnet deposit was not found")
+            transaction = await self.session.scalar(
+                select(Transaction)
+                .where(Transaction.id == deposit.transaction_id)
+                .with_for_update()
+            )
+            if transaction is None:
+                raise FinancialLedgerConflict(
+                    "Reorganized Ethereum Mainnet deposit transaction is missing"
+                )
+            network = await self.session.get(
+                SupportedNetwork,
+                transaction.network_id,
+            )
+            if network is None:
+                raise LookupError("Ethereum Mainnet deposit network was not found")
+            if (
+                network.key != "ethereum_mainnet"
+                or network.network_family != "evm"
+                or network.chain_id != 1
+                or network.is_testnet
+                or not network.is_active
+                or transaction.direction != TxDirection.DEPOSIT
+                or transaction.network_id != network.id
+                or transaction.block_hash is None
+                or transaction.block_hash.lower() != old_block_hash.lower()
+                or deposit.ledger_state not in {"credited", "reversed"}
+            ):
+                raise FinancialLedgerConflict(
+                    "Only the matching credited Ethereum Mainnet deposit can be reversed"
+                )
+            original = await self.session.scalar(
+                select(FinancialJournal)
+                .where(
+                    FinancialJournal.deposit_id == deposit.id,
+                    FinancialJournal.journal_type == "deposit",
+                )
+                .with_for_update()
+            )
+            if original is None:
+                raise FinancialLedgerConflict(
+                    "Credited Ethereum Mainnet deposit has no original ledger journal"
+                )
+            original_postings = await self._journal_postings(original.id)
+            if len(original_postings) != 2:
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit journal cannot be safely reversed"
+                )
+            inverse = tuple(
+                (
+                    posting.account_id,
+                    "credit" if posting.side == "debit" else "debit",
+                    Decimal(posting.amount),
+                )
+                for posting in original_postings
+            )
+            existing = await self.session.scalar(
+                select(FinancialJournal)
+                .where(
+                    FinancialJournal.deposit_id == deposit.id,
+                    FinancialJournal.journal_type == "deposit_reversal",
+                )
+                .with_for_update()
+            )
+            if existing is not None:
+                if deposit.ledger_state != "reversed":
+                    raise FinancialLedgerConflict(
+                        "An Ethereum Mainnet reversal journal exists without reversed state"
+                    )
+                await self._assert_journal(existing, expected=inverse)
+                return existing
+            if deposit.ledger_state != "credited":
+                raise FinancialLedgerConflict(
+                    "Ethereum Mainnet deposit is not in a reversible credited state"
+                )
+            journal = await self._post_journal(
+                operation_id=None,
+                journal_type="deposit_reversal",
+                idempotency_key=f"ethereum-mainnet-deposit-reversal:{deposit.id}",
+                postings=inverse,
+                reversal_of_id=original.id,
+                deposit_id=deposit.id,
+            )
+            deposit.ledger_state = "reversed"
+            deposit.reversed_at = datetime.now(UTC)
+            deposit.credit_error_code = "reorg_detected"
+            transaction.status = TxStatus.FAILED
+            transaction.error_message = (
+                "Deposit block was removed by an Ethereum Mainnet reorganization"
+            )
             await self.session.flush()
             return journal
 

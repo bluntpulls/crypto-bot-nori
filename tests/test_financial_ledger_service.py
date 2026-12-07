@@ -43,6 +43,7 @@ from app.database.models import (
     FeePayout,
     FeePayoutAuditEvent,
     FeePayoutOutbox,
+    EthereumWithdrawalExecution,
     FinancialAccount,
     FinancialJournal,
     FinancialOperation,
@@ -120,9 +121,9 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0063_ethereum_mainnet":
+        if version != "0064_ethereum_withdrawal_recovery":
             pytest.fail(
-                "Expected schema 0063_ethereum_mainnet, "
+                "Expected schema 0064_ethereum_withdrawal_recovery, "
                 f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -2354,6 +2355,8 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0061_review_guard",
             "0062_check_reviewed_claims",
             "0063_ethereum_mainnet",
+            "0064_ethereum_withdrawal_recovery",
+            "0064_ethereum_withdrawal_recovery",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"
@@ -3635,3 +3638,404 @@ async def test_concurrent_duplicate_destination_approvals_are_idempotent(
                     reason="Second non-idempotent approval attempt",
                     idempotency_key=f"concurrent-review-different-{destination_id}",
                 )
+
+
+@pytest.mark.asyncio
+async def test_ethereum_mainnet_deposit_credit_and_reorg_reversal_are_idempotent(
+    ledger_sessions: async_sessionmaker[AsyncSession],
+    allow_financial_execution: None,
+) -> None:
+    from app.core.config import Settings
+    from app.database.enums import TxDirection, TxStatus
+    from app.database.models import Deposit, Transaction, WalletAddress
+
+    async with ledger_sessions() as session:
+        network = await session.scalar(
+                select(SupportedNetwork).where(
+                    SupportedNetwork.key == "ethereum_mainnet"
+                )
+        )
+        assert network is not None
+        token = await session.scalar(
+                select(SupportedToken).where(
+                    SupportedToken.network_id == network.id,
+                    SupportedToken.symbol == "ETH",
+                )
+        )
+        assert token is not None
+        previous_network_state = (network.is_active, network.confirmations)
+        previous_token_state = token.is_active
+        network.is_active = True
+        network.confirmations = 2
+        token.is_active = True
+
+        suffix = uuid4().hex
+        user = User(
+                telegram_id=50_000_000_000 + int(suffix[:8], 16),
+                username=f"eth_mainnet_{suffix[:12]}",
+                language="en",
+                status=UserStatus.ACTIVE,
+        )
+        wallet = Wallet(
+                user=user,
+                network_id=network.id,
+                asset_token_id=token.id,
+                mode=WalletMode.CUSTODIAL,
+                label=f"eth-mainnet-{suffix[:8]}",
+                status="active",
+                wallet_type="custodial",
+                is_selected=False,
+                is_active=True,
+        )
+        session.add_all((user, wallet))
+        await session.flush()
+        address = WalletAddress(
+                wallet_id=wallet.id,
+                network_id=network.id,
+                address="0x" + suffix[:32].rjust(40, "0"),
+                last_scanned_block=123,
+        )
+        transaction = Transaction(
+                user_id=user.id,
+                wallet_id=wallet.id,
+                network_id=network.id,
+                token_id=token.id,
+                direction=TxDirection.DEPOSIT,
+                status=TxStatus.CONFIRMED,
+                amount=Decimal("0.25"),
+                asset_symbol="ETH",
+                from_address="0x" + ("1" * 40),
+                to_address=address.address,
+                tx_hash="0x" + ("a" * 64),
+                block_number=123,
+                block_hash="b" * 64,
+                event_index=-1,
+                confirmations=2,
+        )
+        session.add_all((address, transaction))
+        await session.flush()
+        deposit = Deposit(
+                transaction_id=transaction.id,
+                notified=False,
+                contract_address=None,
+        )
+        session.add(deposit)
+        await session.flush()
+
+        ledger = FinancialLedgerService(session)
+        settings = Settings(
+                _env_file=None,
+                TELEGRAM_BOT_TOKEN="123456789:test",
+        )
+        credit = await ledger.credit_ethereum_mainnet_deposit(
+                deposit.id,
+                settings=settings,
+        )
+        duplicate_credit = await ledger.credit_ethereum_mainnet_deposit(
+                deposit.id,
+                settings=settings,
+        )
+        assert duplicate_credit.id == credit.id
+        assert await ledger.wallet_account_balances(wallet.id) == [
+                ("ethereum_mainnet", "ETH", Decimal("0.250000000000000000"))
+        ]
+
+        canonical_hash = "c" * 64
+        reversal = await ledger.reverse_ethereum_mainnet_deposit(
+                deposit.id,
+                old_block_hash="b" * 64,
+                canonical_block_hash=canonical_hash,
+        )
+        duplicate_reversal = await ledger.reverse_ethereum_mainnet_deposit(
+                deposit.id,
+                old_block_hash="b" * 64,
+                canonical_block_hash=canonical_hash,
+        )
+        assert duplicate_reversal.id == reversal.id
+        assert deposit.ledger_state == "reversed"
+        assert transaction.status == TxStatus.FAILED
+        assert await ledger.wallet_account_balances(wallet.id) == [
+                ("ethereum_mainnet", "ETH", Decimal("0E-18"))
+        ]
+
+        network.is_active, network.confirmations = previous_network_state
+        token.is_active = previous_token_state
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "succeeded",
+        "transaction_status",
+        "network_fee_is_actual",
+        "expected_wallet_balance",
+    ),
+    [
+        (True, "CONFIRMED", True, Decimal("0.2288")),
+        (False, "FAILED", True, Decimal("0.2488")),
+        (False, "PENDING", False, Decimal("0.227")),
+    ],
+)
+async def test_ethereum_mainnet_withdrawal_settlement_accounts_for_actual_gas(
+    ledger_sessions: async_sessionmaker[AsyncSession],
+    allow_financial_execution: None,
+    succeeded: bool,
+    transaction_status: str,
+    network_fee_is_actual: bool,
+    expected_wallet_balance: Decimal,
+) -> None:
+    from app.core.config import Settings
+    from app.database.enums import TxDirection, TxStatus
+    from app.database.models import Deposit, Transaction, WalletAddress
+
+    async with ledger_sessions() as session:
+        network = await session.scalar(
+            select(SupportedNetwork).where(
+                SupportedNetwork.key == "ethereum_mainnet"
+            )
+        )
+        assert network is not None
+        eth = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "ETH",
+            )
+        )
+        usdt = await session.scalar(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol == "USDT",
+            )
+        )
+        assert eth is not None and usdt is not None
+        previous_network_state = (network.is_active, network.confirmations)
+        previous_eth_state = eth.is_active
+        network.is_active = True
+        network.confirmations = 2
+        eth.is_active = True
+
+        suffix = uuid4().hex
+        user = User(
+            telegram_id=60_000_000_000 + int(suffix[:8], 16),
+            username=f"eth_settlement_{suffix[:12]}",
+            language="en",
+            status=UserStatus.ACTIVE,
+        )
+        wallet = Wallet(
+            user=user,
+            network_id=network.id,
+            asset_token_id=eth.id,
+            mode=WalletMode.CUSTODIAL,
+            label=f"eth-settlement-{suffix[:8]}",
+            status="active",
+            wallet_type="custodial",
+            is_selected=False,
+            is_active=True,
+        )
+        session.add_all((user, wallet))
+        await session.flush()
+        address = WalletAddress(
+            wallet_id=wallet.id,
+            network_id=network.id,
+            address="0x" + suffix[:32].rjust(40, "0"),
+            last_scanned_block=321,
+        )
+        deposit_transaction = Transaction(
+            user_id=user.id,
+            wallet_id=wallet.id,
+            network_id=network.id,
+            token_id=eth.id,
+            direction=TxDirection.DEPOSIT,
+            status=TxStatus.CONFIRMED,
+            amount=Decimal("0.25"),
+            asset_symbol="ETH",
+            from_address="0x" + ("1" * 40),
+            to_address=address.address,
+            tx_hash="0x" + ("d" * 64),
+            block_number=321,
+            block_hash="e" * 64,
+            event_index=-1,
+            confirmations=2,
+        )
+        session.add_all((address, deposit_transaction))
+        await session.flush()
+        deposit = Deposit(
+            transaction_id=deposit_transaction.id,
+            notified=False,
+            contract_address=None,
+        )
+        session.add(deposit)
+        await session.flush()
+
+        settings = Settings(
+            _env_file=None,
+            TELEGRAM_BOT_TOKEN="123456789:test",
+        )
+        ledger = FinancialLedgerService(session)
+        await ledger.credit_ethereum_mainnet_deposit(deposit.id, settings=settings)
+
+        now = datetime.now(UTC)
+        quote = TransferQuote(
+            user_id=user.id,
+            wallet_id=wallet.id,
+            operation_type="withdrawal",
+            network_id=network.id,
+            asset_token_id=eth.id,
+            recipient_address="0x" + ("2" * 40),
+            amount=Decimal("0.02"),
+            recipient_amount=Decimal("0.02"),
+            amount_usd=Decimal("60"),
+            idempotency_key=f"eth-settlement-{suffix}",
+            fee_token_id=usdt.id,
+            platform_fee_amount=Decimal("0"),
+            platform_fee_usd=Decimal("0"),
+            network_fee_token_id=eth.id,
+            estimated_network_fee=Decimal("0.001"),
+            estimated_network_fee_usd=Decimal("3"),
+            maximum_network_fee=Decimal("0.003"),
+            maximum_network_fee_usd=Decimal("9"),
+            price_provenance={},
+            policy_version="test",
+            request_fingerprint="0" * 64,
+            status="confirmed",
+            expires_at=now + timedelta(minutes=5),
+            created_at=now,
+            confirmed_at=now,
+        )
+        session.add(quote)
+        await session.flush()
+        operation = FinancialOperation(
+            quote_id=quote.id,
+            operation_type="withdrawal",
+            idempotency_key=f"eth-settlement-operation-{suffix}",
+            status="reserved",
+            review_status="approved",
+        )
+        session.add(operation)
+        await session.flush()
+
+        wallet_account = await ledger._get_or_create_account(
+            account_type="customer_wallet",
+            wallet_id=wallet.id,
+            network_id=network.id,
+            asset_token_id=eth.id,
+            token_locked=True,
+        )
+        reserved_account = await ledger._get_or_create_account(
+            account_type="customer_reserved",
+            wallet_id=wallet.id,
+            network_id=network.id,
+            asset_token_id=eth.id,
+            token_locked=True,
+        )
+        assert wallet_account is not None and reserved_account is not None
+        await ledger._post_journal(
+            operation_id=operation.id,
+            journal_type="withdrawal_reservation",
+            idempotency_key=f"eth-settlement-reservation-{suffix}",
+            postings=(
+                (wallet_account.id, "debit", Decimal("0.023")),
+                (reserved_account.id, "credit", Decimal("0.023")),
+            ),
+        )
+        withdrawal_transaction = Transaction(
+            user_id=user.id,
+            wallet_id=wallet.id,
+            network_id=network.id,
+            token_id=eth.id,
+            direction=TxDirection.WITHDRAWAL,
+            status=TxStatus[transaction_status],
+            amount=Decimal("0.02"),
+            amount_usd=Decimal("60"),
+            fee_amount=Decimal("0.0012") if network_fee_is_actual else None,
+            network_fee_usd=Decimal("3"),
+            network_fee_is_actual=network_fee_is_actual,
+            transfer_quote_id=quote.id,
+            service_fee_token_id=usdt.id,
+            service_fee_amount=Decimal("0"),
+            service_fee_usd=Decimal("0"),
+            asset_symbol="ETH",
+            from_address=address.address,
+            to_address=quote.recipient_address,
+            tx_hash="0x" + ("f" * 64),
+            idempotency_key=f"eth-settlement-transaction-{suffix}",
+        )
+        session.add(withdrawal_transaction)
+        await session.flush()
+        execution = EthereumWithdrawalExecution(
+            operation_id=operation.id,
+            quote_id=quote.id,
+            transaction_id=withdrawal_transaction.id,
+            network_id=network.id,
+            sender_address=address.address,
+            chain_id=1,
+            nonce=7,
+            signed_transaction_hash=withdrawal_transaction.tx_hash,
+            signer_id="isolated-test-signer",
+            broadcast_attempt_count=1,
+            broadcast_status="accepted" if network_fee_is_actual else "uncertain",
+            broadcast_attempted_at=now,
+            broadcast_finished_at=now,
+            broadcast_start_block=321,
+            broadcast_response_hash=(
+                withdrawal_transaction.tx_hash if network_fee_is_actual else None
+            ),
+            recovery_status=(
+                "pending" if network_fee_is_actual else "broadcast_uncertain"
+            ),
+        )
+        session.add(execution)
+        await session.flush()
+
+        if network_fee_is_actual:
+            await ledger.settle_reviewed_withdrawal(
+                quote_id=quote.id,
+                succeeded=succeeded,
+            )
+            await ledger.settle_reviewed_withdrawal(
+                quote_id=quote.id,
+                succeeded=succeeded,
+            )
+        else:
+            with pytest.raises(
+                FinancialLedgerConflict,
+                match="Ethereum Mainnet receipt fee is not verified",
+            ):
+                await ledger.settle_reviewed_withdrawal(
+                    quote_id=quote.id,
+                    succeeded=succeeded,
+                )
+
+        balances = await ledger.wallet_account_balances(wallet.id)
+        assert balances == [
+            ("ethereum_mainnet", "ETH", expected_wallet_balance)
+        ]
+        expense_account = await ledger._get_account(
+            account_type="treasury_network_expense",
+            wallet_id=None,
+            network_id=network.id,
+            asset_token_id=eth.id,
+        )
+        if network_fee_is_actual:
+            assert await ledger._account_balance(reserved_account.id) == Decimal("0")
+            assert expense_account is not None
+            assert await ledger._account_balance(expense_account.id) == Decimal("0.0012")
+        else:
+            assert await ledger._account_balance(reserved_account.id) == Decimal("0.023")
+            assert expense_account is None
+        settlement_count = await session.scalar(
+            select(func.count())
+            .select_from(FinancialJournal)
+            .where(
+                FinancialJournal.operation_id == operation.id,
+                FinancialJournal.journal_type.in_(
+                    ("withdrawal_settlement", "withdrawal_release")
+                ),
+            )
+        )
+        assert settlement_count == int(network_fee_is_actual)
+
+        network.is_active, network.confirmations = previous_network_state
+        eth.is_active = previous_eth_state
+        await session.commit()

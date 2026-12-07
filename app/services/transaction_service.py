@@ -14,6 +14,7 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 from app.database.enums import AssetKind, TxDirection, TxStatus
 from app.database.models import (
+    EthereumWithdrawalExecution,
     FinancialOperation,
     SupportedNetwork,
     SupportedToken,
@@ -29,6 +30,10 @@ from app.database.repositories import AuditRepository, NetworkRepository, Transa
 from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
+)
+from app.services.mainnet_asset_registry import (
+    asset_route_for,
+    asset_route_matches,
 )
 from app.services.limits_service import LimitsService
 from app.services.price_service import PriceService
@@ -93,7 +98,16 @@ class TransactionService:
         network = await self.networks.get_by_key(network_key)
         if network is None:
             raise ValueError("Unknown network")
-        if network.network_family != "tron" and (
+        if network.key == "ethereum_mainnet":
+            if (
+                network.network_family != "evm"
+                or network.chain_id != 1
+                or network.is_testnet
+                or not network.is_active
+                or self.settings.is_testnet
+            ):
+                raise ValueError("Ethereum Mainnet is unavailable in the configured network mode")
+        elif network.network_family != "tron" and (
             not network.is_active
             or network.is_testnet != self.settings.is_testnet
         ):
@@ -116,6 +130,21 @@ class TransactionService:
         ):
             raise ValueError("Unknown asset")
         TransferQuoteService._validate_token_precision(amount, token)
+        if network.key == "ethereum_mainnet":
+            route = asset_route_for(
+                "ethereum",
+                token.symbol,
+                self.settings,
+            )
+            if not asset_route_matches(
+                route,
+                kind=token.kind,
+                contract_address=token.contract_address,
+                decimals=token.decimals,
+            ):
+                raise ValueError(
+                    "Ethereum Mainnet asset is disabled or incomplete in its registry"
+                )
         if network.network_family == "tron":
             if token.kind == AssetKind.NATIVE:
                 if (
@@ -205,7 +234,12 @@ class TransactionService:
         transfer_quote_id: UUID | None = None,
         financial_operation_id: UUID | None = None,
     ) -> Transaction:
-        financial_execution.assert_testnet_execution_enabled(self.settings)
+        if self.settings.is_testnet:
+            financial_execution.assert_testnet_execution_enabled(self.settings)
+        else:
+            financial_execution.assert_financial_execution_allowed(
+                "Mainnet reviewed withdrawal"
+            )
         self.wallets.validate_financial_wallet(wallet, user_id=user_id)
 
         if transfer_quote_id is None or financial_operation_id is None:
@@ -269,12 +303,17 @@ class TransactionService:
         network, token, from_address, checksum, fee = await self.estimate_withdrawal(
             wallet, network_key, symbol, to_address, amount
         )
-        financial_execution.assert_testnet_execution_allowed(
-            self.settings,
-            network_key=network.key,
-            network_is_testnet=network.is_testnet,
-            chain_id=network.chain_id,
-        )
+        if network.key == "ethereum_mainnet":
+            financial_execution.assert_financial_execution_allowed(
+                "Ethereum Mainnet reviewed withdrawal"
+            )
+        else:
+            financial_execution.assert_testnet_execution_allowed(
+                self.settings,
+                network_key=network.key,
+                network_is_testnet=network.is_testnet,
+                chain_id=network.chain_id,
+            )
         amount_usd = Decimal(str(reviewed_quote.amount_usd))
         maximum_network_fee = Decimal(str(reviewed_quote.maximum_network_fee))
         if fee.estimated_fee_native > maximum_network_fee:
@@ -389,7 +428,8 @@ class TransactionService:
         signed_hash_persisted = False
         async def persist_signed_hash(
             tx_hash: str,
-            expiration_ms: int | None = None,
+            expiration_or_nonce: int | None = None,
+            signer_id: str | None = None,
         ) -> None:
             nonlocal signed_hash_persisted
             current_status = await self.session.scalar(
@@ -401,55 +441,143 @@ class TransactionService:
                 raise RuntimeError(
                     "Withdrawal is no longer pending and cannot be broadcast"
                 )
-            if expiration_ms is not None and (
-                isinstance(expiration_ms, bool)
-                or not isinstance(expiration_ms, int)
-                or expiration_ms <= 0
+            if network.key == "ethereum_mainnet":
+                if (
+                    isinstance(expiration_or_nonce, bool)
+                    or not isinstance(expiration_or_nonce, int)
+                    or expiration_or_nonce < 0
+                    or not isinstance(signer_id, str)
+                    or not signer_id.strip()
+                ):
+                    raise ValueError(
+                        "Signed Ethereum transaction metadata is invalid"
+                    )
+                execution = await self.session.scalar(
+                    select(EthereumWithdrawalExecution)
+                    .where(
+                        EthereumWithdrawalExecution.operation_id
+                        == financial_operation.id
+                    )
+                    .with_for_update()
+                )
+                if (
+                    execution is None
+                    or execution.transaction_id != tx.id
+                    or execution.sender_address.lower()
+                    != (tx.from_address or "").lower()
+                    or execution.chain_id != network.chain_id
+                    or execution.signed_transaction_hash is not None
+                    or execution.nonce is not None
+                    or execution.recovery_status != "signing"
+                ):
+                    raise FinancialLedgerConflict(
+                        "Ethereum signed transaction has no matching persisted intent"
+                    )
+                execution.nonce = expiration_or_nonce
+                execution.signed_transaction_hash = tx_hash
+                execution.signer_id = signer_id.strip()
+                execution.recovery_status = "prepared"
+            elif expiration_or_nonce is not None and (
+                isinstance(expiration_or_nonce, bool)
+                or not isinstance(expiration_or_nonce, int)
+                or expiration_or_nonce <= 0
             ):
                 raise ValueError("Signed transaction expiration is invalid")
             tx.tx_hash = tx_hash
-            tx.tx_expiration_ms = expiration_ms
+            tx.tx_expiration_ms = (
+                None if network.key == "ethereum_mainnet" else expiration_or_nonce
+            )
             await self.session.commit()
             signed_hash_persisted = True
 
         try:
-            if network.network_family == "tron":
+            if network.key == "ethereum_mainnet":
+                from app.services.ethereum_mainnet_withdrawal import (
+                    EthereumMainnetWithdrawalBroadcaster,
+                )
+
+                result = await EthereumMainnetWithdrawalBroadcaster(
+                    self.session,
+                    self.settings,
+                    self.wallets,
+                ).broadcast(
+                    quote_id=reviewed_quote.id,
+                    operation_id=financial_operation.id,
+                    transaction_id=tx.id,
+                    adapter=adapter,
+                    on_signed=persist_signed_hash,
+                )
+            elif network.network_family == "tron":
                 private_key = self.wallets.unlock_tron_key(wallet)
             elif network.key == "solana":
                 private_key = self.wallets.unlock_solana_key(wallet)
             else:
                 private_key = self.wallets.unlock_private_key(wallet)
-            send_args = {
-                "private_key": private_key,
-                "to_address": checksum,
-                "value": amount,
-                "token_contract": token.contract_address
-                if token.kind in {AssetKind.ERC20, AssetKind.TRC20}
-                else None,
-                "token_decimals": token.decimals,
-                "on_signed": persist_signed_hash,
-                "execution_settings": self.settings,
-            }
-            send_args["maximum_fee_native"] = maximum_network_fee
-            if network.network_family == "tron":
-                result = await adapter.send_transaction(
-                    from_address=from_address,
-                    **send_args,
-                )
-            else:
-                result = await adapter.send_transaction(**send_args)
+            if network.key != "ethereum_mainnet":
+                send_args = {
+                    "private_key": private_key,
+                    "to_address": checksum,
+                    "value": amount,
+                    "token_contract": token.contract_address
+                    if token.kind in {AssetKind.ERC20, AssetKind.TRC20}
+                    else None,
+                    "token_decimals": token.decimals,
+                    "on_signed": persist_signed_hash,
+                    "execution_settings": self.settings,
+                }
+                send_args["maximum_fee_native"] = maximum_network_fee
+                if network.network_family == "tron":
+                    result = await adapter.send_transaction(
+                        from_address=from_address,
+                        **send_args,
+                    )
+                else:
+                    result = await adapter.send_transaction(**send_args)
             if tx.tx_hash is not None and tx.tx_hash.lower() != result.tx_hash.lower():
                 raise RuntimeError("Broadcast transaction hash changed after signing")
         except Exception as exc:
-            if signed_hash_persisted:
+            uncertain_broadcast = signed_hash_persisted
+            if network.key == "ethereum_mainnet":
+                execution = await self.session.scalar(
+                    select(EthereumWithdrawalExecution)
+                    .where(
+                        EthereumWithdrawalExecution.operation_id
+                        == financial_operation.id
+                    )
+                )
+                if (
+                    execution is not None
+                    and execution.broadcast_attempt_count == 0
+                    and execution.recovery_status in {"signing", "prepared"}
+                ):
+                    await self.audit.add(
+                        user_id,
+                        "withdrawal_signing_already_in_progress",
+                        f"tx_id={tx.id}",
+                    )
+                    await self.session.commit()
+                    return tx
+                uncertain_broadcast = (
+                    execution is not None
+                    and execution.broadcast_attempt_count == 1
+                )
+            if uncertain_broadcast:
                 tx.status = TxStatus.PENDING
-                tx.error_message = f"Broadcast outcome uncertain: {str(exc)[:420]}"
+                tx.error_message = (
+                    "Ethereum Mainnet broadcast outcome is uncertain; reconcile by hash"
+                    if network.key == "ethereum_mainnet"
+                    else f"Broadcast outcome uncertain: {str(exc)[:420]}"
+                )
                 request.status = TxStatus.PENDING
                 action = "withdrawal_broadcast_uncertain"
                 message = "Broadcast outcome uncertain; do not retry"
             else:
                 tx.status = TxStatus.FAILED
-                tx.error_message = f"Broadcast was not started: {str(exc)[:420]}"
+                tx.error_message = (
+                    "Ethereum Mainnet broadcast was not started"
+                    if network.key == "ethereum_mainnet"
+                    else f"Broadcast was not started: {str(exc)[:420]}"
+                )
                 request.status = TxStatus.FAILED
                 action = "withdrawal_broadcast_not_started"
                 message = "Transaction was not broadcast; create a new quote to retry"
@@ -457,7 +585,7 @@ class TransactionService:
             await self.session.commit()
             error_type = (
                 BroadcastOutcomeUncertainError
-                if signed_hash_persisted
+                if uncertain_broadcast
                 else ValueError
             )
             raise error_type(f"{message}: {self._humanize_error(exc)}") from exc
@@ -534,6 +662,23 @@ class TransactionService:
             and network.key == "tron_shasta"
             and network.network_family == "tron"
         )
+        network_mode_matches = (
+            network is not None
+            and (
+                (
+                    network.key == "ethereum_mainnet"
+                    and network.network_family == "evm"
+                    and network.chain_id == 1
+                    and not network.is_testnet
+                    and not self.settings.is_testnet
+                )
+                or (
+                    network.key != "ethereum_mainnet"
+                    and network.is_testnet
+                    and self.settings.is_testnet
+                )
+            )
+        )
         adapter = self.adapters.get(
             network.key,
             network.chain_id,
@@ -546,8 +691,7 @@ class TransactionService:
             or quote.wallet_id != wallet.id
             or not supported_review_network
             or not network.is_active
-            or not network.is_testnet
-            or not self.settings.is_testnet
+            or not network_mode_matches
             or network.key != network_key
             or token.symbol.upper() != symbol.upper()
             or fee_token.symbol.upper() != "USDT"
