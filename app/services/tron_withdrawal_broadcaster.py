@@ -11,8 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import financial_execution
 from app.core.config import Settings
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
+    TRON_MAINNET_USDT_DECIMALS,
+    validate_mainnet_trx_asset_identity,
+    validate_mainnet_usdt_asset_identity,
 )
 from app.database.models import (
     SupportedNetwork,
@@ -30,7 +35,7 @@ from app.services.tron_execution_core import (
     TronExecutionCore,
     TronExecutionUncertain,
 )
-from app.services.tron_withdrawal import TronTrc20TransactionBuilder
+from app.services.tron_withdrawal import build_tron_withdrawal_call
 from app.services.tron_withdrawal_signing import (
     TronSignedTransactionStore,
     TronSignedTransactionVerifier,
@@ -140,15 +145,41 @@ class TronWithdrawalBroadcaster:
             or token is None
             or network.key != TRON_MAINNET_NETWORK_KEY
             or not network.is_active
-            or token.symbol.upper() != "USDT"
-            or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or token.decimals != 6
             or not token.is_active
             or record.transaction_id != intent.transaction_id
             or record.unsigned_transaction_hash != intent.unsigned_transaction_hash
             or record.signed_transaction_hash != intent.signed_transaction_hash
         ):
-            raise TronBroadcastError("Signed transaction no longer matches active Mainnet USDT")
+            raise TronBroadcastError(
+                "Signed transaction no longer matches an active Mainnet route"
+            )
+        try:
+            if token.symbol.upper() == "TRX":
+                validate_mainnet_trx_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address,
+                    token_decimals=token.decimals,
+                )
+            else:
+                validate_mainnet_usdt_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address or "",
+                    token_decimals=token.decimals,
+                )
+        except ValueError as exc:
+            raise TronBroadcastError(
+                "Signed transaction asset identity is not supported"
+            ) from exc
         from app.services.financial_ledger_service import FinancialLedgerService
 
         await FinancialLedgerService(self.session).verify_tron_withdrawal_reservation(
@@ -166,7 +197,7 @@ class TronWithdrawalBroadcaster:
         store = TronSignedTransactionStore(self.session, self.settings)
         signed_hex = await store.decrypt_for_broadcast(record)
         owner = await store._wallet_address(quote.wallet_id)
-        call = TronTrc20TransactionBuilder.build_transfer(
+        call = build_tron_withdrawal_call(
             network=network,
             token=token,
             recipient_address=quote.recipient_address,
@@ -189,6 +220,20 @@ class TronWithdrawalBroadcaster:
         if (
             verified.transaction_id != intent.transaction_id
             or verified.signed_transaction_hash != intent.signed_transaction_hash
+            or call.contract_address
+            != (
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                if token.symbol.upper() == "TRX"
+                else TRON_MAINNET_USDT_CONTRACT
+            )
+            or (
+                token.symbol.upper() == "TRX"
+                and token.decimals != TRON_MAINNET_TRX_DECIMALS
+            )
+            or (
+                token.symbol.upper() == "USDT"
+                and token.decimals != TRON_MAINNET_USDT_DECIMALS
+            )
         ):
             raise TronBroadcastError("Persisted transaction identity failed verification")
 

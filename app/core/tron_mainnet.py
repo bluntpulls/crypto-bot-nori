@@ -88,6 +88,31 @@ def validate_mainnet_trx_identity(
     token_decimals: int,
     token_active: bool,
 ) -> None:
+    validate_mainnet_trx_asset_identity(
+        network_key=network_key,
+        network_family=network_family,
+        chain_id=chain_id,
+        is_testnet=is_testnet,
+        token_symbol=token_symbol,
+        token_kind=token_kind,
+        token_contract_address=token_contract_address,
+        token_decimals=token_decimals,
+    )
+    if network_active or token_active:
+        raise TronMainnetIdentityError("TRON Mainnet execution and monitoring remain disabled")
+
+
+def validate_mainnet_trx_asset_identity(
+    *,
+    network_key: str,
+    network_family: str,
+    chain_id: int | None,
+    is_testnet: bool,
+    token_symbol: str,
+    token_kind: str,
+    token_contract_address: str | None,
+    token_decimals: int,
+) -> None:
     if (
         network_key != TRON_MAINNET_NETWORK_KEY
         or network_family != "tron"
@@ -102,8 +127,6 @@ def validate_mainnet_trx_identity(
         or token_decimals != TRON_MAINNET_TRX_DECIMALS
     ):
         raise TronMainnetIdentityError("Token identity is not native TRX")
-    if network_active or token_active:
-        raise TronMainnetIdentityError("TRON Mainnet execution and monitoring remain disabled")
 
 
 def is_tron_mainnet_network(network: object) -> bool:

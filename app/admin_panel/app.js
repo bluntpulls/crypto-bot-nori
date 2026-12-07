@@ -105,6 +105,52 @@ function openItem(uid) {
     fields.append(row);
   }
   $("sheetBody").append(badge, title, subtitle, fields);
+  if (
+    item.kind === "withdrawal" &&
+    item.can_review === true &&
+    typeof item.review_quote_id === "string"
+  ) {
+    const actions = document.createElement("div");
+    actions.className = "fee-actions";
+    const submitDecision = async (decision) => {
+      if (
+        !window.confirm(
+          decision === "approve"
+            ? "Approve this TRON withdrawal for execution?"
+            : "Reject this withdrawal and release its reservation?",
+        )
+      ) {
+        return;
+      }
+      const button = actions.querySelector(`[data-decision="${decision}"]`);
+      if (button) button.disabled = true;
+      try {
+        await api(
+          `/panel/api/withdrawals/${encodeURIComponent(item.review_quote_id)}/${decision}`,
+          { method: "POST", body: JSON.stringify({}) },
+        );
+        $("sheet").classList.add("hidden");
+        await load();
+      } catch (error) {
+        paintNotice("Не удалось обработать вывод", error.message);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    };
+    const approve = document.createElement("button");
+    approve.type = "button";
+    approve.dataset.decision = "approve";
+    approve.textContent = "Одобрить";
+    approve.onclick = () => submitDecision("approve");
+    const reject = document.createElement("button");
+    reject.type = "button";
+    reject.dataset.decision = "reject";
+    reject.className = "ghost";
+    reject.textContent = "Отклонить";
+    reject.onclick = () => submitDecision("reject");
+    actions.append(approve, reject);
+    $("sheetBody").append(actions);
+  }
   $("sheet").classList.remove("hidden");
 }
 

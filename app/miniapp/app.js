@@ -121,6 +121,7 @@ const NET_LABEL = {
   ethereum: "Ethereum",
   bsc: "BNB Smart Chain",
   polygon: "Polygon",
+  tron_mainnet: "TRON Mainnet",
   arbitrum: "Arbitrum One",
   base: "Base",
 };
@@ -133,6 +134,7 @@ const DEFAULT_NET = {
   BNB: "bsc",
   POL: "polygon",
   MATIC: "polygon",
+  TRX: "tron_mainnet",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -310,7 +312,7 @@ function renderQuoteReview(quote) {
   const isTronWithdrawal =
     quote.operation_type === "withdrawal" &&
     quote.network === "tron_mainnet" &&
-    quote.asset === "USDT";
+    ["TRX", "USDT"].includes(String(quote.asset || "").toUpperCase());
   const isReviewedWithdrawal = quote.review_required === true;
   const isCompleted = quote.execution_status === "completed";
   const recipient = quote.recipient?.type === "address"
@@ -2054,8 +2056,13 @@ async function doConfirmTransfer() {
     if (tronWithdrawal) {
       const quote = await fetchStoredQuote(state.activeQuoteId);
       renderQuoteReview(quote);
+      if (quote.execution_status === "pending_review") {
+        localStorage.removeItem(storageKey);
+        toast("Вывод TRON передан администратору; средства зарезервированы, транзакция не отправлена.");
+        return;
+      }
       throw new Error(
-        "Транзакция не отправлена. Вывод остаётся в состоянии ожидания подтверждения."
+        "Транзакция не отправлена. Запрос вывода остаётся на проверке."
       );
     }
     const quote = await fetchStoredQuote(state.activeQuoteId);

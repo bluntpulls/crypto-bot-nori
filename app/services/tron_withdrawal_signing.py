@@ -17,8 +17,11 @@ from app.core import financial_execution
 from app.core.config import Settings
 from app.core.security import KeyVault
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
     TRON_MAINNET_USDT_CONTRACT,
+    validate_mainnet_trx_asset_identity,
+    validate_mainnet_usdt_asset_identity,
 )
 from app.database.models import (
     SupportedNetwork,
@@ -41,9 +44,11 @@ from app.services.tron_execution_core import (
 )
 from app.services.tron_wallet import validate_tron_address
 from app.services.tron_withdrawal import (
-    TronTrc20Call,
-    TronTrc20TransactionBuilder,
+    TronNativeCall,
+    TronTransferCall,
     TronWithdrawalError,
+    build_tron_withdrawal_call,
+    validate_unsigned_tron_transfer,
 )
 
 _HEX_TRANSACTION = re.compile(r"(?:[0-9a-fA-F]{2})+\Z")
@@ -62,7 +67,7 @@ class TronUnsignedTransactionProvider(Protocol):
     async def unsigned_transaction_for_transfer(
         self,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> dict[str, object]: ...
@@ -94,16 +99,17 @@ class TronSignedTransactionVerifier:
         *,
         signed_transaction_hex: str,
         owner_address: str,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         maximum_fee_sun: int,
         expected_unsigned_transaction_hash: str | None = None,
         now_ms: int | None = None,
     ) -> VerifiedTronSignedTransaction:
-        if (
-            call.network_key != TRON_MAINNET_NETWORK_KEY
-            or call.contract_address != TRON_MAINNET_USDT_CONTRACT
+        if call.network_key != TRON_MAINNET_NETWORK_KEY or call.contract_address != (
+            TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            if isinstance(call, TronNativeCall)
+            else TRON_MAINNET_USDT_CONTRACT
         ):
-            raise TronSigningError("Signing request is not official Mainnet USDT")
+            raise TronSigningError("Signing request is not an allowed TRON Mainnet transfer")
         if (
             not isinstance(signed_transaction_hex, str)
             or _HEX_TRANSACTION.fullmatch(signed_transaction_hex) is None
@@ -130,47 +136,80 @@ class TronSignedTransactionVerifier:
             raise TronSigningError("Signer returned an unexpected transaction structure")
 
         contract = transaction.raw_data.contract[0]
+        contract_type = tron_pb2.Transaction.Contract.ContractType.Name(contract.type)
         if (
-            tron_pb2.Transaction.Contract.ContractType.Name(contract.type)
-            != "TriggerSmartContract"
+            contract_type
+            != (
+                "TransferContract"
+                if isinstance(call, TronNativeCall)
+                else "TriggerSmartContract"
+            )
             or contract.Permission_id != 0
             or contract.provider
             or contract.ContractName
         ):
             raise TronSigningError("Signer returned an unexpected TRON contract")
-        trigger = tron_pb2.TriggerSmartContract()
-        if (
-            contract.parameter.type_url
-            != "type.googleapis.com/protocol.TriggerSmartContract"
-            or not contract.parameter.Unpack(trigger)
-        ):
-            raise TronSigningError("Signer returned malformed smart-contract data")
-        if trigger.call_value != 0 or trigger.call_token_value != 0 or trigger.token_id:
-            raise TronSigningError("TRC-20 transaction contains an unexpected native transfer")
-
-        raw_data: dict[str, Any] = {
-            "ref_block_bytes": transaction.raw_data.ref_block_bytes.hex(),
-            "ref_block_hash": transaction.raw_data.ref_block_hash.hex(),
-            "expiration": transaction.raw_data.expiration,
-            "timestamp": transaction.raw_data.timestamp,
-            "fee_limit": transaction.raw_data.fee_limit,
-            "contract": [
-                {
-                    "type": "TriggerSmartContract",
-                    "parameter": {
-                        "type_url": contract.parameter.type_url,
-                        "value": {
-                            "owner_address": trigger.owner_address.hex(),
-                            "contract_address": trigger.contract_address.hex(),
-                            "data": trigger.data.hex(),
-                            "call_value": trigger.call_value,
-                        },
+        if isinstance(call, TronNativeCall):
+            transfer = tron_pb2.TransferContract()
+            if (
+                contract.parameter.type_url
+                != "type.googleapis.com/protocol.TransferContract"
+                or not contract.parameter.Unpack(transfer)
+            ):
+                raise TronSigningError("Signer returned malformed native transfer data")
+            raw_contract = {
+                "type": "TransferContract",
+                "parameter": {
+                    "type_url": contract.parameter.type_url,
+                    "value": {
+                        "owner_address": transfer.owner_address.hex(),
+                        "to_address": transfer.to_address.hex(),
+                        "amount": transfer.amount,
                     },
-                }
-            ],
-        }
+                },
+            }
+            raw_data: dict[str, Any] = {
+                "ref_block_bytes": transaction.raw_data.ref_block_bytes.hex(),
+                "ref_block_hash": transaction.raw_data.ref_block_hash.hex(),
+                "expiration": transaction.raw_data.expiration,
+                "timestamp": transaction.raw_data.timestamp,
+                "contract": [raw_contract],
+            }
+        else:
+            trigger = tron_pb2.TriggerSmartContract()
+            if (
+                contract.parameter.type_url
+                != "type.googleapis.com/protocol.TriggerSmartContract"
+                or not contract.parameter.Unpack(trigger)
+            ):
+                raise TronSigningError("Signer returned malformed smart-contract data")
+            if trigger.call_value != 0 or trigger.call_token_value != 0 or trigger.token_id:
+                raise TronSigningError(
+                    "TRC-20 transaction contains an unexpected native transfer"
+                )
+            raw_data = {
+                "ref_block_bytes": transaction.raw_data.ref_block_bytes.hex(),
+                "ref_block_hash": transaction.raw_data.ref_block_hash.hex(),
+                "expiration": transaction.raw_data.expiration,
+                "timestamp": transaction.raw_data.timestamp,
+                "fee_limit": transaction.raw_data.fee_limit,
+                "contract": [
+                    {
+                        "type": "TriggerSmartContract",
+                        "parameter": {
+                            "type_url": contract.parameter.type_url,
+                            "value": {
+                                "owner_address": trigger.owner_address.hex(),
+                                "contract_address": trigger.contract_address.hex(),
+                                "data": trigger.data.hex(),
+                                "call_value": trigger.call_value,
+                            },
+                        },
+                    }
+                ],
+            }
         try:
-            TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            validate_unsigned_tron_transfer(
                 {"raw_data": raw_data},
                 owner_address=owner_address,
                 call=call,
@@ -232,7 +271,11 @@ class TronSignedTransactionStore:
             or signed_payload.signer_id != signer_id
             or authorization.intent_id != intent_id
             or authorization.network_key != TRON_MAINNET_NETWORK_KEY
-            or authorization.contract_address != TRON_MAINNET_USDT_CONTRACT
+            or authorization.contract_address
+            not in {
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER,
+                TRON_MAINNET_USDT_CONTRACT,
+            }
         ):
             raise TronSigningError("Signer identity or authorization does not match the intent")
         intent = await self.session.scalar(
@@ -257,20 +300,45 @@ class TronSignedTransactionStore:
             raise TronSigningError("Withdrawal quote identity is missing")
         network = await self.session.get(SupportedNetwork, quote.network_id)
         token = await self.session.get(SupportedToken, quote.asset_token_id)
-        if (
-            network is None
-            or token is None
-            or network.key != TRON_MAINNET_NETWORK_KEY
-            or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or token.decimals != 6
-            or not token.is_active
-            or not network.is_active
-        ):
-            raise TronSigningError("Withdrawal quote is not active official Mainnet USDT")
+        if network is None or token is None:
+            raise TronSigningError("Withdrawal quote network or asset is missing")
+        if not network.is_active or not token.is_active:
+            raise TronSigningError(
+                "Withdrawal route must be explicitly activated before signing"
+            )
+        if not network.is_active or not token.is_active:
+            raise TronSigningError(
+                "TRON Mainnet route must be explicitly activated before signing"
+            )
+        try:
+            if token.symbol.upper() == "TRX":
+                validate_mainnet_trx_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address,
+                    token_decimals=token.decimals,
+                )
+            else:
+                validate_mainnet_usdt_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address or "",
+                    token_decimals=token.decimals,
+                )
+        except ValueError as exc:
+            raise TronSigningError(
+                "Withdrawal quote is not a supported TRON Mainnet asset"
+            ) from exc
         sender = await self._wallet_address(quote.wallet_id)
-        from app.services.tron_withdrawal import TronTrc20TransactionBuilder
-
-        call = TronTrc20TransactionBuilder.build_transfer(
+        call = build_tron_withdrawal_call(
             network=network,
             token=token,
             recipient_address=quote.recipient_address,
@@ -282,10 +350,11 @@ class TronSignedTransactionStore:
             sender != authorization.sender_address
             or call.recipient_address != authorization.recipient_address
             or call.amount_base_units != authorization.amount_base_units
+            or call.contract_address != authorization.contract_address
         ):
             raise TronSigningError("Signer authorization differs from the saved intent")
         try:
-            TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            validate_unsigned_tron_transfer(
                 unsigned_transaction,
                 owner_address=sender,
                 call=call,
@@ -473,10 +542,37 @@ class TronWithdrawalSigningService:
             or network.key != TRON_MAINNET_NETWORK_KEY
             or not network.is_active
             or not token.is_active
-            or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or token.decimals != 6
         ):
-            raise TronSigningError("Approved intent does not match active Mainnet USDT")
+            raise TronSigningError(
+                "Approved intent has no active supported Mainnet identity"
+            )
+        try:
+            if token.symbol.upper() == "TRX":
+                validate_mainnet_trx_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address,
+                    token_decimals=token.decimals,
+                )
+            else:
+                validate_mainnet_usdt_asset_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address or "",
+                    token_decimals=token.decimals,
+                )
+        except ValueError as exc:
+            raise TronSigningError(
+                "Approved intent does not match an allowed Mainnet asset"
+            ) from exc
         from app.services.financial_ledger_service import FinancialLedgerService
 
         await FinancialLedgerService(self.session).verify_tron_withdrawal_reservation(
@@ -505,9 +601,7 @@ class TronWithdrawalSigningService:
             raise TronSigningError("Caller fee ceiling differs from the persisted quote")
         maximum_fee_sun = persisted_fee_cap
         sender = await store._wallet_address(quote.wallet_id)
-        from app.services.tron_withdrawal import TronTrc20TransactionBuilder
-
-        call = TronTrc20TransactionBuilder.build_transfer(
+        call = build_tron_withdrawal_call(
             network=network,
             token=token,
             recipient_address=quote.recipient_address,
@@ -528,7 +622,7 @@ class TronWithdrawalSigningService:
                 )
             )
         try:
-            TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            validate_unsigned_tron_transfer(
                 unsigned_transaction,
                 owner_address=sender,
                 call=call,
@@ -544,7 +638,7 @@ class TronWithdrawalSigningService:
             intent_fingerprint=intent.intent_fingerprint,
             unsigned_transaction_hash=unsigned_hash,
             network_key=TRON_MAINNET_NETWORK_KEY,
-            contract_address=TRON_MAINNET_USDT_CONTRACT,
+            contract_address=call.contract_address,
             sender_address=sender,
             recipient_address=call.recipient_address,
             amount_base_units=call.amount_base_units,

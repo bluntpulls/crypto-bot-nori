@@ -1,4 +1,4 @@
-"""Offline TRC-20 withdrawal intent validation and resource quote primitives."""
+"""Offline TRON withdrawal intent validation and resource quote primitives."""
 
 from __future__ import annotations
 
@@ -16,11 +16,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import financial_execution
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
+    TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
+    validate_mainnet_trx_asset_identity,
+    validate_mainnet_trx_identity,
     validate_mainnet_usdt_asset_identity,
     validate_mainnet_usdt_identity,
 )
@@ -70,6 +73,18 @@ class TronTrc20Call:
     amount_base_units: int
     calldata: str
     intent_fingerprint: str
+
+
+@dataclass(frozen=True)
+class TronNativeCall:
+    network_key: str
+    recipient_address: str
+    amount_base_units: int
+    intent_fingerprint: str
+    contract_address: str = TRON_MAINNET_NATIVE_CONTRACT_MARKER
+
+
+TronTransferCall = TronTrc20Call | TronNativeCall
 
 
 @dataclass(frozen=True)
@@ -370,6 +385,208 @@ class TronTrc20TransactionBuilder:
             raise TronWithdrawalError("TAPOS block reference is invalid")
 
 
+class TronNativeTransactionBuilder:
+    """Build and validate a native TRX TransferContract without signing it."""
+
+    @classmethod
+    def build_transfer(
+        cls,
+        *,
+        network: SupportedNetwork,
+        token: SupportedToken,
+        recipient_address: str,
+        amount: Decimal,
+        quote_id: UUID,
+        wallet_id: int,
+    ) -> TronNativeCall:
+        validate_mainnet_trx_asset_identity(
+            network_key=network.key,
+            network_family=network.network_family,
+            chain_id=network.chain_id,
+            is_testnet=network.is_testnet,
+            token_symbol=token.symbol.upper(),
+            token_kind=token.kind.value,
+            token_contract_address=token.contract_address,
+            token_decimals=token.decimals,
+        )
+        if token.network_id != network.id:
+            raise TronWithdrawalError("TRX token is not registered on this network")
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount <= 0:
+            raise TronWithdrawalError("TRX withdrawal amount must be positive and finite")
+        scaled = amount.scaleb(TRON_MAINNET_TRX_DECIMALS)
+        if scaled != scaled.to_integral_value():
+            raise TronWithdrawalError("TRX amount exceeds six decimal places")
+        amount_base_units = int(scaled)
+        if amount_base_units >= 1 << 63:
+            raise TronWithdrawalError("TRX amount exceeds the TransferContract limit")
+        recipient = validate_tron_address(recipient_address)
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    "network": network.key,
+                    "asset": "TRX",
+                    "wallet_id": wallet_id,
+                    "quote_id": str(quote_id),
+                    "recipient": recipient,
+                    "amount_base_units": amount_base_units,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        return TronNativeCall(
+            network_key=network.key,
+            recipient_address=recipient,
+            amount_base_units=amount_base_units,
+            intent_fingerprint=fingerprint,
+        )
+
+    @staticmethod
+    def validate_unsigned_transaction(
+        unsigned_transaction: Mapping[str, Any],
+        *,
+        owner_address: str,
+        call: TronNativeCall,
+        now_ms: int | None = None,
+        maximum_lifetime_ms: int = 120_000,
+        maximum_fee_sun: int,
+    ) -> None:
+        if not isinstance(unsigned_transaction, Mapping) or set(unsigned_transaction) != {
+            "raw_data"
+        }:
+            raise TronWithdrawalError("Expected an unsigned native TRX transaction")
+        raw_data = unsigned_transaction.get("raw_data")
+        required_fields = {
+            "ref_block_bytes",
+            "ref_block_hash",
+            "expiration",
+            "timestamp",
+            "contract",
+        }
+        if (
+            not isinstance(raw_data, Mapping)
+            or set(raw_data) - (_ALLOWED_RAW_FIELDS - {"fee_limit"})
+            or not required_fields.issubset(raw_data)
+        ):
+            raise TronWithdrawalError("Native TRX transaction contains unexpected fields")
+        contracts = raw_data.get("contract")
+        if not isinstance(contracts, list) or len(contracts) != 1:
+            raise TronWithdrawalError("Expected one native TRX transfer contract")
+        contract = contracts[0]
+        parameter = contract.get("parameter") if isinstance(contract, Mapping) else None
+        value = parameter.get("value") if isinstance(parameter, Mapping) else None
+        if (
+            not isinstance(contract, Mapping)
+            or set(contract) != {"type", "parameter"}
+            or contract.get("type") != "TransferContract"
+            or not isinstance(parameter, Mapping)
+            or set(parameter) != {"type_url", "value"}
+            or parameter.get("type_url")
+            != "type.googleapis.com/protocol.TransferContract"
+            or not isinstance(value, Mapping)
+            or set(value) != {"owner_address", "to_address", "amount"}
+        ):
+            raise TronWithdrawalError("Native TRX transfer parameters are malformed")
+        owner_hex = TronTrc20TransactionBuilder._address_payload(owner_address).hex()
+        recipient_hex = TronTrc20TransactionBuilder._address_payload(
+            call.recipient_address
+        ).hex()
+        if value.get("owner_address", "").lower() != owner_hex:
+            raise TronWithdrawalError("Native TRX sender does not match the wallet")
+        if value.get("to_address", "").lower() != recipient_hex:
+            raise TronWithdrawalError("Native TRX recipient differs from the quote")
+        amount = value.get("amount")
+        if (
+            isinstance(amount, bool)
+            or not isinstance(amount, int)
+            or amount != call.amount_base_units
+        ):
+            raise TronWithdrawalError("Native TRX amount differs from the quote")
+        if "fee_limit" in raw_data and raw_data["fee_limit"] != 0:
+            raise TronWithdrawalError("Native TRX transfer cannot set a contract fee limit")
+        expiration = raw_data.get("expiration")
+        timestamp = raw_data.get("timestamp")
+        if any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in (expiration, timestamp)
+        ):
+            raise TronWithdrawalError("Native TRX transaction timing is invalid")
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        if (
+            expiration <= now
+            or expiration <= timestamp
+            or expiration - now > maximum_lifetime_ms
+            or timestamp > now
+            or maximum_fee_sun <= 0
+        ):
+            raise TronWithdrawalError("Native TRX transaction expiration or fee cap is invalid")
+        ref_bytes = raw_data.get("ref_block_bytes")
+        ref_hash = raw_data.get("ref_block_hash")
+        if (
+            not isinstance(ref_bytes, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{4}", ref_bytes)
+            or not isinstance(ref_hash, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{16}", ref_hash)
+        ):
+            raise TronWithdrawalError("TAPOS block reference is invalid")
+
+
+def build_tron_withdrawal_call(
+    *,
+    network: SupportedNetwork,
+    token: SupportedToken,
+    recipient_address: str,
+    amount: Decimal,
+    quote_id: UUID,
+    wallet_id: int,
+) -> TronTransferCall:
+    if token.symbol.upper() == "TRX":
+        return TronNativeTransactionBuilder.build_transfer(
+            network=network,
+            token=token,
+            recipient_address=recipient_address,
+            amount=amount,
+            quote_id=quote_id,
+            wallet_id=wallet_id,
+        )
+    if token.symbol.upper() == "USDT":
+        return TronTrc20TransactionBuilder.build_transfer(
+            network=network,
+            token=token,
+            recipient_address=recipient_address,
+            amount=amount,
+            quote_id=quote_id,
+            wallet_id=wallet_id,
+        )
+    raise TronWithdrawalError("Unsupported TRON withdrawal asset")
+
+
+def validate_unsigned_tron_transfer(
+    unsigned_transaction: Mapping[str, Any],
+    *,
+    owner_address: str,
+    call: TronTransferCall,
+    now_ms: int | None = None,
+    maximum_fee_sun: int,
+) -> None:
+    if isinstance(call, TronNativeCall):
+        TronNativeTransactionBuilder.validate_unsigned_transaction(
+            unsigned_transaction,
+            owner_address=owner_address,
+            call=call,
+            now_ms=now_ms,
+            maximum_fee_sun=maximum_fee_sun,
+        )
+    else:
+        TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            unsigned_transaction,
+            owner_address=owner_address,
+            call=call,
+            now_ms=now_ms,
+            maximum_fee_sun=maximum_fee_sun,
+        )
+
+
 class TronTrc20ResourceEstimator:
     """Price a provider's transaction simulation and live resource snapshot."""
 
@@ -399,9 +616,13 @@ class TronTrc20ResourceEstimator:
                     "Shasta USDT contract is not a valid TRON address"
                 ) from exc
         else:
-            if (
-                snapshot.network_key != TRON_MAINNET_NETWORK_KEY
-                or snapshot.token_contract != TRON_MAINNET_USDT_CONTRACT
+            expected_contract = (
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                if snapshot.token_contract == TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                else TRON_MAINNET_USDT_CONTRACT
+            )
+            if snapshot.network_key != TRON_MAINNET_NETWORK_KEY or (
+                snapshot.token_contract != expected_contract
             ):
                 raise TronWithdrawalError(
                     "TRON resource estimate is missing, mismatched, or stale"
@@ -426,7 +647,12 @@ class TronTrc20ResourceEstimator:
             for value in values
         ):
             raise TronWithdrawalError("TRON resource values must be non-negative integers")
-        if snapshot.energy_required == 0 or snapshot.bandwidth_required == 0:
+        native_transfer = snapshot.token_contract == TRON_MAINNET_NATIVE_CONTRACT_MARKER
+        if (
+            (snapshot.energy_required == 0 and not native_transfer)
+            or snapshot.bandwidth_required == 0
+            or (native_transfer and snapshot.energy_required != 0)
+        ):
             raise TronWithdrawalError("TRON simulation returned incomplete resource requirements")
         if (
             type(snapshot.sender_account_active) is not bool
@@ -439,7 +665,10 @@ class TronTrc20ResourceEstimator:
             raise TronWithdrawalError(
                 "TRON sender or recipient activation requirements are not satisfied"
             )
-        if snapshot.energy_fee_sun <= 0 or snapshot.bandwidth_fee_sun <= 0:
+        if (
+            (not native_transfer and snapshot.energy_fee_sun <= 0)
+            or snapshot.bandwidth_fee_sun <= 0
+        ):
             raise TronWithdrawalError("Current TRON resource prices are unavailable")
         if isinstance(maximum_fee_sun, bool) or maximum_fee_sun <= 0:
             raise TronWithdrawalError("A positive configured TRX fee cap is required")
@@ -503,7 +732,7 @@ class TronTrc20ResourceEstimator:
 
 
 class TronWithdrawalIntentService:
-    """Persist reviewable intents; confirmation remains blocked by the global gate."""
+    """Persist reviewable intents; signing and broadcast remain globally gated."""
 
     def __init__(
         self,
@@ -563,6 +792,37 @@ class TronWithdrawalIntentService:
                     raise TronWithdrawalError(
                         "Shasta USDT TRC-20 route is not configured"
                     )
+            elif network.key == TRON_MAINNET_NETWORK_KEY:
+                if token.symbol.upper() == "USDT":
+                    validate_mainnet_usdt_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        network_active=network.is_active,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address or "",
+                        token_decimals=token.decimals,
+                        token_active=token.is_active,
+                    )
+                elif token.symbol.upper() == "TRX":
+                    validate_mainnet_trx_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        network_active=network.is_active,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address,
+                        token_decimals=token.decimals,
+                        token_active=token.is_active,
+                    )
+                else:
+                    raise TronWithdrawalError(
+                        "Only configured Mainnet TRX and USDT routes are supported"
+                    )
             else:
                 validate_mainnet_usdt_identity(
                     network_key=network.key,
@@ -578,7 +838,7 @@ class TronWithdrawalIntentService:
                 )
         except (TransferQuoteIntegrityError, ValueError) as exc:
             raise TronWithdrawalError(
-                "Saved quote does not match an approved TRON USDT route"
+                "Saved quote does not match a supported TRON withdrawal route"
             ) from exc
         if (
             quote.operation_type != "withdrawal"
@@ -586,10 +846,13 @@ class TronWithdrawalIntentService:
             or quote.idempotency_key is None
             or fee_token.symbol.upper() != "USDT"
             or fee_token.decimals != TRON_MAINNET_USDT_DECIMALS
+            or fee_token.network_id != network.id
             or quote.platform_fee_amount != PLATFORM_FEE_USDT
             or network_fee_token is None
             or network_fee_token.symbol.upper() != "TRX"
+            or network_fee_token.kind != AssetKind.NATIVE
             or network_fee_token.decimals != 6
+            or network_fee_token.network_id != network.id
             or quote.maximum_network_fee is None
             or quote.expires_at <= datetime.now(UTC)
         ):
@@ -602,14 +865,14 @@ class TronWithdrawalIntentService:
             else None
         )
         if not isinstance(resource_estimate, dict):
-            raise TronWithdrawalError("Saved quote has no TRC-20 resource estimate")
+            raise TronWithdrawalError("Saved quote has no TRON resource estimate")
         try:
             estimate_time = datetime.fromisoformat(str(resource_estimate["observed_at"]))
             estimate_max_fee_sun = int(resource_estimate["maximum_fee_sun"])
             estimate_fee_sun = int(resource_estimate["estimated_fee_sun"])
             estimate_provider = str(resource_estimate["provider_id"])
         except (KeyError, TypeError, ValueError):
-            raise TronWithdrawalError("Saved TRC-20 resource estimate is malformed") from None
+            raise TronWithdrawalError("Saved TRON resource estimate is malformed") from None
         now = datetime.now(UTC)
         if (
             estimate_time.tzinfo is None
@@ -624,7 +887,7 @@ class TronWithdrawalIntentService:
             or Decimal(estimate_fee_sun).scaleb(-6)
             != Decimal(str(quote.estimated_network_fee))
         ):
-            raise TronWithdrawalError("Saved TRC-20 resource estimate is stale or mismatched")
+            raise TronWithdrawalError("Saved TRON resource estimate is stale or mismatched")
         fingerprint = self._intent_fingerprint(
             quote=quote,
             network=network,
@@ -685,21 +948,14 @@ class TronWithdrawalIntentService:
         return intent
 
     async def confirm(self, *, quote_id: UUID, user_id: int) -> TronWithdrawalIntent:
-        financial_execution.assert_financial_execution_allowed("TRON USDT withdrawal")
         from app.services.financial_ledger_service import FinancialLedgerService
 
         existing = await self.get_for_user(quote_id=quote_id, user_id=user_id)
         if existing is None:
             raise LookupError("Prepared TRON withdrawal was not found")
-        if existing.status == "APPROVED":
-            if existing.operation_id is None:
-                raise TronWithdrawalError("Approved withdrawal has no ledger reservation")
-            return await self._approve_reserved(
-                quote_id=quote_id,
-                user_id=user_id,
-                operation_id=existing.operation_id,
-            )
         if existing.status in {
+            "RESERVED",
+            "APPROVED",
             "SIGNING",
             "SIGNED",
             "SUBMITTED",
@@ -709,21 +965,115 @@ class TronWithdrawalIntentService:
             "UNCERTAIN",
             "MANUAL_REVIEW",
         }:
+            if existing.operation_id is not None:
+                await FinancialLedgerService(
+                    self.session
+                ).verify_tron_withdrawal_reservation(
+                    operation_id=existing.operation_id,
+                    user_id=user_id,
+                )
             return existing
-        if existing.status not in {"AWAITING_CONFIRMATION", "RESERVED"}:
+        if existing.status != "AWAITING_CONFIRMATION":
             raise TronWithdrawalError("Withdrawal is no longer confirmable")
 
         ledger = FinancialLedgerService(self.session)
-        operation = await ledger.reserve_tron_withdrawal(
+        await ledger.reserve_tron_withdrawal(
             quote_id=quote_id,
             user_id=user_id,
             resource_max_age_seconds=self.resource_max_age_seconds,
         )
-        return await self._approve_reserved(
-            quote_id=quote_id,
-            user_id=user_id,
-            operation_id=operation.id,
+        reserved = await self.get_for_user(quote_id=quote_id, user_id=user_id)
+        if reserved is None or reserved.status != "RESERVED":
+            raise TronWithdrawalError("TRON withdrawal reservation was not persisted")
+        return reserved
+
+    async def admin_approve(
+        self,
+        *,
+        quote_id: UUID,
+        actor: str,
+        commit: bool = True,
+    ) -> TronWithdrawalIntent:
+        from app.database.models import FinancialOperation, WithdrawalReviewDecision
+        from app.services.financial_ledger_service import FinancialLedgerConflict
+
+        actor = actor.strip()
+        if not actor or len(actor) > 128:
+            raise ValueError("A valid review actor is required")
+        quote = await self.session.scalar(
+            select(TransferQuote)
+            .where(
+                TransferQuote.id == quote_id,
+                TransferQuote.operation_type == "withdrawal",
+            )
+            .with_for_update()
         )
+        intent = await self.session.scalar(
+            select(TronWithdrawalIntent)
+            .where(TronWithdrawalIntent.quote_id == quote_id)
+            .with_for_update()
+        )
+        if quote is None or intent is None or intent.operation_id is None:
+            raise LookupError("Reserved TRON withdrawal was not found")
+        operation = await self.session.scalar(
+            select(FinancialOperation)
+            .where(FinancialOperation.id == intent.operation_id)
+            .with_for_update()
+        )
+        decision = await self.session.scalar(
+            select(WithdrawalReviewDecision).where(
+                WithdrawalReviewDecision.operation_id == intent.operation_id
+            )
+        )
+        if (
+            operation is None
+            or operation.quote_id != quote.id
+            or operation.status != "reserved"
+            or operation.review_status != "approved"
+            or decision is None
+            or decision.action != "approved"
+        ):
+            raise FinancialLedgerConflict(
+                "TRON withdrawal has no matching approved operator decision"
+            )
+        from app.services.financial_ledger_service import FinancialLedgerService
+
+        await FinancialLedgerService(
+            self.session
+        ).verify_tron_withdrawal_reservation(
+            operation_id=operation.id,
+            user_id=quote.user_id,
+        )
+        if intent.status == "APPROVED":
+            return intent
+        if intent.status != "RESERVED":
+            raise FinancialLedgerConflict(
+                "Only a reserved TRON withdrawal can be approved"
+            )
+        old_status = intent.status
+        intent.status = "APPROVED"
+        self.session.add(
+            TronWithdrawalAuditEvent(
+                intent_id=intent.id,
+                from_state=old_status,
+                to_state="APPROVED",
+                actor=actor,
+                evidence_hash=self._audit_fingerprint(
+                    {
+                        "decision_idempotency_key": decision.idempotency_key,
+                        "intent_fingerprint": intent.intent_fingerprint,
+                        "quote_id": str(quote.id),
+                        "actor": actor,
+                    }
+                ),
+            )
+        )
+        if commit:
+            await self.session.commit()
+            await self.session.refresh(intent)
+        else:
+            await self.session.flush()
+        return intent
 
     async def cancel(
         self,
@@ -782,127 +1132,6 @@ class TronWithdrawalIntentService:
         await self.session.refresh(intent)
         return intent
 
-    async def _approve_reserved(
-        self,
-        *,
-        quote_id: UUID,
-        user_id: int,
-        operation_id: UUID,
-    ) -> TronWithdrawalIntent:
-        from app.database.models import FinancialOperation
-        from app.services.financial_ledger_service import (
-            FinancialLedgerConflict,
-            FinancialLedgerService,
-        )
-
-        quote = await self.session.scalar(
-            select(TransferQuote)
-            .where(
-                TransferQuote.id == quote_id,
-                TransferQuote.user_id == user_id,
-            )
-            .with_for_update()
-        )
-        intent = await self.session.scalar(
-            select(TronWithdrawalIntent)
-            .where(TronWithdrawalIntent.quote_id == quote_id)
-            .with_for_update()
-        )
-        if quote is None or intent is None:
-            raise LookupError("Prepared TRON withdrawal was not found")
-        if intent.operation_id != operation_id:
-            raise TronWithdrawalError("Reserved withdrawal operation does not match its intent")
-        if intent.status == "APPROVED":
-            await FinancialLedgerService(self.session).verify_tron_withdrawal_reservation(
-                operation_id=operation_id,
-                user_id=user_id,
-            )
-            return intent
-        if intent.status != "RESERVED":
-            raise FinancialLedgerConflict(
-                "Only a reserved withdrawal may be approved by the user"
-            )
-        operation = await self.session.scalar(
-            select(FinancialOperation)
-            .where(FinancialOperation.id == operation_id)
-            .with_for_update()
-        )
-        if operation is None or operation.quote_id != quote.id:
-            raise FinancialLedgerConflict("Withdrawal reservation operation is missing")
-        await FinancialLedgerService(self.session).verify_tron_withdrawal_reservation(
-            operation_id=operation_id,
-            user_id=user_id,
-        )
-
-        network = await self.session.get(SupportedNetwork, quote.network_id)
-        token = await self.session.get(SupportedToken, quote.asset_token_id)
-        fee_token = await self.session.get(SupportedToken, quote.fee_token_id)
-        network_fee_token = (
-            await self.session.get(SupportedToken, quote.network_fee_token_id)
-            if quote.network_fee_token_id is not None
-            else None
-        )
-        if network is None or token is None or quote.recipient_address is None:
-            raise TronWithdrawalError("Reserved withdrawal identity is incomplete")
-        if fee_token is None or network_fee_token is None:
-            raise TronWithdrawalError("Reserved withdrawal fee identity is incomplete")
-        try:
-            validate_tron_address(quote.recipient_address)
-            TransferQuoteService.validate_quote_snapshot(
-                quote,
-                network=network,
-                token=token,
-                fee_token=fee_token,
-                network_fee_token=network_fee_token,
-            )
-        except (TransferQuoteIntegrityError, ValueError) as exc:
-            raise TronWithdrawalError(
-                "Reserved withdrawal quote failed server-side validation"
-            ) from exc
-        if (
-            quote.status != "confirmed"
-            or quote.confirmed_at is None
-            or quote.confirmed_at > quote.expires_at
-            or Decimal(str(quote.platform_fee_amount)) != PLATFORM_FEE_USDT
-            or Decimal(str(quote.recipient_amount)) != Decimal(str(quote.amount))
-            or quote.operation_type != "withdrawal"
-            or quote.amount_usd is None
-            or Decimal(str(quote.amount_usd)) < Decimal("40")
-        ):
-            raise TronWithdrawalError(
-                "Reserved withdrawal quote is expired or differs from approved policy"
-            )
-        expected_fingerprint = self._intent_fingerprint(
-            quote=quote,
-            network=network,
-            token=token,
-            recipient=quote.recipient_address,
-        )
-        if expected_fingerprint != intent.intent_fingerprint:
-            raise TronWithdrawalError("Reserved withdrawal fingerprint no longer matches")
-
-        old_status = intent.status
-        intent.status = "APPROVED"
-        self.session.add(
-            TronWithdrawalAuditEvent(
-                intent_id=intent.id,
-                from_state=old_status,
-                to_state="APPROVED",
-                actor=f"user:{user_id}",
-                evidence_hash=self._audit_fingerprint(
-                    {
-                        "confirmation": True,
-                        "intent_fingerprint": intent.intent_fingerprint,
-                        "quote_id": str(quote.id),
-                        "user_id": user_id,
-                    }
-                ),
-            )
-        )
-        await self.session.commit()
-        await self.session.refresh(intent)
-        return intent
-
     @staticmethod
     def _intent_fingerprint(
         *,
@@ -920,7 +1149,7 @@ class TronWithdrawalIntentService:
             "contract": (
                 token.contract_address
                 if network.key == "tron_shasta"
-                else TRON_MAINNET_USDT_CONTRACT
+                else token.contract_address or TRON_MAINNET_NATIVE_CONTRACT_MARKER
             ),
             "recipient": recipient,
             "amount": str(quote.amount),

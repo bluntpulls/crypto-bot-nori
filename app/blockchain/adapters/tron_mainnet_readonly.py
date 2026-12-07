@@ -166,6 +166,7 @@ class TronMainnetReadOnlyProvider:
         if method not in {
             "wallet/estimateenergy",
             "wallet/triggersmartcontract",
+            "wallet/createtransaction",
             "wallet/getaccountresource",
             "wallet/getaccount",
             "wallet/getchainparameters",

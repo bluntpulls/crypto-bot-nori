@@ -17,10 +17,13 @@ from app.blockchain.adapters.tron_mainnet_readonly import (
 )
 from app.core.config import Settings
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
     TRON_MAINNET_USDT_CONTRACT,
 )
 from app.database.models import (
+    SupportedNetwork,
+    SupportedToken,
     TransferQuote,
     TronWithdrawalAuditEvent,
     TronWithdrawalIntent,
@@ -34,6 +37,7 @@ from app.services.operational_monitoring import record_treasury_worker_status
 from app.services.tron_execution_core import (
     TronExecutionError,
     TronSolidifiedProvider,
+    verify_solidified_native_transfer,
     verify_solidified_transfer,
 )
 from app.services.tron_withdrawal_signing import TronSignedTransactionStore
@@ -164,6 +168,12 @@ class TronWithdrawalReconciliationWorker:
         ):
             raise FinancialLedgerConflict("Withdrawal is not eligible for reconciliation")
         quote, record = await self._load_identity(intent)
+        token = await self.session.get(SupportedToken, quote.asset_token_id)
+        network = await self.session.get(SupportedNetwork, quote.network_id)
+        if token is None or network is None:
+            raise FinancialLedgerConflict(
+                "Withdrawal reconciliation asset or network is missing"
+            )
         if record.transaction_id != intent.transaction_id:
             return await self._set_manual_review(
                 intent_id=intent.id,
@@ -198,7 +208,12 @@ class TronWithdrawalReconciliationWorker:
                 ),
             )
         try:
-            proof = await verify_solidified_transfer(
+            verify_transfer = (
+                verify_solidified_native_transfer
+                if token.symbol.upper() == "TRX"
+                else verify_solidified_transfer
+            )
+            proof = await verify_transfer(
                 providers=self.providers,
                 transaction_id=intent.transaction_id,
                 sender_address=expected_sender,
@@ -245,6 +260,24 @@ class TronWithdrawalReconciliationWorker:
             raise FinancialLedgerConflict(
                 "Solidified transaction proof omitted its block identity"
             )
+        confirmations = proof.solidified_head.number - info.block_number + 1
+        if confirmations < network.confirmations:
+            await self._set_confirming(
+                intent_id=intent.id,
+                txid=intent.transaction_id,
+            )
+            return "CONFIRMING"
+        if info.fee_sun is None or type(info.fee_sun) is not int or info.fee_sun < 0:
+            return await self._set_manual_review(
+                intent_id=intent.id,
+                actor="tron-withdrawal-reconciler",
+                evidence_hash=self._evidence_hash(
+                    {
+                        "reason": "actual_network_fee_missing",
+                        "transaction_id": intent.transaction_id,
+                    }
+                ),
+            )
         if proof.outcome == "failed":
             await self._set_confirming(intent_id=intent.id, txid=intent.transaction_id)
             await FinancialLedgerService(self.session).release_failed_tron_withdrawal(
@@ -258,29 +291,63 @@ class TronWithdrawalReconciliationWorker:
                     }
                 ),
                 actor="tron-withdrawal-reconciler",
+                actual_fee_sun=info.fee_sun,
             )
             return "FAILED"
 
-        event = proof.transfer_event
-        if event is None:
-            raise FinancialLedgerConflict(
-                "Confirmed solidified proof has no exact Transfer event"
+        if token.symbol.upper() == "TRX":
+            native_transaction = next(
+                (
+                    item
+                    for item in block.transactions
+                    if item.transaction_hash.lower() == intent.transaction_id.lower()
+                ),
+                None,
             )
+            if (
+                native_transaction is None
+                or len(native_transaction.native_transfers) != 1
+                or native_transaction.trigger_contract_addresses
+            ):
+                raise FinancialLedgerConflict(
+                    "Confirmed solidified proof has no exact native TRX transfer"
+                )
+            native_transfer = native_transaction.native_transfers[0]
+            event_index = native_transfer.contract_index
+            sender_address = native_transfer.owner_address
+            recipient = native_transfer.recipient_address
+            amount_base_units = native_transfer.amount_sun
+            contract_address = TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            event_name = "native-transfer"
+        else:
+            event = proof.transfer_event
+            if event is None:
+                raise FinancialLedgerConflict(
+                    "Confirmed solidified proof has no exact Transfer event"
+                )
+            event_index = event.event_index
+            sender_address = event.sender
+            recipient = event.recipient
+            amount_base_units = event.amount_base_units
+            contract_address = TRON_MAINNET_USDT_CONTRACT
+            event_name = "Transfer"
 
         evidence = {
             "transaction_id": intent.transaction_id,
             "block_number": info.block_number,
             "solidified_block_number": proof.solidified_head.number,
             "block_id": block.block_id,
-            "event_index": event.event_index,
-            "sender": event.sender,
-            "recipient": event.recipient,
-            "amount_base_units": event.amount_base_units,
-            "contract_address": TRON_MAINNET_USDT_CONTRACT,
+            "event_index": event_index,
+            "sender": sender_address,
+            "recipient": recipient,
+            "amount_base_units": amount_base_units,
+            "contract_address": contract_address,
             "network_key": TRON_MAINNET_NETWORK_KEY,
             "provider_agreement": True,
             "status": "SUCCESS",
-            "event_name": "Transfer",
+            "event_name": event_name,
+            "actual_fee_sun": info.fee_sun,
+            "confirmations": confirmations,
         }
         evidence_hash = self._evidence_hash(evidence)
         await self._set_confirming(intent_id=intent.id, txid=intent.transaction_id)
@@ -288,8 +355,8 @@ class TronWithdrawalReconciliationWorker:
             operation_id=intent.operation_id,
             transfer_event={
                 **evidence,
-                "sender_address": event.sender,
-                "recipient_address": event.recipient,
+                "sender_address": sender_address,
+                "recipient_address": recipient,
                 "evidence_hash": evidence_hash,
             },
         )

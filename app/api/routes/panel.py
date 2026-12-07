@@ -12,6 +12,7 @@ from threading import Lock
 from time import monotonic, time
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -22,8 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
 from app.api.dependencies.auth import settings_dep, validate_telegram_init_data
+from app.blockchain.services.registry import AdapterRegistry
 from app.core import financial_execution
 from app.core.config import Settings
+from app.core.redis import get_redis
 from app.database.enums import TxDirection, TxStatus
 from app.database.models import (
     AuditLog,
@@ -70,7 +73,12 @@ from app.services.financial_history import (
     deposit_display_status,
     reviewed_withdrawal_display_status,
 )
-from app.services.financial_ledger_service import FinancialLedgerService
+from app.services.financial_ledger_service import (
+    FinancialLedgerConflict,
+    FinancialLedgerService,
+)
+from app.services.price_service import PriceService
+from app.services.reviewed_withdrawal_service import ReviewedWithdrawalService
 from app.services.treasury_liquidity import (
     TreasuryLiquidityError,
     TreasuryLiquidityService,
@@ -113,6 +121,10 @@ _PANEL_SCHEMA_REVISION_ORDER = {
 
 class LoginBody(BaseModel):
     token: str
+
+
+class PanelWithdrawalReviewBody(BaseModel):
+    reason: str | None = Field(default=None, max_length=512)
 
 
 class FeeRuleFields(BaseModel):
@@ -432,6 +444,89 @@ async def panel_logout() -> JSONResponse:
 @router.get("/panel/api/me")
 async def panel_me(admin_telegram_id: int = Depends(_panel_session)) -> dict:
     return {"ok": True, "admin_telegram_id": admin_telegram_id}
+
+
+@router.post("/panel/api/withdrawals/{quote_id}/approve")
+async def panel_approve_withdrawal(
+    quote_id: UUID,
+    body: PanelWithdrawalReviewBody,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(settings_dep),
+    admin_telegram_id: int = Depends(_panel_session),
+) -> dict:
+    try:
+        result = await ReviewedWithdrawalService(
+            session,
+            settings,
+            AdapterRegistry(settings),
+            PriceService(settings, await get_redis()),
+        ).approve(
+            quote_id=quote_id,
+            actor=f"operator:{admin_telegram_id}",
+            idempotency_key=f"panel:{quote_id}:approved",
+            reason=body.reason,
+        )
+    except financial_execution.FinancialExecutionDisabledError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FinancialLedgerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if isinstance(result, TronWithdrawalIntent):
+        return {
+            "quote_id": str(quote_id),
+            "review_status": "approved",
+            "withdrawal_status": result.status,
+            "transaction_id": result.transaction_id,
+            "execution_enabled": financial_execution.FINANCIAL_EXECUTION_ENABLED,
+        }
+    return {
+        "quote_id": str(quote_id),
+        "review_status": "approved",
+        "transaction": {
+            "id": result.id,
+            "status": result.status.value,
+            "tx_hash": result.tx_hash,
+        },
+    }
+
+
+@router.post("/panel/api/withdrawals/{quote_id}/reject")
+async def panel_reject_withdrawal(
+    quote_id: UUID,
+    body: PanelWithdrawalReviewBody,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(settings_dep),
+    admin_telegram_id: int = Depends(_panel_session),
+) -> dict:
+    try:
+        operation = await ReviewedWithdrawalService(
+            session,
+            settings,
+            AdapterRegistry(settings),
+            PriceService(settings, await get_redis()),
+        ).reject(
+            quote_id=quote_id,
+            actor=f"operator:{admin_telegram_id}",
+            idempotency_key=f"panel:{quote_id}:rejected",
+            reason=body.reason,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except FinancialLedgerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {
+        "quote_id": str(quote_id),
+        "operation_id": str(operation.id),
+        "review_status": operation.review_status,
+        "operation_status": operation.status,
+    }
 
 
 @router.get("/panel/api/status")
@@ -2118,7 +2213,15 @@ async def _tron_withdrawal_intents(
     limit: int,
 ) -> list[dict]:
     stmt = (
-        select(TronWithdrawalIntent, TransferQuote, User, Wallet, SupportedNetwork, SupportedToken)
+        select(
+            TronWithdrawalIntent,
+            TransferQuote,
+            User,
+            Wallet,
+            SupportedNetwork,
+            SupportedToken,
+            FinancialOperation,
+        )
         .join(TransferQuote, TransferQuote.id == TronWithdrawalIntent.quote_id)
         .join(User, User.id == TransferQuote.user_id)
         .join(Wallet, Wallet.id == TransferQuote.wallet_id)
@@ -2127,6 +2230,10 @@ async def _tron_withdrawal_intents(
             SupportedToken,
             (SupportedToken.id == TransferQuote.asset_token_id)
             & (SupportedToken.network_id == TransferQuote.network_id),
+        )
+        .outerjoin(
+            FinancialOperation,
+            FinancialOperation.quote_id == TransferQuote.id,
         )
         .where(TransferQuote.operation_type == "withdrawal")
         .order_by(TronWithdrawalIntent.updated_at.desc())
@@ -2147,9 +2254,20 @@ async def _tron_withdrawal_intents(
         )
     rows = (await session.execute(stmt)).all()
     out = []
-    for intent, quote, user, wallet, network, token in rows:
+    for intent, quote, user, wallet, network, token, operation in rows:
         amount = _money(quote.amount)
         fee = _money(quote.platform_fee_amount)
+        resource_estimate = intent.resource_estimate or {}
+        estimated_network_fee = (
+            _money(quote.estimated_network_fee)
+            if quote.estimated_network_fee is not None
+            else "—"
+        )
+        maximum_network_fee = (
+            _money(quote.maximum_network_fee)
+            if quote.maximum_network_fee is not None
+            else "—"
+        )
         out.append(
             {
                 "uid": f"withdrawal:{intent.id}",
@@ -2162,12 +2280,34 @@ async def _tron_withdrawal_intents(
                 "symbol": token.symbol,
                 "status": intent.status,
                 "when": _iso(intent.updated_at),
+                "review_quote_id": str(quote.id),
+                "can_review": (
+                    intent.status == "RESERVED"
+                    and operation is not None
+                    and operation.status == "reserved"
+                    and operation.review_status == "pending_review"
+                ),
                 "fields": [
                     ("Статус", intent.status),
                     ("Кошелёк", f"{wallet.label} #{wallet.id}"),
                     ("Сеть", f"{network.name} ({network.key})"),
                     ("Сумма principal", f"{amount} {token.symbol}"),
                     ("Комиссия платформы", f"{fee} USDT"),
+                    (
+                        "Сетевой сбор (оценка / резерв)",
+                        f"{estimated_network_fee} / "
+                        f"{maximum_network_fee} TRX",
+                    ),
+                    (
+                        "Energy / Bandwidth",
+                        f"{resource_estimate.get('energy_required', '—')} / "
+                        f"{resource_estimate.get('bandwidth_required', '—')}",
+                    ),
+                    (
+                        "Доступные ресурсы",
+                        f"Energy {resource_estimate.get('energy_available', '—')} · "
+                        f"Bandwidth {resource_estimate.get('bandwidth_available', '—')}",
+                    ),
                     ("Получатель", quote.recipient_address or "—"),
                     ("Транзакция", intent.transaction_id or "—"),
                     ("Статус котировки", quote.status),

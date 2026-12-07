@@ -30,7 +30,9 @@ from app.core.tron_mainnet import (
     TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
+    validate_mainnet_trx_asset_identity,
     validate_mainnet_trx_identity,
+    validate_mainnet_usdt_asset_identity,
     validate_mainnet_usdt_identity,
 )
 from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC
@@ -1619,7 +1621,6 @@ class FinancialLedgerService:
         user_id: int,
         resource_max_age_seconds: int = 30,
     ) -> FinancialOperation:
-        financial_execution.assert_financial_execution_allowed("TRON USDT withdrawal reservation")
         if resource_max_age_seconds < 1:
             raise FinancialLedgerConflict("TRON resource freshness bound is invalid")
 
@@ -1698,41 +1699,61 @@ class FinancialLedgerService:
                 raise FinancialLedgerConflict(
                     "Withdrawal quote failed its integrity check"
                 ) from exc
-            if (
-                network.network_family != "tron"
-                or network.chain_id is not None
-                or not network.is_active
-                or token.network_id != network.id
-                or token.symbol.upper() != _USDT
-                or token.kind != AssetKind.TRC20
-                or not token.contract_address
-                or token.decimals != 6
-                or not token.is_active
-                or fee_token.id != token.id
-                or network_fee_token is None
-                or network_fee_token.symbol.upper() != "TRX"
-                or network_fee_token.decimals != 6
-                or not network_fee_token.is_active
-            ):
-                raise FinancialLedgerConflict(
-                    "Withdrawal quote has an inconsistent TRON USDT route"
-                )
             if network.key == TRON_MAINNET_NETWORK_KEY:
-                if (
-                    network.is_testnet
-                    or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-                ):
+                if network_fee_token is None:
                     raise FinancialLedgerConflict(
-                        "Mainnet TRON USDT identity is disabled or inconsistent"
-                    )
-            elif network.key == "tron_shasta":
-                if not network.is_testnet:
-                    raise FinancialLedgerConflict(
-                        "Shasta TRON route is not testnet"
+                        "Mainnet TRON withdrawal fee identity is missing"
                     )
                 try:
-                    from app.services.tron_wallet import validate_tron_address
-
+                    if token.symbol.upper() == "USDT":
+                        validate_mainnet_usdt_identity(
+                            network_key=network.key,
+                            network_family=network.network_family,
+                            chain_id=network.chain_id,
+                            is_testnet=network.is_testnet,
+                            network_active=network.is_active,
+                            token_symbol=token.symbol.upper(),
+                            token_kind=token.kind.value,
+                            token_contract_address=token.contract_address or "",
+                            token_decimals=token.decimals,
+                            token_active=token.is_active,
+                        )
+                    elif token.symbol.upper() == "TRX":
+                        validate_mainnet_trx_identity(
+                            network_key=network.key,
+                            network_family=network.network_family,
+                            chain_id=network.chain_id,
+                            is_testnet=network.is_testnet,
+                            network_active=network.is_active,
+                            token_symbol=token.symbol.upper(),
+                            token_kind=token.kind.value,
+                            token_contract_address=token.contract_address,
+                            token_decimals=token.decimals,
+                            token_active=token.is_active,
+                        )
+                    else:
+                        raise ValueError("Unsupported TRON Mainnet withdrawal asset")
+                except ValueError as exc:
+                    raise FinancialLedgerConflict(
+                        "Mainnet TRON asset identity is disabled or inconsistent"
+                    ) from exc
+            elif network.key == "tron_shasta":
+                if (
+                    network.network_family != "tron"
+                    or network.chain_id is not None
+                    or not network.is_testnet
+                    or not network.is_active
+                    or token.symbol.upper() != _USDT
+                    or token.kind != AssetKind.TRC20
+                    or not token.contract_address
+                    or token.decimals != _USDT_DECIMALS
+                    or not token.is_active
+                    or fee_token.id != token.id
+                ):
+                    raise FinancialLedgerConflict(
+                        "Shasta TRON USDT identity is disabled or inconsistent"
+                    )
+                try:
                     validate_tron_address(token.contract_address)
                 except ValueError as exc:
                     raise FinancialLedgerConflict(
@@ -1740,6 +1761,34 @@ class FinancialLedgerService:
                     ) from exc
             else:
                 raise FinancialLedgerConflict("Unsupported TRON network")
+            if (
+                token.network_id != network.id
+                or fee_token.symbol.upper() != _USDT
+                or fee_token.decimals != _USDT_DECIMALS
+                or fee_token.network_id != network.id
+                or network_fee_token is None
+                or network_fee_token.symbol.upper() != "TRX"
+                or network_fee_token.kind != AssetKind.NATIVE
+                or network_fee_token.decimals != TRON_MAINNET_TRX_DECIMALS
+                or network_fee_token.network_id != network.id
+                or (
+                    network.key == "tron_shasta"
+                    and (
+                        fee_token.id != token.id
+                        or not network_fee_token.is_active
+                    )
+                )
+                or (
+                    network.key == TRON_MAINNET_NETWORK_KEY
+                    and (
+                        network_fee_token.contract_address is not None
+                        or network_fee_token.is_active
+                    )
+                )
+            ):
+                raise FinancialLedgerConflict(
+                    "Withdrawal quote has an inconsistent TRON fee identity"
+                )
             if (
                 quote.status not in {"quoted", "confirmed"}
                 or Decimal(str(quote.amount_usd)) < MINIMUM_TRANSFER_USD
@@ -1814,46 +1863,79 @@ class FinancialLedgerService:
                 Decimal(str(quote.amount)),
                 token.decimals,
             )
-            fee_units = self._transfer_base_units(
-                Decimal(str(quote.platform_fee_amount)),
-                token.decimals,
+            network_fee_units = self._transfer_base_units(
+                Decimal(str(quote.maximum_network_fee)),
+                network_fee_token.decimals,
             )
             amount = Decimal(amount_units).scaleb(-token.decimals)
-            fee_amount = Decimal(fee_units).scaleb(-token.decimals)
-            account = await self._get_or_create_account(
-                account_type="customer_wallet",
-                wallet_id=wallet.id,
-                network_id=network.id,
-                asset_token_id=token.id,
+            network_fee = Decimal(network_fee_units).scaleb(
+                -network_fee_token.decimals
             )
-            reserved = await self._get_or_create_account(
-                account_type="customer_reserved",
-                wallet_id=wallet.id,
-                network_id=network.id,
-                asset_token_id=token.id,
+            reserve_amounts = {token.id: amount}
+            reserve_amounts[network_fee_token.id] = (
+                reserve_amounts.get(network_fee_token.id, _ZERO) + network_fee
             )
+            account_pairs: dict[int, tuple[FinancialAccount, FinancialAccount]] = {}
+            for asset_id in reserve_amounts:
+                account = await self._get_or_create_account(
+                    account_type="customer_wallet",
+                    wallet_id=wallet.id,
+                    network_id=network.id,
+                    asset_token_id=asset_id,
+                )
+                reserved = await self._get_or_create_account(
+                    account_type="customer_reserved",
+                    wallet_id=wallet.id,
+                    network_id=network.id,
+                    asset_token_id=asset_id,
+                )
+                account_pairs[asset_id] = (account, reserved)
             locked_accounts = list(
                 await self.session.scalars(
                     select(FinancialAccount)
-                    .where(FinancialAccount.id.in_(sorted((account.id, reserved.id), key=str)))
+                    .where(
+                        FinancialAccount.id.in_(
+                            sorted(
+                                {
+                                    account.id
+                                    for pair in account_pairs.values()
+                                    for account in pair
+                                },
+                                key=str,
+                            )
+                        )
+                    )
                     .order_by(FinancialAccount.id)
                     .with_for_update()
                 )
             )
             accounts_by_id = {row.id: row for row in locked_accounts}
-            account = accounts_by_id[account.id]
-            reserved = accounts_by_id[reserved.id]
-            if not account.is_active or not reserved.is_active:
+            account_pairs = {
+                asset_id: (
+                    accounts_by_id[account.id],
+                    accounts_by_id[reserved.id],
+                )
+                for asset_id, (account, reserved) in account_pairs.items()
+            }
+            if any(
+                not account.is_active or not reserved.is_active
+                for account, reserved in account_pairs.values()
+            ):
                 raise FinancialLedgerConflict("Withdrawal accounting account is inactive")
             if operation is None:
                 now = datetime.now(UTC)
                 if quote.expires_at <= now:
                     raise FinancialLedgerConflict("Withdrawal quote expired before reservation")
-                available = await self._account_balance(account.id)
-                if available < amount + fee_amount:
-                    raise FinancialLedgerConflict(
-                        "Insufficient posted USDT for principal plus platform fee"
-                    )
+                for asset_id, required in reserve_amounts.items():
+                    if (
+                        await self._account_balance(
+                            account_pairs[asset_id][0].id
+                        )
+                        < required
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Insufficient posted TRON asset for principal and network fee"
+                        )
                 if quote.status == "quoted":
                     quote.status = "confirmed"
                     quote.confirmed_at = now
@@ -1867,6 +1949,7 @@ class FinancialLedgerService:
                         quote.idempotency_key,
                     ),
                     status="reserved",
+                    review_status="pending_review",
                 )
                 self.session.add(operation)
                 await self.session.flush()
@@ -1878,6 +1961,18 @@ class FinancialLedgerService:
                         quote.idempotency_key,
                     ),
                 )
+                postings: list[tuple[UUID, str, Decimal]] = []
+                for asset_id, required in sorted(
+                    reserve_amounts.items(),
+                    key=lambda item: str(item[0]),
+                ):
+                    account, reserved = account_pairs[asset_id]
+                    postings.extend(
+                        (
+                            (account.id, "debit", required),
+                            (reserved.id, "credit", required),
+                        )
+                    )
                 await self._post_journal(
                     operation_id=operation.id,
                     journal_type="withdrawal_reservation",
@@ -1886,10 +1981,7 @@ class FinancialLedgerService:
                         quote.id,
                         quote.idempotency_key,
                     ),
-                    postings=(
-                        (account.id, "debit", amount),
-                        (reserved.id, "credit", amount),
-                    ),
+                    postings=tuple(postings),
                 )
                 intent.operation_id = operation.id
                 intent.status = "RESERVED"
@@ -1983,31 +2075,80 @@ class FinancialLedgerService:
             raise FinancialLedgerConflict(
                 "Withdrawal reservation quote failed its integrity check"
             ) from exc
+        is_mainnet = network.key == TRON_MAINNET_NETWORK_KEY
+        is_shasta = network.key == "tron_shasta"
+        try:
+            if is_mainnet and token.symbol.upper() == "USDT":
+                validate_mainnet_usdt_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    network_active=network.is_active,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address or "",
+                    token_decimals=token.decimals,
+                    token_active=token.is_active,
+                )
+            elif is_mainnet and token.symbol.upper() == "TRX":
+                validate_mainnet_trx_identity(
+                    network_key=network.key,
+                    network_family=network.network_family,
+                    chain_id=network.chain_id,
+                    is_testnet=network.is_testnet,
+                    network_active=network.is_active,
+                    token_symbol=token.symbol.upper(),
+                    token_kind=token.kind.value,
+                    token_contract_address=token.contract_address,
+                    token_decimals=token.decimals,
+                    token_active=token.is_active,
+                )
+            elif is_shasta and (
+                network.network_family == "tron"
+                and network.chain_id is None
+                and network.is_testnet
+                and network.is_active
+                and token.symbol.upper() == _USDT
+                and token.kind == AssetKind.TRC20
+                and token.contract_address
+                and token.decimals == _USDT_DECIMALS
+                and token.is_active
+                and fee_token.id == token.id
+            ):
+                validate_tron_address(token.contract_address)
+            else:
+                raise ValueError("Unsupported TRON withdrawal asset identity")
+        except ValueError as exc:
+            raise FinancialLedgerConflict(
+                "Withdrawal reservation asset identity is invalid"
+            ) from exc
         if (
             quote.status != "confirmed"
             or quote.confirmed_at is None
             or quote.confirmed_at > quote.expires_at
             or quote.operation_type != "withdrawal"
             or quote.idempotency_key is None
-            or network.key != TRON_MAINNET_NETWORK_KEY
-            or network.network_family != "tron"
-            or network.chain_id is not None
-            or network.is_testnet
             or token.network_id != network.id
-            or token.symbol.upper() != _USDT
-            or token.kind != AssetKind.TRC20
-            or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or token.decimals != TRON_MAINNET_USDT_DECIMALS
-            or fee_token.id != token.id
+            or fee_token.symbol.upper() != _USDT
+            or fee_token.decimals != _USDT_DECIMALS
+            or fee_token.network_id != network.id
+            or (token.symbol.upper() == "USDT" and fee_token.id != token.id)
+            or (token.symbol.upper() == "TRX" and fee_token.id == token.id)
             or network_fee_token.symbol.upper() != "TRX"
-            or network_fee_token.decimals != 6
+            or network_fee_token.kind != AssetKind.NATIVE
+            or network_fee_token.decimals != TRON_MAINNET_TRX_DECIMALS
+            or network_fee_token.network_id != network.id
+            or (is_mainnet and network_fee_token.is_active)
+            or (is_shasta and not network_fee_token.is_active)
+            or quote.amount_usd is None
             or Decimal(str(quote.amount_usd)) < MINIMUM_TRANSFER_USD
             or Decimal(str(quote.platform_fee_amount)) != PLATFORM_FEE_USDT
             or Decimal(str(quote.recipient_amount)) != Decimal(str(quote.amount))
             or quote.recipient_address is None
         ):
             raise FinancialLedgerConflict(
-                "Withdrawal reservation no longer matches approved Mainnet USDT policy"
+                "Withdrawal reservation no longer matches approved TRON policy"
             )
         estimate = intent.resource_estimate
         if not isinstance(estimate, dict):
@@ -2069,31 +2210,62 @@ class FinancialLedgerService:
             Decimal(str(quote.amount)),
             token.decimals,
         )
+        maximum_fee_units = self._transfer_base_units(
+            Decimal(str(quote.maximum_network_fee)),
+            network_fee_token.decimals,
+        )
         fee_units = self._transfer_base_units(
             Decimal(str(quote.platform_fee_amount)),
             fee_token.decimals,
         )
         principal_amount = Decimal(principal_units).scaleb(-token.decimals)
         fee_amount = Decimal(fee_units).scaleb(-fee_token.decimals)
-        wallet_account = await self._get_account(
+        maximum_fee_amount = Decimal(maximum_fee_units).scaleb(
+            -network_fee_token.decimals
+        )
+        expected_reserve_amounts = {token.id: principal_amount}
+        expected_reserve_amounts[network_fee_token.id] = (
+            expected_reserve_amounts.get(network_fee_token.id, _ZERO)
+            + maximum_fee_amount
+        )
+        accounts_by_asset: dict[int, tuple[FinancialAccount, FinancialAccount]] = {}
+        for asset_id in expected_reserve_amounts:
+            wallet_account = await self._get_account(
+                account_type="customer_wallet",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=asset_id,
+            )
+            reserved_account = await self._get_account(
+                account_type="customer_reserved",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=asset_id,
+            )
+            if (
+                wallet_account is None
+                or reserved_account is None
+                or not wallet_account.is_active
+                or not reserved_account.is_active
+            ):
+                raise FinancialLedgerConflict(
+                    "Withdrawal reservation accounts are missing"
+                )
+            accounts_by_asset[asset_id] = (wallet_account, reserved_account)
+        fee_wallet_account = await self._get_account(
             account_type="customer_wallet",
             wallet_id=wallet.id,
             network_id=network.id,
-            asset_token_id=token.id,
+            asset_token_id=fee_token.id,
         )
-        reserved_account = await self._get_account(
+        fee_reserved_account = await self._get_account(
             account_type="customer_reserved",
             wallet_id=wallet.id,
             network_id=network.id,
-            asset_token_id=token.id,
+            asset_token_id=fee_token.id,
         )
-        if (
-            wallet_account is None
-            or reserved_account is None
-            or not wallet_account.is_active
-            or not reserved_account.is_active
-        ):
-            raise FinancialLedgerConflict("Withdrawal reservation accounts are missing")
+        if fee_wallet_account is None or fee_reserved_account is None:
+            raise FinancialLedgerConflict("Withdrawal fee accounts are missing")
         principal_journal = await self._get_journal(
             operation.id,
             "withdrawal_reservation",
@@ -2107,19 +2279,161 @@ class FinancialLedgerService:
             raise FinancialLedgerConflict("Withdrawal fee is not reserved")
         await self._assert_journal(
             principal_journal,
-            expected=(
-                (wallet_account.id, "debit", principal_amount),
-                (reserved_account.id, "credit", principal_amount),
+            expected=tuple(
+                posting
+                for asset_id, amount in sorted(
+                    expected_reserve_amounts.items(),
+                    key=lambda item: str(item[0]),
+                )
+                for wallet_account, reserved_account in (
+                    accounts_by_asset[asset_id],
+                )
+                for posting in (
+                    (wallet_account.id, "debit", amount),
+                    (reserved_account.id, "credit", amount),
+                )
             ),
         )
         await self._assert_journal(
             fee_journal,
             expected=(
-                (wallet_account.id, "debit", fee_amount),
-                (reserved_account.id, "credit", fee_amount),
+                (fee_wallet_account.id, "debit", fee_amount),
+                (fee_reserved_account.id, "credit", fee_amount),
             ),
         )
         return operation
+
+    async def reject_tron_withdrawal(
+        self,
+        *,
+        operation_id: UUID,
+        actor: str,
+        evidence_hash: str,
+        commit: bool = True,
+    ) -> None:
+        if not actor.strip() or not re.fullmatch(r"[0-9a-f]{64}", evidence_hash):
+            raise FinancialLedgerConflict("TRON withdrawal rejection evidence is invalid")
+        async with self.session.begin_nested():
+            await self._require_read_committed()
+            operation, quote, _ = await self._load_operation(operation_id)
+            intent = await self.session.scalar(
+                select(TronWithdrawalIntent)
+                .where(TronWithdrawalIntent.operation_id == operation.id)
+                .with_for_update()
+            )
+            network_fee_token = (
+                await self.session.get(SupportedToken, quote.network_fee_token_id)
+                if quote.network_fee_token_id is not None
+                else None
+            )
+            existing = await self._get_journal(operation.id, "withdrawal_release")
+            if (
+                intent is None
+                or network_fee_token is None
+                or operation.review_status != "rejected"
+            ):
+                raise FinancialLedgerConflict(
+                    "Rejected TRON withdrawal identity is incomplete"
+                )
+            if existing is not None:
+                if intent.status != "REJECTED" or operation.status != "cancelled":
+                    raise FinancialLedgerConflict(
+                        "Existing TRON rejection release is inconsistent"
+                    )
+            else:
+                if intent.status != "RESERVED" or operation.status != "reserved":
+                    raise FinancialLedgerConflict(
+                        "Only an unexecuted reserved withdrawal may be rejected"
+                    )
+                token = await self._lock_token(quote.network_id, quote.asset_token_id)
+                principal = Decimal(
+                    self._transfer_base_units(
+                        Decimal(str(quote.amount)),
+                        token.decimals,
+                    )
+                ).scaleb(-token.decimals)
+                network_fee = Decimal(
+                    self._transfer_base_units(
+                        Decimal(str(quote.maximum_network_fee)),
+                        network_fee_token.decimals,
+                    )
+                ).scaleb(-network_fee_token.decimals)
+                accounts_by_asset: dict[int, tuple[FinancialAccount, FinancialAccount]] = {}
+                for asset_id in {token.id, network_fee_token.id}:
+                    wallet_account = await self._get_account(
+                        account_type="customer_wallet",
+                        wallet_id=quote.wallet_id,
+                        network_id=quote.network_id,
+                        asset_token_id=asset_id,
+                    )
+                    reserved_account = await self._get_account(
+                        account_type="customer_reserved",
+                        wallet_id=quote.wallet_id,
+                        network_id=quote.network_id,
+                        asset_token_id=asset_id,
+                    )
+                    if wallet_account is None or reserved_account is None:
+                        raise FinancialLedgerConflict(
+                            "TRON rejection reservation accounts are missing"
+                        )
+                    accounts_by_asset[asset_id] = (
+                        wallet_account,
+                        reserved_account,
+                    )
+                release_amounts = {token.id: principal}
+                release_amounts[network_fee_token.id] = (
+                    release_amounts.get(network_fee_token.id, Decimal("0"))
+                    + network_fee
+                )
+                postings: list[tuple[UUID, str, Decimal]] = []
+                for asset_id, amount in sorted(
+                    release_amounts.items(),
+                    key=lambda item: str(item[0]),
+                ):
+                    wallet_account, reserved_account = accounts_by_asset[asset_id]
+                    if await self._account_balance(reserved_account.id) < amount:
+                        raise FinancialLedgerConflict(
+                            "Reserved TRON funds are missing from the rejection release"
+                        )
+                    postings.extend(
+                        (
+                            (reserved_account.id, "debit", amount),
+                            (wallet_account.id, "credit", amount),
+                        )
+                    )
+                operation.status = "cancelled"
+                await self.session.flush()
+                await self.release_fee(
+                    operation.id,
+                    idempotency_key=self._operation_key(
+                        "tron-withdrawal-admin-rejection-fee",
+                        quote.id,
+                        quote.idempotency_key or "",
+                    ),
+                )
+                await self._post_journal(
+                    operation_id=operation.id,
+                    journal_type="withdrawal_release",
+                    idempotency_key=self._operation_key(
+                        "tron-withdrawal-admin-rejection-release",
+                        quote.id,
+                        quote.idempotency_key or "",
+                    ),
+                    postings=tuple(postings),
+                )
+                intent.status = "REJECTED"
+                self.session.add(
+                    TronWithdrawalAuditEvent(
+                        intent_id=intent.id,
+                        from_state="RESERVED",
+                        to_state="REJECTED",
+                        actor=actor[:128],
+                        evidence_hash=evidence_hash,
+                    )
+                )
+                await self.session.flush()
+        if commit:
+            await self.session.commit()
 
     async def release_failed_tron_withdrawal(
         self,
@@ -2127,26 +2441,51 @@ class FinancialLedgerService:
         operation_id: UUID,
         evidence_hash: str,
         actor: str,
+        actual_fee_sun: int,
     ) -> None:
         financial_execution.assert_financial_execution_allowed(
             "TRON withdrawal release after definitive failure"
         )
-        if not re.fullmatch(r"[0-9a-f]{64}", evidence_hash) or not actor.strip():
+        if (
+            not re.fullmatch(r"[0-9a-f]{64}", evidence_hash)
+            or not actor.strip()
+            or isinstance(actual_fee_sun, bool)
+            or not isinstance(actual_fee_sun, int)
+            or actual_fee_sun < 0
+        ):
             raise FinancialLedgerConflict("Definitive failure evidence is invalid")
         async with self.session.begin_nested():
             await self._require_read_committed()
-            operation, quote, fee_token = await self._load_operation(operation_id)
+            operation, quote, _ = await self._load_operation(operation_id)
             intent = await self.session.scalar(
                 select(TronWithdrawalIntent)
                 .where(TronWithdrawalIntent.operation_id == operation.id)
                 .with_for_update()
             )
-            if intent is None:
-                raise FinancialLedgerConflict("TRON withdrawal intent is missing")
+            network_fee_token = (
+                await self.session.get(SupportedToken, quote.network_fee_token_id)
+                if quote.network_fee_token_id is not None
+                else None
+            )
+            if intent is None or network_fee_token is None:
+                raise FinancialLedgerConflict(
+                    "TRON withdrawal intent or network-fee identity is missing"
+                )
             existing = await self._get_journal(operation.id, "withdrawal_release")
             if existing is not None:
                 if intent.status != "FAILED" or operation.status != "failed":
                     raise FinancialLedgerConflict("Existing withdrawal release is inconsistent")
+                prior_evidence = await self.session.scalar(
+                    select(TronWithdrawalAuditEvent.evidence_hash).where(
+                        TronWithdrawalAuditEvent.intent_id == intent.id,
+                        TronWithdrawalAuditEvent.from_state == "CONFIRMING",
+                        TronWithdrawalAuditEvent.to_state == "FAILED",
+                    )
+                )
+                if prior_evidence != evidence_hash:
+                    raise FinancialLedgerConflict(
+                        "TRON failure settlement evidence changed after release"
+                    )
             else:
                 if intent.status != "CONFIRMING" or operation.status not in {
                     "reserved",
@@ -2161,6 +2500,17 @@ class FinancialLedgerService:
                     token.decimals,
                 )
                 amount = Decimal(amount_units).scaleb(-token.decimals)
+                maximum_fee = Decimal(
+                    self._transfer_base_units(
+                        Decimal(str(quote.maximum_network_fee)),
+                        network_fee_token.decimals,
+                    )
+                ).scaleb(-network_fee_token.decimals)
+                actual_fee = Decimal(actual_fee_sun).scaleb(-6)
+                if actual_fee > maximum_fee:
+                    raise FinancialLedgerConflict(
+                        "Verified TRON network fee exceeds its reserved ceiling"
+                    )
                 wallet_account = await self._get_account(
                     account_type="customer_wallet",
                     wallet_id=quote.wallet_id,
@@ -2173,10 +2523,41 @@ class FinancialLedgerService:
                     network_id=quote.network_id,
                     asset_token_id=quote.asset_token_id,
                 )
-                if wallet_account is None or reserved_account is None:
+                fee_wallet_account = await self._get_account(
+                    account_type="customer_wallet",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=network_fee_token.id,
+                )
+                fee_reserved_account = await self._get_account(
+                    account_type="customer_reserved",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=network_fee_token.id,
+                )
+                if (
+                    wallet_account is None
+                    or reserved_account is None
+                    or fee_wallet_account is None
+                    or fee_reserved_account is None
+                ):
                     raise FinancialLedgerConflict("Withdrawal reservation accounts are missing")
-                if await self._account_balance(reserved_account.id) < amount:
-                    raise FinancialLedgerConflict("Reserved principal is not available to release")
+                required_by_asset = {token.id: amount}
+                required_by_asset[network_fee_token.id] = (
+                    required_by_asset.get(network_fee_token.id, Decimal("0"))
+                    + maximum_fee
+                )
+                reserved_by_asset = {
+                    token.id: reserved_account,
+                    network_fee_token.id: fee_reserved_account,
+                }
+                for asset_id, required in required_by_asset.items():
+                    if await self._account_balance(
+                        reserved_by_asset[asset_id].id
+                    ) < required:
+                        raise FinancialLedgerConflict(
+                            "Reserved principal or TRX network fee is missing"
+                        )
                 operation.status = "failed"
                 await self.session.flush()
                 await self.release_fee(
@@ -2187,6 +2568,32 @@ class FinancialLedgerService:
                         quote.idempotency_key or "",
                     ),
                 )
+                postings: list[tuple[UUID, str, Decimal]] = [
+                    (reserved_account.id, "debit", amount),
+                    (wallet_account.id, "credit", amount),
+                ]
+                if actual_fee > 0:
+                    expense_account = await self._get_or_create_account(
+                        account_type="treasury_network_expense",
+                        wallet_id=None,
+                        network_id=quote.network_id,
+                        asset_token_id=network_fee_token.id,
+                        token_locked=True,
+                    )
+                    postings.extend(
+                        (
+                            (fee_reserved_account.id, "debit", actual_fee),
+                            (expense_account.id, "credit", actual_fee),
+                        )
+                    )
+                unused_fee = maximum_fee - actual_fee
+                if unused_fee > 0:
+                    postings.extend(
+                        (
+                            (fee_reserved_account.id, "debit", unused_fee),
+                            (fee_wallet_account.id, "credit", unused_fee),
+                        )
+                    )
                 await self._post_journal(
                     operation_id=operation.id,
                     journal_type="withdrawal_release",
@@ -2195,10 +2602,7 @@ class FinancialLedgerService:
                         quote.id,
                         quote.idempotency_key or "",
                     ),
-                    postings=(
-                        (reserved_account.id, "debit", amount),
-                        (wallet_account.id, "credit", amount),
-                    ),
+                    postings=tuple(postings),
                 )
                 intent.status = "FAILED"
                 self.session.add(
@@ -2232,13 +2636,59 @@ class FinancialLedgerService:
             )
             network = await self.session.get(SupportedNetwork, quote.network_id)
             token = await self.session.get(SupportedToken, quote.asset_token_id)
-            if intent is None or network is None or token is None:
+            network_fee_token = (
+                await self.session.get(SupportedToken, quote.network_fee_token_id)
+                if quote.network_fee_token_id is not None
+                else None
+            )
+            if (
+                intent is None
+                or network is None
+                or token is None
+                or network_fee_token is None
+            ):
                 raise FinancialLedgerConflict("TRON withdrawal settlement identity is missing")
             txid = transfer_event.get("transaction_id")
             block_number = transfer_event.get("block_number")
             solidified_block = transfer_event.get("solidified_block_number")
             raw_amount = transfer_event.get("amount_base_units")
+            actual_fee_sun = transfer_event.get("actual_fee_sun")
+            confirmations = transfer_event.get("confirmations")
             evidence_hash = transfer_event.get("evidence_hash")
+            native_transfer = token.symbol.upper() == "TRX"
+            try:
+                if native_transfer:
+                    validate_mainnet_trx_asset_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address,
+                        token_decimals=token.decimals,
+                    )
+                else:
+                    validate_mainnet_usdt_asset_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address or "",
+                        token_decimals=token.decimals,
+                    )
+            except ValueError as exc:
+                raise FinancialLedgerConflict(
+                    "TRON withdrawal asset identity is invalid"
+                ) from exc
+            expected_event_name = "native-transfer" if native_transfer else "Transfer"
+            expected_contract = (
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                if native_transfer
+                else TRON_MAINNET_USDT_CONTRACT
+            )
             if (
                 intent.status != "CONFIRMING"
                 or operation.status not in {"reserved", "uncertain"}
@@ -2246,16 +2696,16 @@ class FinancialLedgerService:
                 or network.network_family != "tron"
                 or network.is_testnet
                 or not network.is_active
-                or token.symbol.upper() != _USDT
-                or token.kind != AssetKind.TRC20
-                or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-                or token.decimals != TRON_MAINNET_USDT_DECIMALS
                 or not token.is_active
-                or transfer_event.get("event_name") != "Transfer"
+                or transfer_event.get("event_name") != expected_event_name
                 or transfer_event.get("network_key") != TRON_MAINNET_NETWORK_KEY
-                or transfer_event.get("contract_address") != TRON_MAINNET_USDT_CONTRACT
+                or transfer_event.get("contract_address") != expected_contract
                 or transfer_event.get("status") != "SUCCESS"
                 or transfer_event.get("provider_agreement") is not True
+                or network.confirmations <= 0
+                or isinstance(confirmations, bool)
+                or not isinstance(confirmations, int)
+                or confirmations < network.confirmations
                 or isinstance(block_number, bool)
                 or not isinstance(block_number, int)
                 or isinstance(solidified_block, bool)
@@ -2267,6 +2717,29 @@ class FinancialLedgerService:
                     Decimal(str(quote.amount)),
                     token.decimals,
                 )
+                or isinstance(actual_fee_sun, bool)
+                or not isinstance(actual_fee_sun, int)
+                or actual_fee_sun < 0
+                or quote.maximum_network_fee is None
+                or Decimal(actual_fee_sun).scaleb(-TRON_MAINNET_TRX_DECIMALS)
+                > Decimal(str(quote.maximum_network_fee))
+                or network_fee_token.symbol.upper() != "TRX"
+                or network_fee_token.kind != AssetKind.NATIVE
+                or network_fee_token.decimals != TRON_MAINNET_TRX_DECIMALS
+                or network_fee_token.network_id != network.id
+                or not network_fee_token.is_active
+                or fee_token.symbol.upper() != _USDT
+                or fee_token.decimals != _USDT_DECIMALS
+                or fee_token.network_id != network.id
+                or (
+                    not native_transfer
+                    and (
+                        fee_token.id != token.id
+                        or transfer_event.get("contract_address")
+                        != TRON_MAINNET_USDT_CONTRACT
+                    )
+                )
+                or (native_transfer and fee_token.id == token.id)
                 or not isinstance(txid, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", txid)
                 or txid != intent.transaction_id
@@ -2274,7 +2747,7 @@ class FinancialLedgerService:
                 or not re.fullmatch(r"[0-9a-f]{64}", evidence_hash)
             ):
                 raise FinancialLedgerConflict(
-                    "Authoritative TRC-20 Transfer confirmation does not match the intent"
+                    "Authoritative TRON transfer confirmation does not match the intent"
                 )
             from app.services.tron_wallet import validate_tron_address
 
@@ -2288,9 +2761,7 @@ class FinancialLedgerService:
                         )
                         .where(
                             WalletAddress.wallet_id == quote.wallet_id,
-                            SupportedNetwork.key.in_(
-                                (TRON_MAINNET_NETWORK_KEY, "tron_shasta")
-                            ),
+                            SupportedNetwork.key == TRON_MAINNET_NETWORK_KEY,
                         )
                     )
                 ).all()
@@ -2309,18 +2780,37 @@ class FinancialLedgerService:
                 or transfer_event.get("recipient_address") != quote.recipient_address
             ):
                 raise FinancialLedgerConflict(
-                    "Confirmed TRC-20 Transfer sender or recipient does not match the quote"
+                    "Confirmed TRON transfer sender or recipient does not match the quote"
                 )
             amount_units = self._transfer_base_units(
                 Decimal(str(quote.amount)),
                 token.decimals,
             )
             amount = Decimal(amount_units).scaleb(-token.decimals)
+            maximum_fee = Decimal(
+                self._transfer_base_units(
+                    Decimal(str(quote.maximum_network_fee)),
+                    network_fee_token.decimals,
+                )
+            ).scaleb(-network_fee_token.decimals)
+            actual_fee = Decimal(actual_fee_sun).scaleb(-network_fee_token.decimals)
             reserved_account = await self._get_account(
                 account_type="customer_reserved",
                 wallet_id=quote.wallet_id,
                 network_id=network.id,
                 asset_token_id=token.id,
+            )
+            fee_reserved_account = await self._get_account(
+                account_type="customer_reserved",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
+            )
+            fee_wallet_account = await self._get_account(
+                account_type="customer_wallet",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
             )
             clearing_account = await self._get_or_create_account(
                 account_type="withdrawal_clearing",
@@ -2329,11 +2819,53 @@ class FinancialLedgerService:
                 asset_token_id=token.id,
                 token_locked=True,
             )
-            if (
-                reserved_account is None
-                or await self._account_balance(reserved_account.id) < amount
+            required_by_asset = {token.id: amount}
+            required_by_asset[network_fee_token.id] = (
+                required_by_asset.get(network_fee_token.id, Decimal("0"))
+                + maximum_fee
+            )
+            reserved_by_asset = {
+                token.id: reserved_account,
+                network_fee_token.id: fee_reserved_account,
+            }
+            if fee_wallet_account is None or any(
+                account is None for account in reserved_by_asset.values()
             ):
-                raise FinancialLedgerConflict("Reserved withdrawal principal is missing")
+                raise FinancialLedgerConflict("Reserved withdrawal accounts are missing")
+            for asset_id, required in required_by_asset.items():
+                reserved_for_asset = reserved_by_asset[asset_id]
+                if reserved_for_asset is None or await self._account_balance(
+                    reserved_for_asset.id
+                ) < required:
+                    raise FinancialLedgerConflict(
+                        "Reserved principal or TRX network fee is missing"
+                    )
+            postings: list[tuple[UUID, str, Decimal]] = [
+                (reserved_account.id, "debit", amount),
+                (clearing_account.id, "credit", amount),
+            ]
+            if actual_fee > 0:
+                expense_account = await self._get_or_create_account(
+                    account_type="treasury_network_expense",
+                    wallet_id=None,
+                    network_id=network.id,
+                    asset_token_id=network_fee_token.id,
+                    token_locked=True,
+                )
+                postings.extend(
+                    (
+                        (fee_reserved_account.id, "debit", actual_fee),
+                        (expense_account.id, "credit", actual_fee),
+                    )
+                )
+            unused_fee = maximum_fee - actual_fee
+            if unused_fee > 0:
+                postings.extend(
+                    (
+                        (fee_reserved_account.id, "debit", unused_fee),
+                        (fee_wallet_account.id, "credit", unused_fee),
+                    )
+                )
             journal = await self._post_journal(
                 operation_id=operation.id,
                 journal_type="withdrawal_settlement",
@@ -2342,10 +2874,7 @@ class FinancialLedgerService:
                     quote.id,
                     quote.idempotency_key or "",
                 ),
-                postings=(
-                    (reserved_account.id, "debit", amount),
-                    (clearing_account.id, "credit", amount),
-                ),
+                postings=tuple(postings),
             )
             operation.status = "succeeded"
             await self.session.flush()

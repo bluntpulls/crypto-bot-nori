@@ -16,11 +16,17 @@ from app.blockchain.adapters.tron_mainnet_readonly import (
 )
 from app.core.config import Settings
 from app.core.tron_mainnet import (
+    TRON_MAINNET_NATIVE_CONTRACT_MARKER,
     TRON_MAINNET_NETWORK_KEY,
     TRON_MAINNET_USDT_CONTRACT,
 )
 from app.services.tron_wallet import validate_tron_address
-from app.services.tron_withdrawal import TronResourceSnapshot, TronTrc20Call
+from app.services.tron_withdrawal import (
+    TronNativeCall,
+    TronResourceSnapshot,
+    TronTransferCall,
+    validate_unsigned_tron_transfer,
+)
 
 
 class TronResourceProviderError(RuntimeError):
@@ -31,7 +37,7 @@ class ReadOnlyTronResourceProvider(Protocol):
     async def snapshot_for_transfer(
         self,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> TronResourceSnapshot: ...
@@ -62,20 +68,30 @@ class TronMainnetTrc20ResourceProvider:
     async def snapshot_for_transfer(
         self,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> TronResourceSnapshot:
+        native_transfer = isinstance(call, TronNativeCall)
         if (
             call.network_key != TRON_MAINNET_NETWORK_KEY
-            or call.contract_address != TRON_MAINNET_USDT_CONTRACT
-            or len(call.calldata) != 136
-            or call.calldata[:8] != "a9059cbb"
+            or (
+                native_transfer
+                and call.contract_address != TRON_MAINNET_NATIVE_CONTRACT_MARKER
+            )
+            or (
+                not native_transfer
+                and (
+                    call.contract_address != TRON_MAINNET_USDT_CONTRACT
+                    or len(call.calldata) != 136
+                    or call.calldata[:8] != "a9059cbb"
+                )
+            )
             or type(maximum_fee_sun) is not int
             or maximum_fee_sun <= 0
         ):
             raise TronResourceProviderError(
-                "Resource request is not the approved USDT transfer"
+                "Resource request is not an approved TRON Mainnet transfer"
             )
         sender = validate_tron_address(sender_address)
         recipient = validate_tron_address(call.recipient_address)
@@ -111,38 +127,47 @@ class TronMainnetTrc20ResourceProvider:
     async def unsigned_transaction_for_transfer(
         self,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> dict[str, object]:
         if (
             call.network_key != TRON_MAINNET_NETWORK_KEY
-            or call.contract_address != TRON_MAINNET_USDT_CONTRACT
+            or call.contract_address
+            != (
+                TRON_MAINNET_NATIVE_CONTRACT_MARKER
+                if isinstance(call, TronNativeCall)
+                else TRON_MAINNET_USDT_CONTRACT
+            )
             or type(maximum_fee_sun) is not int
             or maximum_fee_sun <= 0
         ):
             raise TronResourceProviderError(
-                "Unsigned transaction request is not the approved USDT transfer"
+                "Unsigned transaction request is not an approved TRON transfer"
             )
         sender = validate_tron_address(sender_address)
-        contract = {
-            "owner_address": sender,
-            "contract_address": TRON_MAINNET_USDT_CONTRACT,
-            "function_selector": "transfer(address,uint256)",
-            "parameter": call.calldata[8:],
-            "fee_limit": maximum_fee_sun,
-            "visible": True,
-        }
+        if isinstance(call, TronNativeCall):
+            method = "wallet/createtransaction"
+            contract = {
+                "owner_address": sender,
+                "to_address": call.recipient_address,
+                "amount": call.amount_base_units,
+                "visible": True,
+            }
+        else:
+            method = "wallet/triggersmartcontract"
+            contract = {
+                "owner_address": sender,
+                "contract_address": TRON_MAINNET_USDT_CONTRACT,
+                "function_selector": "transfer(address,uint256)",
+                "parameter": call.calldata[8:],
+                "fee_limit": maximum_fee_sun,
+                "visible": True,
+            }
         try:
             primary_result, secondary_result = await asyncio.gather(
-                self.providers.primary.resource_rpc(
-                    "wallet/triggersmartcontract",
-                    contract,
-                ),
-                self.providers.secondary.resource_rpc(
-                    "wallet/triggersmartcontract",
-                    contract,
-                ),
+                self.providers.primary.resource_rpc(method, contract),
+                self.providers.secondary.resource_rpc(method, contract),
             )
         except (TimeoutError, OSError, TronProviderError) as exc:
             raise TronResourceProviderError(
@@ -170,42 +195,68 @@ class TronMainnetTrc20ResourceProvider:
         self,
         provider: TronMainnetReadOnlyProvider,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         recipient_address: str,
         maximum_fee_sun: int,
     ) -> TronResourceSnapshot:
         sender_request = {"address": sender_address, "visible": True}
         recipient_request = {"address": recipient_address, "visible": True}
-        contract = {
-            "owner_address": sender_address,
-            "contract_address": TRON_MAINNET_USDT_CONTRACT,
-            "function_selector": "transfer(address,uint256)",
-            "parameter": call.calldata[8:],
-            "fee_limit": maximum_fee_sun,
-            "visible": True,
-        }
+        native_transfer = isinstance(call, TronNativeCall)
+        if native_transfer:
+            transaction_method = "wallet/createtransaction"
+            contract = {
+                "owner_address": sender_address,
+                "to_address": recipient_address,
+                "amount": call.amount_base_units,
+                "visible": True,
+            }
+        else:
+            transaction_method = "wallet/triggersmartcontract"
+            contract = {
+                "owner_address": sender_address,
+                "contract_address": TRON_MAINNET_USDT_CONTRACT,
+                "function_selector": "transfer(address,uint256)",
+                "parameter": call.calldata[8:],
+                "fee_limit": maximum_fee_sun,
+                "visible": True,
+            }
         try:
-            energy, transaction_result, resources, sender, recipient, chain = await asyncio.gather(
-                provider.resource_rpc("wallet/estimateenergy", contract),
-                provider.resource_rpc("wallet/triggersmartcontract", contract),
+            requests = [
+                provider.resource_rpc(transaction_method, contract),
                 provider.resource_rpc("wallet/getaccountresource", sender_request),
                 provider.resource_rpc("wallet/getaccount", sender_request),
                 provider.resource_rpc("wallet/getaccount", recipient_request),
                 provider.resource_rpc("wallet/getchainparameters", {}),
-            )
+            ]
+            if not native_transfer:
+                requests.insert(
+                    0,
+                    provider.resource_rpc("wallet/estimateenergy", contract),
+                )
+            results = await asyncio.gather(*requests)
         except (TimeoutError, OSError, TronProviderError) as exc:
             raise TronResourceProviderError(
                 f"TRON resource provider {provider.provider_id} is unavailable"
             ) from exc
 
-        energy_result = energy.get("result")
-        if (
-            not isinstance(energy_result, dict)
-            or energy_result.get("result") is not True
-        ):
-            raise TronResourceProviderError("TRON energy simulation was unsuccessful")
-        energy_required = _provider_uint(energy.get("energy_required"), "energy_required")
+        if native_transfer:
+            transaction_result, resources, sender, recipient, chain = results
+            energy_required = 0
+        else:
+            energy, transaction_result, resources, sender, recipient, chain = results
+            energy_result = energy.get("result")
+            if (
+                not isinstance(energy_result, dict)
+                or energy_result.get("result") is not True
+            ):
+                raise TronResourceProviderError(
+                    "TRON energy simulation was unsuccessful"
+                )
+            energy_required = _provider_uint(
+                energy.get("energy_required"),
+                "energy_required",
+            )
         raw_data = self._validated_unsigned_raw_data(
             transaction_result,
             call=call,
@@ -246,9 +297,14 @@ class TronMainnetTrc20ResourceProvider:
             if key in chain_values:
                 raise TronResourceProviderError("TRON chain parameters contain duplicates")
             chain_values[key] = _provider_uint(item.get("value"), key)
-        energy_fee = chain_values.get("getEnergyFee")
+        energy_fee = 0 if native_transfer else chain_values.get("getEnergyFee")
         bandwidth_fee = chain_values.get("getTransactionFee")
-        if energy_fee is None or bandwidth_fee is None or energy_fee <= 0 or bandwidth_fee <= 0:
+        if (
+            energy_fee is None
+            or bandwidth_fee is None
+            or (not native_transfer and energy_fee <= 0)
+            or bandwidth_fee <= 0
+        ):
             raise TronResourceProviderError("Current TRON resource prices are unavailable")
 
         sender_active = _account_exists(sender, sender_address)
@@ -270,7 +326,7 @@ class TronMainnetTrc20ResourceProvider:
                 )
         return TronResourceSnapshot(
             network_key=TRON_MAINNET_NETWORK_KEY,
-            token_contract=TRON_MAINNET_USDT_CONTRACT,
+            token_contract=call.contract_address,
             provider_id=provider.provider_id,
             observed_at=datetime.now(UTC),
             energy_required=energy_required,
@@ -296,19 +352,22 @@ class TronMainnetTrc20ResourceProvider:
     def _validated_unsigned_raw_data(
         response: dict[str, object],
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> dict[str, object]:
         from tronpy.proto.transaction import calculate_raw_data_hex
 
-        from app.services.tron_withdrawal import TronTrc20TransactionBuilder
-
         transaction_payload = response.get("transaction")
         trigger_result = response.get("result")
         if (
-            not isinstance(trigger_result, dict)
-            or trigger_result.get("result") is not True
+            (
+                trigger_result is not None
+                and (
+                    not isinstance(trigger_result, dict)
+                    or trigger_result.get("result") is not True
+                )
+            )
             or not isinstance(transaction_payload, dict)
         ):
             raise TronResourceProviderError(
@@ -319,7 +378,7 @@ class TronMainnetTrc20ResourceProvider:
         if not isinstance(raw_data, dict) or not isinstance(raw_data_hex, str):
             raise TronResourceProviderError("TRON unsigned transaction is incomplete")
         try:
-            TronTrc20TransactionBuilder.validate_unsigned_transaction(
+            validate_unsigned_tron_transfer(
                 {"raw_data": raw_data},
                 owner_address=sender_address,
                 call=call,

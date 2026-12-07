@@ -27,6 +27,7 @@ from app.database.models import (
     SupportedToken,
     Transaction,
     TransferQuote,
+    TronWithdrawalIntent,
     User,
     Wallet,
 )
@@ -164,6 +165,22 @@ async def list_withdrawals_pending_review(
         claim.quote_id: (claim, check, claimant)
         for claim, check, claimant in claim_rows
     }
+    intent_rows = await session.execute(
+        select(
+            TronWithdrawalIntent.quote_id,
+            TronWithdrawalIntent.status,
+            TronWithdrawalIntent.transaction_id,
+            TronWithdrawalIntent.resource_estimate,
+        ).where(TronWithdrawalIntent.quote_id.in_(quote_ids))
+    )
+    intents_by_quote = {
+        quote_id: {
+            "status": intent_status,
+            "transaction_id": transaction_id,
+            "resource_estimate": resource_estimate,
+        }
+        for quote_id, intent_status, transaction_id, resource_estimate in intent_rows
+    }
     items = [
         {
             "operation_id": str(operation.id),
@@ -193,6 +210,7 @@ async def list_withdrawals_pending_review(
             "reserved_service_fee_asset": fee_token.symbol.upper(),
             "status": operation.status,
             "review_status": operation.review_status,
+            "withdrawal_intent": intents_by_quote.get(quote.id),
             "source": "payment_check" if quote.id in claims_by_quote else "withdrawal",
             "payment_check": (
                 {
@@ -253,6 +271,15 @@ async def approve_reviewed_withdrawal(
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if isinstance(transaction, TronWithdrawalIntent):
+        return {
+            "quote_id": str(quote_id),
+            "review_status": "approved",
+            "withdrawal_status": transaction.status,
+            "operation_status": "reserved",
+            "transaction_id": transaction.transaction_id,
+            "execution_enabled": financial_execution.FINANCIAL_EXECUTION_ENABLED,
+        }
     return {
         "quote_id": str(quote_id),
         "review_status": "approved",

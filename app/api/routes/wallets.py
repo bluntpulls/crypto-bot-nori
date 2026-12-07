@@ -22,7 +22,14 @@ from app.core import financial_execution
 from app.core.config import Settings, get_settings
 from app.core.redis import get_redis
 from app.database.enums import TxDirection
-from app.database.models import SupportedToken, Transaction, TransferQuote, User, Wallet
+from app.database.models import (
+    SupportedNetwork,
+    SupportedToken,
+    Transaction,
+    TransferQuote,
+    User,
+    Wallet,
+)
 from app.database.repositories import NetworkRepository
 from app.database.session import get_session
 from app.services.balance_service import BalanceService
@@ -501,6 +508,45 @@ async def confirm_transfer_quote(
     if quote is None:
         raise HTTPException(404, "Transfer quote not found")
     if quote.operation_type == "withdrawal":
+        network = await session.get(SupportedNetwork, quote.network_id)
+        if network is not None and network.key == "tron_mainnet":
+            from app.services.tron_withdrawal import TronWithdrawalIntentService
+
+            if body.idempotency_key != quote.idempotency_key:
+                raise HTTPException(409, "Withdrawal confirmation key does not match the quote")
+            tron_service = TronWithdrawalIntentService(
+                session,
+                resource_max_age_seconds=settings.tron_withdrawal_resource_max_age_seconds,
+            )
+            try:
+                await tron_service.prepare(quote_id=quote_id, user_id=user.id)
+                intent = await tron_service.confirm(
+                    quote_id=quote_id,
+                    user_id=user.id,
+                )
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except FinancialLedgerConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            quote_payload = await TransferQuoteService(
+                session,
+                settings,
+                AdapterRegistry(settings),
+            ).response(quote)
+            return {
+                "quote_id": str(quote_id),
+                "intent_id": str(intent.id),
+                "status": "pending_review",
+                "review_status": "pending_review",
+                "operation_status": "reserved",
+                "execution_status": "pending_review",
+                "withdrawal_status": intent.status,
+                "transaction_id": intent.transaction_id,
+                "quote": quote_payload,
+                "transaction": None,
+            }
         from app.services.reviewed_withdrawal_service import ReviewedWithdrawalService
 
         service = ReviewedWithdrawalService(
@@ -659,6 +705,7 @@ async def confirm_tron_withdrawal_quote(
     if body.confirm is not True:
         raise HTTPException(422, "Explicit withdrawal confirmation is required")
     from app.services.tron_withdrawal import (
+        TronWithdrawalError,
         TronWithdrawalIntentService,
         TronWithdrawalUnavailable,
     )
@@ -676,6 +723,8 @@ async def confirm_tron_withdrawal_quote(
     except TronWithdrawalUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     except FinancialLedgerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except TronWithdrawalError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {
         "intent_id": str(intent.id),

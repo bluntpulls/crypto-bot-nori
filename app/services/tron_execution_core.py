@@ -18,7 +18,7 @@ from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
 )
 from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC, TronTransferEvent
-from app.services.tron_withdrawal import TronTrc20Call
+from app.services.tron_withdrawal import TronNativeCall, TronTransferCall
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class TronExecutionParameters:
     sender_address: str
     recipient_address: str
     amount_base_units: int
-    call: TronTrc20Call
+    call: TronTransferCall
     maximum_fee_sun: int
     source_fingerprint: str | None = None
 
@@ -60,7 +60,7 @@ class TronSigningAuthorization:
     sender_address: str
     recipient_address: str
     amount_base_units: int
-    call: TronTrc20Call
+    call: TronTransferCall
     maximum_fee_sun: int
 
 
@@ -68,7 +68,7 @@ class TronSigningAuthorization:
 class TronSigningRequest:
     authorization: TronSigningAuthorization
     unsigned_transaction: Mapping[str, object]
-    call: TronTrc20Call
+    call: TronTransferCall
     maximum_fee_sun: int
     now_ms: int | None = None
 
@@ -141,7 +141,7 @@ class TronTransactionVerifier(Protocol):
         *,
         signed_transaction_hex: str,
         owner_address: str,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         maximum_fee_sun: int,
         expected_unsigned_transaction_hash: str | None = None,
         now_ms: int | None = None,
@@ -386,6 +386,87 @@ async def verify_solidified_transfer(
     return TronSolidifiedTransfer("confirmed", info, block, head, event)
 
 
+async def verify_solidified_native_transfer(
+    *,
+    providers: TronSolidifiedProvider,
+    transaction_id: str,
+    sender_address: str,
+    recipient_address: str,
+    amount_base_units: int,
+    solidified_head: TronBlock | None = None,
+) -> TronSolidifiedTransfer:
+    head = solidified_head or await providers.get_head(solidified=True)
+    info = await providers.get_transaction_info_if_present(
+        transaction_id,
+        solidified=False,
+    )
+    if info is None:
+        return TronSolidifiedTransfer("pending", None, None, head, None)
+    block = await providers.get_block(info.block_number, solidified=False)
+    transaction = next(
+        (
+            item
+            for item in block.transactions
+            if item.transaction_hash.lower() == transaction_id.lower()
+        ),
+        None,
+    )
+    if (
+        info.transaction_hash.lower() != transaction_id.lower()
+        or block.number != info.block_number
+        or transaction is None
+        or transaction.trigger_contract_addresses
+        or len(transaction.native_transfers) != 1
+        or info.contract_address is not None
+        or info.fee_sun is None
+        or type(info.fee_sun) is not int
+        or info.fee_sun < 0
+    ):
+        raise TronExecutionError(
+            "Transaction inclusion or native TRX transfer conflicts with the payout"
+        )
+    transfer = transaction.native_transfers[0]
+    if (
+        transfer.owner_address != sender_address
+        or transfer.recipient_address != recipient_address
+        or transfer.amount_sun != amount_base_units
+    ):
+        raise TronExecutionError(
+            "Native TRX transfer does not match the authorized withdrawal"
+        )
+    if info.block_number > head.number:
+        return TronSolidifiedTransfer("pending", info, block, head, None)
+
+    solidified_block = await providers.get_block(
+        info.block_number,
+        solidified=True,
+    )
+    solidified_info = await providers.get_transaction_info_if_present(
+        transaction_id,
+        solidified=True,
+    )
+    solidified_transaction = next(
+        (
+            item
+            for item in solidified_block.transactions
+            if item.transaction_hash.lower() == transaction_id.lower()
+        ),
+        None,
+    )
+    if (
+        solidified_info is None
+        or solidified_info != info
+        or solidified_block.block_id != block.block_id
+        or solidified_transaction is None
+        or solidified_transaction.trigger_contract_addresses
+        or solidified_transaction.native_transfers != transaction.native_transfers
+    ):
+        return TronSolidifiedTransfer("pending", info, block, head, None)
+    if not info.succeeded:
+        return TronSolidifiedTransfer("failed", info, block, head, None)
+    return TronSolidifiedTransfer("confirmed", info, block, head, None)
+
+
 class TronExecutionCore:
     """Source-agnostic signing and one-shot submission orchestration."""
 
@@ -597,7 +678,7 @@ class TronExecutionCore:
         signer: TronWithdrawalSigner,
         authorization: TronSigningAuthorization,
         unsigned_transaction: Mapping[str, object],
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
         verifier: TronTransactionVerifier,
@@ -749,8 +830,15 @@ def signing_fingerprint(authorization: TronSigningAuthorization) -> str:
         "sender_address": authorization.sender_address,
         "recipient_address": authorization.recipient_address,
         "amount_base_units": authorization.amount_base_units,
-        "call_calldata_hash": hashlib.sha256(
-            authorization.call.calldata.encode("ascii")
+        "call_payload_hash": hashlib.sha256(
+            (
+                authorization.call.calldata
+                if not isinstance(authorization.call, TronNativeCall)
+                else (
+                    f"{authorization.call.recipient_address}:"
+                    f"{authorization.call.amount_base_units}"
+                )
+            ).encode("ascii")
         ).hexdigest(),
         "maximum_fee_sun": authorization.maximum_fee_sun,
     }

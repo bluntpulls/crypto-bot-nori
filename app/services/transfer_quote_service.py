@@ -44,7 +44,7 @@ from app.services.price_service import PriceService, VerifiedPrice
 from app.services.wallet_service import WalletService
 
 if TYPE_CHECKING:
-    from app.services.tron_withdrawal import TronResourceSnapshot, TronTrc20Call
+    from app.services.tron_withdrawal import TronResourceSnapshot, TronTransferCall
 
 logger = get_logger(__name__)
 
@@ -96,7 +96,7 @@ class TronWithdrawalResourceProvider(Protocol):
     async def snapshot_for_transfer(
         self,
         *,
-        call: TronTrc20Call,
+        call: TronTransferCall,
         sender_address: str,
         maximum_fee_sun: int,
     ) -> TronResourceSnapshot:
@@ -241,10 +241,14 @@ class TransferQuoteService:
                 from app.core.tron_mainnet import (
                     TRON_MAINNET_USDT_CONTRACT,
                     TRON_MAINNET_USDT_DECIMALS,
+                    validate_mainnet_trx_identity,
                     validate_mainnet_usdt_identity,
                 )
                 from app.services.tron_wallet import validate_tron_address
-                from app.services.tron_withdrawal import TronTrc20TransactionBuilder
+                from app.services.tron_withdrawal import (
+                    TronNativeTransactionBuilder,
+                    TronTrc20TransactionBuilder,
+                )
 
                 if (
                     not idempotency_key
@@ -255,25 +259,44 @@ class TransferQuoteService:
                         "TRON Mainnet withdrawal quotes require an inactive official identity "
                         "and an idempotency key"
                     )
-                validate_mainnet_usdt_identity(
-                    network_key=network.key,
-                    network_family=network.network_family,
-                    chain_id=network.chain_id,
-                    is_testnet=network.is_testnet,
-                    network_active=network.is_active,
-                    token_symbol=token.symbol.upper(),
-                    token_kind=token.kind.value,
-                    token_contract_address=token.contract_address or "",
-                    token_decimals=token.decimals,
-                    token_active=token.is_active,
-                )
-                if (
-                    token.symbol.upper() != "USDT"
-                    or token.kind != AssetKind.TRC20
-                    or token.contract_address != TRON_MAINNET_USDT_CONTRACT
-                    or token.decimals != TRON_MAINNET_USDT_DECIMALS
-                ):
-                    raise ValueError("Only official six-decimal TRON Mainnet USDT is quotable")
+                if token.symbol.upper() == "USDT":
+                    validate_mainnet_usdt_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        network_active=network.is_active,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address or "",
+                        token_decimals=token.decimals,
+                        token_active=token.is_active,
+                    )
+                    if (
+                        token.kind != AssetKind.TRC20
+                        or token.contract_address != TRON_MAINNET_USDT_CONTRACT
+                        or token.decimals != TRON_MAINNET_USDT_DECIMALS
+                    ):
+                        raise ValueError(
+                            "Only official six-decimal TRON Mainnet USDT is quotable"
+                        )
+                    call_builder = TronTrc20TransactionBuilder
+                elif token.symbol.upper() == "TRX":
+                    validate_mainnet_trx_identity(
+                        network_key=network.key,
+                        network_family=network.network_family,
+                        chain_id=network.chain_id,
+                        is_testnet=network.is_testnet,
+                        network_active=network.is_active,
+                        token_symbol=token.symbol.upper(),
+                        token_kind=token.kind.value,
+                        token_contract_address=token.contract_address,
+                        token_decimals=token.decimals,
+                        token_active=token.is_active,
+                    )
+                    call_builder = TronNativeTransactionBuilder
+                else:
+                    raise ValueError("Unsupported TRON Mainnet withdrawal asset")
                 canonical_address = validate_tron_address(recipient_address.strip())
                 existing = await self._find_idempotent_quote(
                     user_id=user.id,
@@ -290,7 +313,7 @@ class TransferQuoteService:
                 if existing is not None:
                     return existing
                 owner_address = await self._tron_owner_address(wallet.id)
-                call = TronTrc20TransactionBuilder.build_transfer(
+                call = call_builder.build_transfer(
                     network=network,
                     token=token,
                     recipient_address=canonical_address,
@@ -373,8 +396,8 @@ class TransferQuoteService:
                     )
                 from app.services.tron_wallet import validate_tron_address
                 from app.services.tron_withdrawal import (
-                    TronTrc20TransactionBuilder,
                     TronResourceEstimate,
+                    TronTrc20TransactionBuilder,
                 )
 
                 canonical_address = validate_tron_address(
@@ -721,6 +744,28 @@ class TransferQuoteService:
                     "Insufficient posted USDT balance for principal plus platform fee"
                 )
             fee_balance = (available, Decimal("0"), ["financial_journal"])
+            if token.symbol.upper() == "TRX":
+                trx_available = next(
+                    (
+                        balance
+                        for network_key, asset_symbol, balance in ledger_balances
+                        if network_key == network.key and asset_symbol.upper() == "TRX"
+                    ),
+                    Decimal("0"),
+                )
+                trx_required = amount + (maximum_network_fee or Decimal("0"))
+                if trx_available < trx_required:
+                    raise ValueError(
+                        "Insufficient posted TRX balance for principal plus reserved network fee"
+                    )
+                provenance_resource_balance = {
+                    "asset": "TRX",
+                    "required": self._decimal_text(trx_required),
+                    "available": self._decimal_text(trx_available),
+                    "sources": ["financial_journal"],
+                }
+            else:
+                provenance_resource_balance = None
         elif (
             operation_type == "withdrawal"
             and token.id != fee_token.id
@@ -804,6 +849,8 @@ class TransferQuoteService:
         }
         if tron_resource_estimate is not None:
             provenance["tron_resource_estimate"] = tron_resource_estimate.as_json()
+        if network.key == "tron_mainnet" and token.symbol.upper() == "TRX":
+            provenance["network_fee_balance_check"] = provenance_resource_balance
         idempotency_user_id = user.id
         idempotency_wallet_id = wallet.id
         idempotency_network_id = network.id
@@ -1052,12 +1099,21 @@ class TransferQuoteService:
             "operation_type": quote.operation_type,
             "review_required": (
                 quote.operation_type == "withdrawal"
-                and network.is_testnet
                 and (
-                    network.network_family in {"evm", "solana"}
+                    (
+                        network.is_testnet
+                        and network.network_family in {"evm", "solana"}
+                    )
                     or (
                         network.key == "tron_shasta"
                         and network.network_family == "tron"
+                        and network.is_testnet
+                    )
+                    or (
+                        network.key == "tron_mainnet"
+                        and network.network_family == "tron"
+                        and not network.is_testnet
+                        and token.symbol.upper() in {"TRX", "USDT"}
                     )
                 )
             ),
