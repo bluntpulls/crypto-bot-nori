@@ -116,6 +116,7 @@ _PANEL_SCHEMA_REVISION_ORDER = {
     "0064_ethereum_withdrawal_recovery": 64,
     "0066_bsc_polygon_mainnet": 66,
     "0067_tron_native_deposits": 67,
+    "0068_tron_withdrawal_rejection": 68,
 }
 
 

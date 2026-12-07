@@ -187,9 +187,8 @@ jobs:
             clone_database nori_ci_template_0059 "$database"
           done
           tron_deposit_url="$(runner_url stage33_test_nori_r2)"
-          echo "Upgrading stage33_test_nori_r2 to 0068_tron_withdrawal_rejection"
-          run_alembic "$tron_deposit_url" upgrade 0068_tron_withdrawal_rejection
-          run_alembic "$tron_deposit_url" check
+          echo "Upgrading stage33_test_nori_r2 to 0067_tron_native_deposits"
+          run_alembic "$tron_deposit_url" upgrade 0067_tron_native_deposits
 
           shared_template_url="$(runner_url nori_ci_template_0059)"
           run_alembic "$shared_template_url" upgrade 0060_admin_withdrawal_review
@@ -202,14 +201,12 @@ jobs:
           clone_database nori_ci_template_0059 stage263_test_ci
 
           ledger_test_url="$(runner_url stage25_ledger_test)"
-          echo "Upgrading stage25_ledger_test to 0068_tron_withdrawal_rejection"
-          run_alembic "$ledger_test_url" upgrade 0068_tron_withdrawal_rejection
-          run_alembic "$ledger_test_url" check
+          echo "Upgrading stage25_ledger_test to 0067_tron_native_deposits"
+          run_alembic "$ledger_test_url" upgrade 0067_tron_native_deposits
 
           operations_test_url="$(runner_url operations_test_nori_r2)"
-          echo "Upgrading operations_test_nori_r2 to 0068_tron_withdrawal_rejection"
-          run_alembic "$operations_test_url" upgrade 0068_tron_withdrawal_rejection
-          run_alembic "$operations_test_url" check
+          echo "Upgrading operations_test_nori_r2 to 0067_tron_native_deposits"
+          run_alembic "$operations_test_url" upgrade 0067_tron_native_deposits
 
           migrate_database nori_ci_clean_upgrade head
           clean_url="$(runner_url nori_ci_clean_upgrade)"

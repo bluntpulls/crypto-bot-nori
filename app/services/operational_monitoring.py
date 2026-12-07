@@ -66,10 +66,11 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0064_ethereum_withdrawal_recovery",
         "0066_bsc_polygon_mainnet",
         "0067_tron_native_deposits",
+        "0068_tron_withdrawal_rejection",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0067_tron_native_deposits"
+    "0044_worker_instance_monitoring through 0068_tron_withdrawal_rejection"
 )
 ALERT_TYPES = frozenset(
     {
