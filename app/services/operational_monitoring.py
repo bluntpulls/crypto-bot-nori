@@ -59,10 +59,14 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0057_testnet_deposit_guard",
         "0058_solana_deposit_guard",
         "0059_wallet_scan_bootstrap",
+        "0060_admin_withdrawal_review",
+        "0061_review_guard",
+        "0062_check_reviewed_claims",
+        "0063_ethereum_mainnet",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0059_wallet_scan_bootstrap"
+    "0044_worker_instance_monitoring through 0063_ethereum_mainnet"
 )
 ALERT_TYPES = frozenset(
     {

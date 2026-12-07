@@ -792,6 +792,10 @@ async def test_database_outage_is_reported_without_leaking_error_text() -> None:
         "0056_testnet_deposit_ledger",
         "0057_testnet_deposit_guard",
         "0059_wallet_scan_bootstrap",
+        "0060_admin_withdrawal_review",
+        "0061_review_guard",
+        "0062_check_reviewed_claims",
+        "0063_ethereum_mainnet",
     ],
 )
 async def test_supported_migration_revisions_are_healthy(
