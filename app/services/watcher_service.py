@@ -247,7 +247,7 @@ class WatcherService:
 
     async def _scan_address(self, session: AsyncSession, wa: WalletAddress) -> None:
         network = wa.network
-        is_ethereum_mainnet = network.key == "ethereum_mainnet"
+        is_ethereum_mainnet = getattr(network, "key", None) == "ethereum_mainnet"
         if not network.is_active or (not network.is_testnet and not is_ethereum_mainnet):
             return
         scan_state = getattr(wa, "deposit_scan_state", "legacy")
@@ -619,7 +619,9 @@ class WatcherService:
                 continue
             adapter = self._adapter_for_network(network)
             await self._verify_network_identity(network, adapter)
-            if network.network_family == "tron" and tx.tx_expiration_ms is not None:
+            if network.key == "ethereum_mainnet":
+                info = await adapter.get_transaction_info(tx.tx_hash)
+            elif network.network_family == "tron" and tx.tx_expiration_ms is not None:
                 info = await adapter.reconcile_transaction(
                     tx.tx_hash,
                     tx.tx_expiration_ms,
