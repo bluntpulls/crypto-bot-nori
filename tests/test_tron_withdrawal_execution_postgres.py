@@ -361,7 +361,8 @@ async def _create_race_withdrawals(
                 )
                 session.add(trx_clearing_account)
             session.add(trx_wallet_account)
-            trx_observation = _opening_deposit_observation(
+            trx_observation = await _opening_deposit_observation(
+                session=session,
                 network_id=network.id,
                 token=trx,
                 wallet_address_id=wallet_address.id,
@@ -370,8 +371,6 @@ async def _create_race_withdrawals(
                 amount_base_units=1_000_000,
                 now=now,
             )
-            session.add(trx_observation)
-            await session.flush()
             await FinancialLedgerService(session)._post_journal(
                 operation_id=None,
                 journal_type="deposit",
@@ -632,8 +631,9 @@ def _successful_transfer_event(
     )
 
 
-def _opening_deposit_observation(
+async def _opening_deposit_observation(
     *,
+    session: AsyncSession,
     network_id: int,
     token: SupportedToken,
     wallet_address_id: int,
@@ -666,14 +666,41 @@ def _opening_deposit_observation(
         recipient_address=recipient_address,
         amount_base_units=amount_base_units,
         token_decimals=token.decimals,
-        state="CREDITED",
-        confirmations=20,
-        solidified_block_number=120,
-        provider_agreement=True,
-        evidence_hash=hashlib.sha256(evidence.encode()).hexdigest(),
-        confirmed_at=now,
-        credited_at=now,
+        state="OBSERVED",
+        confirmations=0,
     )
+    session.add(observation)
+    await session.flush()
+    evidence_hash = hashlib.sha256(evidence.encode()).hexdigest()
+    for from_state, to_state in (
+        ("OBSERVED", "PENDING_CONFIRMATIONS"),
+        ("PENDING_CONFIRMATIONS", "CONFIRMED"),
+        ("CONFIRMED", "CREDIT_PENDING"),
+        ("CREDIT_PENDING", "CREDITED"),
+    ):
+        observation.state = to_state
+        if to_state == "PENDING_CONFIRMATIONS":
+            observation.confirmations = 20
+        elif to_state == "CONFIRMED":
+            observation.solidified_block_number = 120
+            observation.provider_agreement = True
+            observation.evidence_hash = evidence_hash
+            observation.confirmed_at = now
+        elif to_state == "CREDITED":
+            observation.credited_at = now
+        session.add(
+            TronDepositAuditEvent(
+                observation_id=observation.id,
+                from_state=from_state,
+                to_state=to_state,
+                actor="isolated-test",
+                evidence_hash=evidence_hash,
+                primary_provider_id="mock-primary",
+                secondary_provider_id="mock-secondary",
+            )
+        )
+        await session.flush()
+    return observation
 
 
 async def _create_signed_intent(
@@ -862,7 +889,8 @@ async def _create_signed_intent(
                     trx_reserved_account,
                 ]
             )
-            usdt_opening_deposit = _opening_deposit_observation(
+            usdt_opening_deposit = await _opening_deposit_observation(
+                session=session,
                 network_id=network.id,
                 token=usdt,
                 wallet_address_id=wallet_address.id,
@@ -871,7 +899,8 @@ async def _create_signed_intent(
                 amount_base_units=60_000_000,
                 now=now,
             )
-            trx_opening_deposit = _opening_deposit_observation(
+            trx_opening_deposit = await _opening_deposit_observation(
+                session=session,
                 network_id=network.id,
                 token=trx,
                 wallet_address_id=wallet_address.id,
@@ -880,8 +909,6 @@ async def _create_signed_intent(
                 amount_base_units=1_000_000,
                 now=now,
             )
-            session.add_all([usdt_opening_deposit, trx_opening_deposit])
-            await session.flush()
             ledger = FinancialLedgerService(session)
             await ledger._post_journal(
                 operation_id=None,
