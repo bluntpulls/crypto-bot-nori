@@ -749,6 +749,7 @@ async def test_transaction_pages_persist_all_events_before_advancing_cursor(
                 (TRON_MAINNET_USDT_CONTRACT,),
             ),
         ),
+        parent_hash=original_block.parent_hash,
     )
     providers.transaction_info = {
         original_info.transaction_hash: original_info,

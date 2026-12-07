@@ -167,30 +167,6 @@ def downgrade() -> None:
                         SELECT id FROM supported_tokens
                         WHERE network_id = :network_id AND symbol = 'TRX'
                     )
-                    UNION ALL
-                    SELECT 1 FROM financial_accounts
-                    WHERE asset_token_id = (
-                        SELECT id FROM supported_tokens
-                        WHERE network_id = :network_id AND symbol = 'TRX'
-                    )
-                    UNION ALL
-                    SELECT 1 FROM transactions
-                    WHERE token_id = (
-                        SELECT id FROM supported_tokens
-                        WHERE network_id = :network_id AND symbol = 'TRX'
-                    )
-                    UNION ALL
-                    SELECT 1 FROM transfer_quotes
-                    WHERE asset_token_id = (
-                        SELECT id FROM supported_tokens
-                        WHERE network_id = :network_id AND symbol = 'TRX'
-                    )
-                    UNION ALL
-                    SELECT 1 FROM withdrawal_requests
-                    WHERE token_id = (
-                        SELECT id FROM supported_tokens
-                        WHERE network_id = :network_id AND symbol = 'TRX'
-                    )
                 )
                 """
             ),
@@ -198,7 +174,8 @@ def downgrade() -> None:
         ).scalar_one()
         if in_use:
             raise RuntimeError(
-                "Cannot remove the TRX identity while financial history refers to it"
+                "Cannot restore the TRC-20-only deposit guard while native TRX "
+                "observations exist"
             )
 
     _replace_function_fragment(

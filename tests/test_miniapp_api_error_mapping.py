@@ -195,6 +195,7 @@ async def test_miniapp_history_includes_reviewed_withdrawal_state(
         [(operation, quote, network, token, None, wallet)],
         [],
         [],
+        [],
     ]
 
     result = await miniapp.miniapp_history()
@@ -285,6 +286,7 @@ async def test_miniapp_history_projects_withdrawal_execution_status(
         [(operation, quote, network, token, transaction, wallet)],
         [],
         [],
+        [],
     ]
 
     result = await miniapp.miniapp_history()
@@ -344,7 +346,7 @@ async def test_miniapp_history_shows_deposit_ledger_credit_state(
         list_transactions,
     )
     dependencies.session.scalars.side_effect = [[deposit], [], [], []]
-    dependencies.session.execute.side_effect = [[], [], []]
+    dependencies.session.execute.side_effect = [[], [], [], []]
 
     result = await miniapp.miniapp_history()
 
