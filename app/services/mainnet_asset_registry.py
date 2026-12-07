@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
 from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
 )
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 
 OperationalStatus = Literal["disabled", "enabled"]
 
@@ -90,6 +93,30 @@ MAINNET_ASSET_REGISTRY = (
         operational_status="disabled",
     ),
     MainnetAssetRoute(
+        network_key="ethereum",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint=None,
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="ethereum",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint=None,
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
         network_key="bsc",
         symbol="BNB",
         kind="native",
@@ -152,9 +179,25 @@ MAINNET_ASSET_REGISTRY = (
 )
 
 
-def assets_for_network(network_key: str) -> tuple[MainnetAssetRoute, ...]:
-    return tuple(
+def assets_for_network(
+    network_key: str,
+    settings: Settings | None = None,
+) -> tuple[MainnetAssetRoute, ...]:
+    routes = tuple(
         route
         for route in MAINNET_ASSET_REGISTRY
         if route.network_key == network_key
+    )
+    if network_key != "ethereum" or settings is None:
+        return routes
+
+    contracts = {
+        "USDT": settings.ethereum_mainnet_usdt_contract or None,
+        "USDC": settings.ethereum_mainnet_usdc_contract or None,
+    }
+    return tuple(
+        replace(route, contract_or_mint=contracts[route.symbol])
+        if route.symbol in contracts
+        else route
+        for route in routes
     )

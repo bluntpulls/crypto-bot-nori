@@ -113,7 +113,8 @@ def _network_readiness(
             rpc_status = "degraded"
 
     asset_reports = tuple(
-        _asset_readiness(route) for route in assets_for_network(network_key)
+        _asset_readiness(route)
+        for route in assets_for_network(network_key, settings)
     )
     blockers = [
         "Mainnet signing transport is unavailable",

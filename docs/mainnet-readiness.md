@@ -14,6 +14,7 @@ endpoint. Configure them through the secret manager or environment using:
 - `POLYGON_MAINNET_RPC_URL` and `POLYGON_MAINNET_SECONDARY_RPC_URL`
 - `SOLANA_MAINNET_RPC_URL` and `SOLANA_MAINNET_SECONDARY_RPC_URL`
 - `MAINNET_RPC_TIMEOUT_SECONDS` and `MAINNET_RPC_MAX_RETRIES`
+- `ETHEREUM_MAINNET_USDT_CONTRACT` and `ETHEREUM_MAINNET_USDC_CONTRACT`
 
 RPC URL settings are `SecretStr` values. Endpoints must use HTTPS. The optional secondary must
 use a different hostname. Each request checks the configured Mainnet identity before forwarding
@@ -21,6 +22,18 @@ the requested read-only method. Transient transport failures, HTTP 408/429/5xx r
 recognized rate-limit RPC errors receive bounded retries; failover is only to the explicitly
 configured secondary. Identity mismatches fail immediately. Request URLs and provider response
 bodies are not included in raised error messages.
+
+The Ethereum provider exposes chain identity and health checks, ETH/ERC-20 balances, transaction,
+receipt, and block lookups, gas estimation, and EIP-1559 fee estimates with legacy gas-price
+fallback. Token balances and transfer-fee estimates require an explicitly configured Ethereum
+USDT or USDC contract, non-empty on-chain code, and the expected six decimals. Contract addresses
+are not supplied by defaults and are never inferred from another network. These read-only
+operations do not enable deposit credits or withdrawals.
+
+The shared `BalanceService` can append live Ethereum Mainnet balance lines when an Ethereum Mainnet
+RPC endpoint is configured. Those lines use the distinct `ethereum_mainnet` key and represent
+on-chain balances only; they are not ledger available balances and cannot be used as withdrawable
+funds. Telegram, Mini App, and API callers continue to consume the same balance service.
 
 TRON continues to use its existing `TronMainnetProviderPair`, which rejects Shasta/Nile endpoints
 and requires independent configured providers for cross-checks. It is not replaced by the EVM/
@@ -34,7 +47,7 @@ RPC health results. A healthy RPC result alone cannot make a route production-re
 
 | Network | RPC and identity | Assets in registry | Signing / broadcasting / confirmations / recovery | Production status |
 |---|---|---|---|---|
-| Ethereum Mainnet | Read-only JSON-RPC; verifies chain ID `1`; configurable primary/secondary | ETH only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
+| Ethereum Mainnet | Read-only JSON-RPC; verifies chain ID `1`; configurable primary/secondary | ETH; USDT/USDC require explicit contract configuration and on-chain code/decimal verification | Mainnet signer and broadcaster are unavailable; no Mainnet deposit-credit or withdrawal settlement/recovery lifecycle | **Not ready; disabled** |
 | BNB Smart Chain Mainnet | Read-only JSON-RPC; verifies chain ID `56`; configurable primary/secondary | BNB only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | Polygon Mainnet | Read-only JSON-RPC; verifies chain ID `137`; configurable primary/secondary | POL only; no token addresses are registered | Mainnet signer and broadcaster are unavailable; no Mainnet withdrawal or restart-recovery lifecycle | **Not ready; disabled** |
 | TRON Mainnet | Existing paired read-only provider; validates Mainnet-only endpoints and cross-checks provider evidence | Existing configured Mainnet USDT identity; TRX transfers are not implemented | Reviewed-withdrawal reservation checks, external signer/broadcaster HTTP transports, persisted signed payloads, solidified confirmation, settlement, and restart reconciliation are wired for USDT; external services and credentials are not configured | **Not ready; disabled** |
@@ -42,8 +55,9 @@ RPC health results. A healthy RPC result alone cannot make a route production-re
 
 Every registered asset route is explicitly disabled. No minimum deposit, minimum withdrawal,
 fee policy, or confirmation threshold has been invented; those fields remain unset and therefore
-block production readiness. Native assets have no contract/mint address. The only token entry is
-the existing TRON Mainnet USDT constant; no new token contract or mint was added.
+block production readiness. Native assets have no contract/mint address. Ethereum token routes
+remain unconfigured unless their explicit contract settings are supplied; the registry does not
+hardcode or guess USDT/USDC addresses. TRON retains its existing Mainnet USDT identity.
 
 ## Signing and execution blockers
 
@@ -80,9 +94,8 @@ signature and records broadcast attempts before the transport call.
 - Mainnet token routes require authoritative contract/mint configuration, decimals, limits,
   fee policy, and confirmation thresholds. Missing values keep routes disabled.
 
-The unit tests added for the JSON-RPC pool cover identity checks, wrong-network rejection,
-read-only method allowlisting, health checks, bounded retry-after handling, explicit-provider
-failover, and secret masking. They could not be executed in this environment because starting
-`python.exe` was denied by the OS sandbox. Pylance diagnostics for the changed Python files
-reported no diagnostics. No live Mainnet provider was configured or health-checked here. No
-database or migration was modified or run.
+Mocked unit tests cover JSON-RPC identity checks, wrong-network rejection, read-only method
+allowlisting, health checks, bounded retry-after handling, explicit-provider failover, Ethereum
+balance and fee parsing, token code/decimal checks, and transaction receipt identity. CI runs
+against disposable PostgreSQL; no live Mainnet provider was configured or health-checked here.
+No production database was modified.

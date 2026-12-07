@@ -168,6 +168,14 @@ class Settings(BaseSettings):
         le=3,
         alias="MAINNET_RPC_MAX_RETRIES",
     )
+    ethereum_mainnet_usdt_contract: str = Field(
+        default="",
+        alias="ETHEREUM_MAINNET_USDT_CONTRACT",
+    )
+    ethereum_mainnet_usdc_contract: str = Field(
+        default="",
+        alias="ETHEREUM_MAINNET_USDC_CONTRACT",
+    )
     treasury_tron_mainnet_address: str = Field(
         default="",
         alias="TREASURY_TRON_MAINNET_ADDRESS",
@@ -704,6 +712,22 @@ class Settings(BaseSettings):
         ):
             raise ValueError("Mainnet RPC URLs must be explicit HTTPS endpoints")
         return endpoint
+
+    @field_validator(
+        "ethereum_mainnet_usdt_contract",
+        "ethereum_mainnet_usdc_contract",
+        mode="before",
+    )
+    @classmethod
+    def _validate_ethereum_mainnet_token_contract(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Ethereum Mainnet token contracts must be EVM addresses")
+        contract = value.strip()
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", contract):
+            raise ValueError("Ethereum Mainnet token contracts must be EVM addresses")
+        return contract
 
     @property
     def admin_id_set(self) -> set[int]:
