@@ -1069,6 +1069,22 @@ async def test_direct_broadcaster_serializes_different_withdrawals_for_one_sende
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _allow_isolated_broadcast(monkeypatch)
+
+    async def assert_reservation(
+        _ledger: FinancialLedgerService,
+        *,
+        operation_id: UUID,
+        quote_id: UUID,
+    ) -> None:
+        assert isinstance(_ledger, FinancialLedgerService)
+        assert operation_id.int > 0
+        assert quote_id.int > 0
+
+    monkeypatch.setattr(
+        FinancialLedgerService,
+        "assert_reviewed_withdrawal_reservation",
+        assert_reservation,
+    )
     started = asyncio.Event()
     release = asyncio.Event()
     adapter = StaticBroadcastAdapter(
