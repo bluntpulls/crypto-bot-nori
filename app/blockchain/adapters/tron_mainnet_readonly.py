@@ -36,9 +36,18 @@ class TronProviderDisagreement(TronProviderError):
 
 
 @dataclass(frozen=True)
+class TronNativeTransfer:
+    contract_index: int
+    owner_address: str
+    recipient_address: str
+    amount_sun: int
+
+
+@dataclass(frozen=True)
 class TronBlockTransaction:
     transaction_hash: str
     trigger_contract_addresses: tuple[str, ...]
+    native_transfers: tuple[TronNativeTransfer, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,7 +69,7 @@ class TronLog:
 class TronTransactionInfo:
     transaction_hash: str
     block_number: int
-    contract_address: str
+    contract_address: str | None
     succeeded: bool
     logs: tuple[TronLog, ...]
     fee_sun: int | None = None
@@ -213,8 +222,15 @@ class TronMainnetReadOnlyProvider:
             and response.get("blockNumber") is None
         ):
             return None
+        return self._parse_transaction_info(response, transaction_hash)
+
+    @staticmethod
+    def _parse_transaction_info(
+        response: dict[str, object],
+        requested_hash: str,
+    ) -> TronTransactionInfo:
         returned_hash = _required_hash(response.get("id"), "transaction info ID")
-        if returned_hash != transaction_hash.lower():
+        if returned_hash != requested_hash.lower():
             raise TronProviderError("Provider transaction identity did not match the request")
         block_number = _required_uint(response.get("blockNumber"), "transaction block number")
         receipt = response.get("receipt")
@@ -227,15 +243,18 @@ class TronMainnetReadOnlyProvider:
         if not isinstance(receipt_result, str):
             raise TronProviderError("Provider transaction result is invalid")
         contract_address_value = response.get("contract_address")
-        if not isinstance(contract_address_value, str):
-            raise TronProviderError("Provider transaction contract address is missing")
-        contract_address = _contract_address_base58(contract_address_value)
+        if contract_address_value in (None, ""):
+            contract_address = None
+        elif isinstance(contract_address_value, str):
+            contract_address = _contract_address_base58(contract_address_value)
+        else:
+            raise TronProviderError("Provider transaction contract address is malformed")
         raw_logs = response.get("log")
         if raw_logs is None:
             raw_logs = []
         if not isinstance(raw_logs, list):
             raise TronProviderError("Provider transaction logs are malformed")
-        logs = tuple(self._parse_log(item, index) for index, item in enumerate(raw_logs))
+        logs = tuple(TronMainnetReadOnlyProvider._parse_log(item, index) for index, item in enumerate(raw_logs))
         fee_value = response.get("fee")
         fee_sun = (
             _required_uint(fee_value, "transaction fee")
@@ -262,6 +281,7 @@ class TronMainnetReadOnlyProvider:
         matching_events: list[TronTransferEvent] = []
         if (
             not transaction_info.succeeded
+            or transaction_info.contract_address is None
             or to_raw_address(transaction_info.contract_address)[1:].hex() != contract_raw
         ):
             return ()
@@ -381,10 +401,31 @@ class TronMainnetReadOnlyProvider:
             if not isinstance(contracts, list) or not contracts:
                 raise TronProviderError("Provider block transaction contracts are malformed")
             trigger_addresses: list[str] = []
-            for contract in contracts:
+            native_transfers: list[TronNativeTransfer] = []
+            for contract_index, contract in enumerate(contracts):
                 if not isinstance(contract, Mapping):
                     raise TronProviderError("Provider block contract is malformed")
-                if contract.get("type") != "TriggerSmartContract":
+                contract_type = contract.get("type")
+                if contract_type == "TransferContract":
+                    parameter = contract.get("parameter")
+                    if not isinstance(parameter, Mapping):
+                        raise TronProviderError("Provider native-transfer parameter is malformed")
+                    value = parameter.get("value")
+                    if not isinstance(value, Mapping):
+                        raise TronProviderError("Provider native-transfer value is malformed")
+                    owner = _account_address(value.get("owner_address"), "sender")
+                    recipient = _account_address(value.get("to_address"), "recipient")
+                    amount_sun = _required_uint(value.get("amount"), "native transfer amount")
+                    native_transfers.append(
+                        TronNativeTransfer(
+                            contract_index=contract_index,
+                            owner_address=owner,
+                            recipient_address=recipient,
+                            amount_sun=amount_sun,
+                        )
+                    )
+                    continue
+                if contract_type != "TriggerSmartContract":
                     continue
                 parameter = contract.get("parameter")
                 if not isinstance(parameter, Mapping):
@@ -397,7 +438,11 @@ class TronMainnetReadOnlyProvider:
                     raise TronProviderError("Provider smart-contract address is missing")
                 trigger_addresses.append(_contract_address_base58(address))
             parsed_transactions.append(
-                TronBlockTransaction(transaction_hash, tuple(trigger_addresses))
+                TronBlockTransaction(
+                    transaction_hash,
+                    tuple(trigger_addresses),
+                    tuple(native_transfers),
+                )
             )
         hashes = [item.transaction_hash for item in parsed_transactions]
         if len(set(hashes)) != len(hashes):
@@ -596,6 +641,17 @@ def _contract_address_base58(value: str) -> str:
         return validate_tron_address(to_base58check_address(bytes.fromhex(value)))
     except (ValueError, TypeError) as exc:
         raise TronProviderError("Provider TRON contract address is malformed") from exc
+
+
+def _account_address(value: object, field: str) -> str:
+    if not isinstance(value, str) or len(value) != 42 or value[:2].lower() != "41":
+        raise TronProviderError(f"Provider native-transfer {field} address is malformed")
+    try:
+        return validate_tron_address(to_base58check_address(bytes.fromhex(value)))
+    except (ValueError, TypeError) as exc:
+        raise TronProviderError(
+            f"Provider native-transfer {field} address is malformed"
+        ) from exc
 
 
 def _decode_topic_address(value: str, field: str) -> str:

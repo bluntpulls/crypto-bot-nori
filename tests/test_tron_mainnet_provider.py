@@ -145,6 +145,55 @@ def test_provider_decodes_solidified_block_and_transfer_without_network_access()
     asyncio.run(run())
 
 
+def test_provider_decodes_native_trx_transfer_and_receipt_without_contract_address() -> None:
+    sender = _address(11)
+    recipient = _address(22)
+    block = _block()
+    block["transactions"] = [
+        {
+            "txID": "b" * 64,
+            "raw_data": {
+                "contract": [
+                    {
+                        "type": "TransferContract",
+                        "parameter": {
+                            "value": {
+                                "owner_address": _contract_hex(sender),
+                                "to_address": _contract_hex(recipient),
+                                "amount": 1_250_000,
+                            }
+                        },
+                    }
+                ]
+            },
+        }
+    ]
+    receipt = {
+        "id": "b" * 64,
+        "blockNumber": 12,
+        "result": "SUCESS",
+        "receipt": {"result": "SUCCESS"},
+        "fee": 268_000,
+    }
+
+    provider = TronMainnetReadOnlyProvider(
+        provider_id="test-provider",
+        endpoint=_ENDPOINT,
+    )
+    parsed_block = provider._parse_block(block, expected_number=12)
+    transfer = parsed_block.transactions[0].native_transfers[0]
+    assert transfer.contract_index == 0
+    assert transfer.owner_address == sender
+    assert transfer.recipient_address == recipient
+    assert transfer.amount_sun == 1_250_000
+
+    info = provider._parse_transaction_info(receipt, "b" * 64)
+    assert info.contract_address is None
+    assert info.succeeded
+    assert info.fee_sun == 268_000
+    assert provider.transfer_events(info, block_id=parsed_block.block_id) == ()
+
+
 @pytest.mark.parametrize(
     "response",
     [
