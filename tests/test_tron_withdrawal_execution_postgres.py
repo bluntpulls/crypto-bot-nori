@@ -102,9 +102,9 @@ async def withdrawal_sessions(
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0062_check_reviewed_claims":
+        if revision != "0067_tron_native_deposits":
             pytest.fail(
-                "Expected schema 0062_check_reviewed_claims, "
+                "Expected schema 0067_tron_native_deposits, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -381,6 +381,7 @@ async def _create_race_withdrawals(
                     (trx_wallet_account.id, "credit", Decimal("1")),
                 ),
             )
+            await _mark_opening_deposit_credited(session, trx_observation, now)
             observation.state = "CREDITED"
             observation.credited_at = now
             session.add(
@@ -676,7 +677,6 @@ async def _opening_deposit_observation(
         ("OBSERVED", "PENDING_CONFIRMATIONS"),
         ("PENDING_CONFIRMATIONS", "CONFIRMED"),
         ("CONFIRMED", "CREDIT_PENDING"),
-        ("CREDIT_PENDING", "CREDITED"),
     ):
         observation.state = to_state
         if to_state == "PENDING_CONFIRMATIONS":
@@ -686,8 +686,6 @@ async def _opening_deposit_observation(
             observation.provider_agreement = True
             observation.evidence_hash = evidence_hash
             observation.confirmed_at = now
-        elif to_state == "CREDITED":
-            observation.credited_at = now
         session.add(
             TronDepositAuditEvent(
                 observation_id=observation.id,
@@ -701,6 +699,29 @@ async def _opening_deposit_observation(
         )
         await session.flush()
     return observation
+
+
+async def _mark_opening_deposit_credited(
+    session: AsyncSession,
+    observation: TronDepositObservation,
+    now: datetime,
+) -> None:
+    if observation.evidence_hash is None:
+        raise AssertionError("Opening deposit has no confirmation evidence")
+    observation.state = "CREDITED"
+    observation.credited_at = now
+    session.add(
+        TronDepositAuditEvent(
+            observation_id=observation.id,
+            from_state="CREDIT_PENDING",
+            to_state="CREDITED",
+            actor="isolated-test",
+            evidence_hash=observation.evidence_hash,
+            primary_provider_id="mock-primary",
+            secondary_provider_id="mock-secondary",
+        )
+    )
+    await session.flush()
 
 
 async def _create_signed_intent(
@@ -920,6 +941,11 @@ async def _create_signed_intent(
                     (wallet_account.id, "credit", Decimal("60")),
                 ),
             )
+            await _mark_opening_deposit_credited(
+                session,
+                usdt_opening_deposit,
+                now,
+            )
             await ledger._post_journal(
                 operation_id=None,
                 journal_type="deposit",
@@ -929,6 +955,11 @@ async def _create_signed_intent(
                     (trx_clearing_account.id, "debit", Decimal("1")),
                     (trx_wallet_account.id, "credit", Decimal("1")),
                 ),
+            )
+            await _mark_opening_deposit_credited(
+                session,
+                trx_opening_deposit,
+                now,
             )
             fee_assessment = FeeAssessment(
                 operation_id=operation.id,

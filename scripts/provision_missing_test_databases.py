@@ -25,7 +25,7 @@ class TestDatabaseTarget:
 
 
 LATEST_REVISION = base.TARGET_REVISION
-WITHDRAWAL_TEST_REVISION = "0062_check_reviewed_claims"
+WITHDRAWAL_TEST_REVISION = "0067_tron_native_deposits"
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
 TARGETS = (
     TestDatabaseTarget(

@@ -198,7 +198,7 @@ jobs:
           clone_database nori_ci_template_0059 stage352_test_nori_r2
           run_alembic \
             "$(runner_url stage352_test_nori_r2)" \
-            upgrade 0062_check_reviewed_claims
+            upgrade 0067_tron_native_deposits
           run_alembic "$shared_template_url" upgrade 0066_bsc_polygon_mainnet
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
