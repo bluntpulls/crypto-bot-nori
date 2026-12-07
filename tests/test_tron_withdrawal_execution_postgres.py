@@ -644,7 +644,7 @@ async def _opening_deposit_observation(
 ) -> TronDepositObservation:
     is_native = token.symbol == "TRX"
     evidence = f"opening:{suffix}:{token.symbol}"
-    return TronDepositObservation(
+    observation = TronDepositObservation(
         network_id=network_id,
         token_id=token.id,
         wallet_address_id=wallet_address_id,
