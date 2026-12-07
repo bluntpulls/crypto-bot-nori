@@ -2073,11 +2073,19 @@ async def test_postgres_definitive_failure_releases_reservation_once(
         assert await worker.reconcile(intent_id=intent_id) == "FAILED"
         intent = await session.get(TronWithdrawalIntent, intent_id)
         assert intent is not None and intent.operation_id is not None
+        evidence_hash = await session.scalar(
+            select(TronWithdrawalAuditEvent.evidence_hash).where(
+                TronWithdrawalAuditEvent.intent_id == intent_id,
+                TronWithdrawalAuditEvent.from_state == "CONFIRMING",
+                TronWithdrawalAuditEvent.to_state == "FAILED",
+            )
+        )
+        assert evidence_hash is not None
         await FinancialLedgerService(session).release_failed_tron_withdrawal(
             operation_id=intent.operation_id,
-            evidence_hash="c" * 64,
+            evidence_hash=evidence_hash,
             actor="isolated-idempotency-test",
-            actual_fee_sun=0,
+            actual_fee_sun=100_000,
         )
 
     async with withdrawal_sessions() as session:
