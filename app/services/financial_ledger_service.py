@@ -2079,30 +2079,26 @@ class FinancialLedgerService:
         is_shasta = network.key == "tron_shasta"
         try:
             if is_mainnet and token.symbol.upper() == "USDT":
-                validate_mainnet_usdt_identity(
+                validate_mainnet_usdt_asset_identity(
                     network_key=network.key,
                     network_family=network.network_family,
                     chain_id=network.chain_id,
                     is_testnet=network.is_testnet,
-                    network_active=network.is_active,
                     token_symbol=token.symbol.upper(),
                     token_kind=token.kind.value,
                     token_contract_address=token.contract_address or "",
                     token_decimals=token.decimals,
-                    token_active=token.is_active,
                 )
             elif is_mainnet and token.symbol.upper() == "TRX":
-                validate_mainnet_trx_identity(
+                validate_mainnet_trx_asset_identity(
                     network_key=network.key,
                     network_family=network.network_family,
                     chain_id=network.chain_id,
                     is_testnet=network.is_testnet,
-                    network_active=network.is_active,
                     token_symbol=token.symbol.upper(),
                     token_kind=token.kind.value,
                     token_contract_address=token.contract_address,
                     token_decimals=token.decimals,
-                    token_active=token.is_active,
                 )
             elif is_shasta and (
                 network.network_family == "tron"
@@ -2139,7 +2135,6 @@ class FinancialLedgerService:
             or network_fee_token.kind != AssetKind.NATIVE
             or network_fee_token.decimals != TRON_MAINNET_TRX_DECIMALS
             or network_fee_token.network_id != network.id
-            or (is_mainnet and network_fee_token.is_active)
             or (is_shasta and not network_fee_token.is_active)
             or quote.amount_usd is None
             or Decimal(str(quote.amount_usd)) < MINIMUM_TRANSFER_USD

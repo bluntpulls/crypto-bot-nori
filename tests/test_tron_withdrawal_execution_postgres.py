@@ -94,13 +94,13 @@ async def withdrawal_sessions(
         or not parsed.database
         or not parsed.database.startswith("stage352_test_")
     ):
-        pytest.fail("Refusing to use a non-local or non-Stage 3.5.1 PostgreSQL database")
+        pytest.fail("Refusing to use a non-local or non-Stage 3.5.2 PostgreSQL database")
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0061_review_guard":
+        if revision != "0062_check_reviewed_claims":
             pytest.fail(
-                "Expected schema 0061_review_guard, "
+                "Expected schema 0062_check_reviewed_claims, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -130,7 +130,52 @@ async def mainnet_routes_remain_disabled(
             raise AssertionError("Migration did not seed Mainnet USDT and TRX")
         if network.is_active or any(token.is_active for token in tokens):
             raise AssertionError("TRON Mainnet execution must remain disabled in tests")
-    yield
+    try:
+        yield
+    finally:
+        async with withdrawal_sessions() as session:
+            network = await session.scalar(
+                select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
+            )
+            if network is not None:
+                network.is_active = False
+                tokens = list(
+                    await session.scalars(
+                        select(SupportedToken).where(
+                            SupportedToken.network_id == network.id,
+                            SupportedToken.symbol.in_(("USDT", "TRX")),
+                        )
+                    )
+                )
+                for token in tokens:
+                    token.is_active = False
+                await session.commit()
+
+
+async def _activate_mock_mainnet_route(
+    session: AsyncSession,
+    quote_id: UUID,
+) -> None:
+    quote = await session.get(TransferQuote, quote_id)
+    if quote is None:
+        raise AssertionError("Mock withdrawal quote is missing")
+    network = await session.get(SupportedNetwork, quote.network_id)
+    if network is None or network.key != "tron_mainnet":
+        raise AssertionError("Mock withdrawal has no Mainnet network")
+    tokens = list(
+        await session.scalars(
+            select(SupportedToken).where(
+                SupportedToken.network_id == network.id,
+                SupportedToken.symbol.in_(("USDT", "TRX")),
+            )
+        )
+    )
+    if {token.symbol for token in tokens} != {"TRX", "USDT"}:
+        raise AssertionError("Mock withdrawal Mainnet assets are incomplete")
+    network.is_active = True
+    for token in tokens:
+        token.is_active = True
+    await session.commit()
 
 
 async def _create_race_withdrawals(
@@ -286,6 +331,40 @@ async def _create_race_withdrawals(
                 postings=(
                     (clearing_account.id, "debit", Decimal("60")),
                     (wallet_account.id, "credit", Decimal("60")),
+                ),
+            )
+            trx_wallet_account = FinancialAccount(
+                account_type="customer_wallet",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=trx.id,
+                is_active=True,
+            )
+            trx_clearing_account = await session.scalar(
+                select(FinancialAccount).where(
+                    FinancialAccount.account_type == "deposit_clearing",
+                    FinancialAccount.network_id == network.id,
+                    FinancialAccount.asset_token_id == trx.id,
+                )
+            )
+            if trx_clearing_account is None:
+                trx_clearing_account = FinancialAccount(
+                    account_type="deposit_clearing",
+                    wallet_id=None,
+                    network_id=network.id,
+                    asset_token_id=trx.id,
+                    is_active=True,
+                )
+                session.add(trx_clearing_account)
+            session.add(trx_wallet_account)
+            await session.flush()
+            await FinancialLedgerService(session)._post_journal(
+                operation_id=None,
+                journal_type="deposit",
+                idempotency_key=f"race-opening-trx:{observation.id}",
+                postings=(
+                    (trx_clearing_account.id, "debit", Decimal("1")),
+                    (trx_wallet_account.id, "credit", Decimal("1")),
                 ),
             )
             observation.state = "CREDITED"
@@ -663,6 +742,13 @@ async def _create_signed_intent(
                 asset_token_id=usdt.id,
                 is_active=True,
             )
+            trx_wallet_account = FinancialAccount(
+                account_type="customer_wallet",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=trx.id,
+                is_active=True,
+            )
             reserved_account = FinancialAccount(
                 account_type="customer_reserved",
                 wallet_id=wallet.id,
@@ -670,8 +756,73 @@ async def _create_signed_intent(
                 asset_token_id=usdt.id,
                 is_active=True,
             )
-            session.add_all([wallet_account, reserved_account])
+            trx_reserved_account = FinancialAccount(
+                account_type="customer_reserved",
+                wallet_id=wallet.id,
+                network_id=network.id,
+                asset_token_id=trx.id,
+                is_active=True,
+            )
+            usdt_clearing_account = await session.scalar(
+                select(FinancialAccount).where(
+                    FinancialAccount.account_type == "deposit_clearing",
+                    FinancialAccount.network_id == network.id,
+                    FinancialAccount.asset_token_id == usdt.id,
+                )
+            )
+            if usdt_clearing_account is None:
+                usdt_clearing_account = FinancialAccount(
+                    account_type="deposit_clearing",
+                    wallet_id=None,
+                    network_id=network.id,
+                    asset_token_id=usdt.id,
+                    is_active=True,
+                )
+                session.add(usdt_clearing_account)
+            trx_clearing_account = await session.scalar(
+                select(FinancialAccount).where(
+                    FinancialAccount.account_type == "deposit_clearing",
+                    FinancialAccount.network_id == network.id,
+                    FinancialAccount.asset_token_id == trx.id,
+                )
+            )
+            if trx_clearing_account is None:
+                trx_clearing_account = FinancialAccount(
+                    account_type="deposit_clearing",
+                    wallet_id=None,
+                    network_id=network.id,
+                    asset_token_id=trx.id,
+                    is_active=True,
+                )
+                session.add(trx_clearing_account)
+            session.add_all(
+                [
+                    wallet_account,
+                    trx_wallet_account,
+                    reserved_account,
+                    trx_reserved_account,
+                ]
+            )
             await session.flush()
+            ledger = FinancialLedgerService(session)
+            await ledger._post_journal(
+                operation_id=None,
+                journal_type="deposit",
+                idempotency_key=f"withdrawal-opening-usdt:{suffix}",
+                postings=(
+                    (usdt_clearing_account.id, "debit", Decimal("60")),
+                    (wallet_account.id, "credit", Decimal("60")),
+                ),
+            )
+            await ledger._post_journal(
+                operation_id=None,
+                journal_type="deposit",
+                idempotency_key=f"withdrawal-opening-trx:{suffix}",
+                postings=(
+                    (trx_clearing_account.id, "debit", Decimal("1")),
+                    (trx_wallet_account.id, "credit", Decimal("1")),
+                ),
+            )
             fee_assessment = FeeAssessment(
                 operation_id=operation.id,
                 network_id=network.id,
@@ -707,6 +858,18 @@ async def _create_signed_intent(
                         account_id=reserved_account.id,
                         side="credit",
                         amount=Decimal("40"),
+                    ),
+                    FinancialPosting(
+                        journal_id=principal_journal.id,
+                        account_id=trx_wallet_account.id,
+                        side="debit",
+                        amount=Decimal("1"),
+                    ),
+                    FinancialPosting(
+                        journal_id=principal_journal.id,
+                        account_id=trx_reserved_account.id,
+                        side="credit",
+                        amount=Decimal("1"),
                     ),
                     FinancialPosting(
                         journal_id=fee_journal.id,
@@ -1230,20 +1393,54 @@ async def test_postgres_concurrent_withdrawals_reserve_only_available_balance(
         ).all()
         assert len(journals) == 2
         assert await _assert_operation_journals_balanced(session, operation.id) == 2
+        network = await session.scalar(
+            select(SupportedNetwork).where(SupportedNetwork.key == "tron_mainnet")
+        )
+        assert network is not None
+        tokens = {
+            token.symbol: token
+            for token in (
+                await session.scalars(
+                    select(SupportedToken).where(
+                        SupportedToken.network_id == network.id,
+                        SupportedToken.symbol.in_(("TRX", "USDT")),
+                    )
+                )
+            ).all()
+        }
+        assert set(tokens) == {"TRX", "USDT"}
         wallet_account = await session.scalar(
             select(FinancialAccount).where(
                 FinancialAccount.account_type == "customer_wallet",
                 FinancialAccount.wallet_id == wallet_id,
+                FinancialAccount.asset_token_id == tokens["USDT"].id,
             )
         )
         reserved_account = await session.scalar(
             select(FinancialAccount).where(
                 FinancialAccount.account_type == "customer_reserved",
                 FinancialAccount.wallet_id == wallet_id,
+                FinancialAccount.asset_token_id == tokens["USDT"].id,
+            )
+        )
+        trx_wallet_account = await session.scalar(
+            select(FinancialAccount).where(
+                FinancialAccount.account_type == "customer_wallet",
+                FinancialAccount.wallet_id == wallet_id,
+                FinancialAccount.asset_token_id == tokens["TRX"].id,
+            )
+        )
+        trx_reserved_account = await session.scalar(
+            select(FinancialAccount).where(
+                FinancialAccount.account_type == "customer_reserved",
+                FinancialAccount.wallet_id == wallet_id,
+                FinancialAccount.asset_token_id == tokens["TRX"].id,
             )
         )
         assert wallet_account is not None
         assert reserved_account is not None
+        assert trx_wallet_account is not None
+        assert trx_reserved_account is not None
         wallet_balance = await FinancialLedgerService(session)._account_balance(
             wallet_account.id
         )
@@ -1252,6 +1449,12 @@ async def test_postgres_concurrent_withdrawals_reserve_only_available_balance(
         )
         assert wallet_balance == Decimal("0")
         assert reserved_balance == Decimal("60")
+        assert await FinancialLedgerService(session)._account_balance(
+            trx_wallet_account.id
+        ) == Decimal("0")
+        assert await FinancialLedgerService(session)._account_balance(
+            trx_reserved_account.id
+        ) == Decimal("1")
         operations = (
             await session.scalars(
                 select(FinancialOperation).where(
@@ -1356,6 +1559,7 @@ async def test_postgres_signer_timeout_is_uncertain_and_never_resigns(
         network = await session.get(SupportedNetwork, quote.network_id)
         token = await session.get(SupportedToken, quote.asset_token_id)
         assert network is not None and token is not None
+        await _activate_mock_mainnet_route(session, quote.id)
         owner_address = tron_address_from_private_key(suffix.rjust(64, "0"))
         call = TronTrc20TransactionBuilder.build_transfer(
             network=network,
@@ -1493,6 +1697,7 @@ async def test_postgres_broadcast_timeout_persists_identity_and_recovery_queries
         signed_hash = intent.signed_transaction_hash
         unsigned_hash = intent.unsigned_transaction_hash
         assert signed_hash is not None and unsigned_hash is not None
+        await _activate_mock_mainnet_route(session, intent.quote_id)
     monkeypatch.setattr(
         TronSignedTransactionStore,
         "decrypt_for_broadcast",
@@ -1590,6 +1795,10 @@ async def test_postgres_worker_restart_settles_solidified_transfer_exactly_once(
     )
     intent_id, transaction_id, suffix = await _create_signed_intent(withdrawal_sessions)
     await _mark_broadcast_uncertain(withdrawal_sessions, intent_id)
+    async with withdrawal_sessions() as session:
+        intent = await session.get(TronWithdrawalIntent, intent_id)
+        assert intent is not None
+        await _activate_mock_mainnet_route(session, intent.quote_id)
     recipient = tron_address_from_private_key("02" * 32)
     sender = tron_address_from_private_key(suffix.rjust(64, "0"))
     event = _successful_transfer_event(

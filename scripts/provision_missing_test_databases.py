@@ -25,6 +25,7 @@ class TestDatabaseTarget:
 
 
 LATEST_REVISION = base.TARGET_REVISION
+WITHDRAWAL_TEST_REVISION = "0062_check_reviewed_claims"
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
 TARGETS = (
     TestDatabaseTarget(
@@ -40,7 +41,7 @@ TARGETS = (
     TestDatabaseTarget(
         "STAGE_3_5_2_TEST_DATABASE_URL",
         "stage352_test_nori_r2",
-        LATEST_REVISION,
+        WITHDRAWAL_TEST_REVISION,
         upgrade_from=LEGACY_WITHDRAWAL_REVISION,
     ),
     TestDatabaseTarget(

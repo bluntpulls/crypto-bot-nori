@@ -47,7 +47,13 @@ def test_targets_are_separate_and_use_fixture_required_revisions() -> None:
         "stage21_test_nori_r2",
         "operations_test_nori_r2",
     )
-    assert all(target.revision == base.TARGET_REVISION for target in provisioner.TARGETS)
+    assert tuple(target.revision for target in provisioner.TARGETS) == (
+        base.TARGET_REVISION,
+        base.TARGET_REVISION,
+        provisioner.WITHDRAWAL_TEST_REVISION,
+        base.TARGET_REVISION,
+        base.TARGET_REVISION,
+    )
     assert (
         provisioner.TARGETS[2].upgrade_from
         == provisioner.LEGACY_WITHDRAWAL_REVISION
