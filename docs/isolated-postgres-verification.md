@@ -17,7 +17,7 @@ Use this procedure only in a trusted Windows environment that permits connection
   - `STAGE_2_6_2_TEST_DATABASE_URL` → a disposable database named `stage262_test_<unique-suffix>` when running treasury-intent tests.
 - `norix_test_runner` must be a login role with `NOSUPERUSER NOCREATEDB NOCREATEROLE`, and own or have the required access to the listed test databases. Use the separate local admin URL only for provisioning disposable migration databases.
 - The expected migration chain is:
-  `0059_wallet_scan_bootstrap` → `0060_admin_withdrawal_review` → `0061_review_guard` → `0062_check_reviewed_claims` → `0063_ethereum_mainnet` → `0064_ethereum_withdrawal_recovery` → `0065_ethereum_mainnet_deposit_guard` (head).
+  `0059_wallet_scan_bootstrap` → `0072_testnet_trc20_deposit_guard` (head). The Stage 22, Stage 2.5, and Stage 2.8 test databases are migrated through this head; Stage 3.3, Stage 3.5.2, and Operations fixtures intentionally remain at their required earlier revisions.
 
 Load only the ignored test configuration into the current PowerShell process. This does not print its values:
 

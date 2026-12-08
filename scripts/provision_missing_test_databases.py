@@ -24,19 +24,23 @@ class TestDatabaseTarget:
     upgrade_from: str | None = None
 
 
-LATEST_REVISION = base.TARGET_REVISION
+BASELINE_REVISION = base.TARGET_REVISION
+LATEST_REVISION = "0072_testnet_trc20_deposit_guard"
 WITHDRAWAL_TEST_REVISION = "0067_tron_native_deposits"
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
+OPERATIONS_TEST_REVISION = "0067_tron_native_deposits"
 TARGETS = (
     TestDatabaseTarget(
         "STAGE_2_5_LEDGER_TEST_DATABASE_URL",
         "stage25_ledger_test",
         LATEST_REVISION,
+        upgrade_from=BASELINE_REVISION,
     ),
     TestDatabaseTarget(
         "STAGE_2_8_FEE_TEST_DATABASE_URL",
         "stage28_fee_test",
         LATEST_REVISION,
+        upgrade_from=BASELINE_REVISION,
     ),
     TestDatabaseTarget(
         "STAGE_3_5_2_TEST_DATABASE_URL",
@@ -47,12 +51,13 @@ TARGETS = (
     TestDatabaseTarget(
         "STAGE21_TEST_DATABASE_URL",
         "stage21_test_nori_r2",
-        LATEST_REVISION,
+        BASELINE_REVISION,
     ),
     TestDatabaseTarget(
         "OPS_TEST_DATABASE_URL",
         "operations_test_nori_r2",
-        LATEST_REVISION,
+        OPERATIONS_TEST_REVISION,
+        upgrade_from=BASELINE_REVISION,
     ),
 )
 _TARGET_BY_VARIABLE = {target.variable: target for target in TARGETS}
@@ -299,6 +304,7 @@ async def _verify_database(
             raise RuntimeError(
                 f"Database identity or migration verification failed for {target.database}."
             )
+        await base._verify_runner_owned_objects(connection, target.database)
         return row["oid"]
     finally:
         await connection.close()
