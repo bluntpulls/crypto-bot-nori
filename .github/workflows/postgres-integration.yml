@@ -275,7 +275,7 @@ jobs:
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
-          for database in stage22_test stage25_ledger_test; do
+          for database in stage22_test stage25_ledger_test stage28_fee_test; do
             echo "Upgrading $database to 0072_testnet_trc20_deposit_guard"
             run_alembic "$(runner_url "$database")" upgrade 0072_testnet_trc20_deposit_guard
           done
