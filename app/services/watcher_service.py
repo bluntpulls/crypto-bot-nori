@@ -520,7 +520,14 @@ class WatcherService:
                         contract_address=token.contract_address,
                         token_account_address=item.get("token_account_address"),
                     )
-            if network.network_family != "solana":
+            scan_solana_testnet_native = (
+                network.network_family == "solana"
+                and
+                network.is_testnet
+                and getattr(getattr(wa, "wallet", None), "asset_token_id", None)
+                == native_token.id
+            )
+            if network.network_family != "solana" or scan_solana_testnet_native:
                 natives = await adapter.get_native_incoming(
                     wa.address,
                     batch_start,
