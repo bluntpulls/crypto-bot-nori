@@ -20,7 +20,7 @@ RUNNER_ROLE = "norix_test_runner"
 DEFAULT_POSTGRES_PORT = 55433
 TARGET_REVISION = "0059_wallet_scan_bootstrap"
 DATABASE_REVISIONS = {
-    "STAGE22_TEST_DATABASE_URL": "0073_ethereum_mainnet_usdt_identity",
+    "STAGE22_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
     "STAGE_3_3_TEST_DATABASE_URL": "0067_tron_native_deposits",
 }
 ENV_FILE = PROJECT_ROOT / ".env.test.local"

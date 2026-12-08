@@ -44,6 +44,6 @@ async def test_solana_withdrawal_audit_relation_is_owned_by_test_runner() -> Non
         assert row["role"] == "norix_test_runner"
         assert row["database_owner"] == "norix_test_runner"
         assert row["relation_owner"] == "norix_test_runner"
-        assert row["revision"] == "0073_ethereum_mainnet_usdt_identity"
+        assert row["revision"] == "0074_withdrawal_pin_security"
     finally:
         await connection.close()

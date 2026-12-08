@@ -72,10 +72,11 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0071_solana_withdrawal_reservations",
         "0072_testnet_trc20_deposit_guard",
         "0073_ethereum_mainnet_usdt_identity",
+        "0074_withdrawal_pin_security",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0073_ethereum_mainnet_usdt_identity"
+    "0044_worker_instance_monitoring through 0074_withdrawal_pin_security"
 )
 ALERT_TYPES = frozenset(
     {

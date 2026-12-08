@@ -70,9 +70,9 @@ async def recovery_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession]
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0073_ethereum_mainnet_usdt_identity":
+        if revision != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected schema 0073_ethereum_mainnet_usdt_identity, "
+                "Expected schema 0074_withdrawal_pin_security, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

@@ -1402,6 +1402,40 @@ async def _show_reviewed_withdrawal_result(
 @router.callback_query(F.data.startswith("quote:confirm-withdrawal:"))
 async def confirm_tron_withdrawal(
     callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+) -> None:
+    from uuid import UUID
+
+    raw_quote_id = callback.data.removeprefix("quote:confirm-withdrawal:")  # type: ignore[union-attr]
+    try:
+        quote_id = UUID(raw_quote_id)
+    except ValueError:
+        await callback.answer("Некорректный идентификатор квоты.", show_alert=True)
+        return
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала запусти бота командой /start.", show_alert=True)
+        return
+    if not user.withdrawal_pin_hash:
+        await callback.answer(
+            "Сначала создайте PIN в разделе Безопасность.",
+            show_alert=True,
+        )
+        return
+
+    await state.set_state(SendStates.entering_withdrawal_pin)
+    await state.update_data(withdrawal_quote_id=str(quote_id), pin_setup_required=False)
+    await callback.answer()
+    await callback.message.answer("Введите PIN для подтверждения вывода.")  # type: ignore[union-attr]
+    return
+
+
+@router.message(SendStates.entering_withdrawal_pin)
+async def confirm_tron_withdrawal_pin(
+    message: Message,
+    state: FSMContext,
     session: AsyncSession,
     settings: Settings,
 ) -> None:
@@ -1414,36 +1448,60 @@ async def confirm_tron_withdrawal(
         TronWithdrawalError,
         TronWithdrawalIntentService,
     )
+    from app.services.withdrawal_pin_service import (
+        WithdrawalPinLocked,
+        WithdrawalPinService,
+    )
 
-    raw_quote_id = callback.data.removeprefix("quote:confirm-withdrawal:")  # type: ignore[union-attr]
+    data = await state.get_data()
+    raw_quote_id = data.get("withdrawal_quote_id")
+    if not isinstance(raw_quote_id, str):
+        await state.clear()
+        await message.answer("Сессия вывода устарела. Начните заново.")
+        return
     try:
         quote_id = UUID(raw_quote_id)
     except ValueError:
-        await callback.answer("Некорректный идентификатор квоты.", show_alert=True)
+        await state.clear()
+        await message.answer("Некорректная квота вывода.")
         return
-    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
     if user is None:
-        await callback.answer("Сначала запусти бота командой /start.", show_alert=True)
+        await state.clear()
+        await message.answer("Сначала запусти бота командой /start.")
         return
+    try:
+        valid = await WithdrawalPinService(session).verify_pin(
+            user,
+            message.text or "",
+        )
+    except WithdrawalPinLocked as exc:
+        await message.answer(str(exc))
+        return
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    if not valid:
+        await message.answer("PIN неверен.")
+        return
+
+    await state.clear()
     try:
         intent = await TronWithdrawalIntentService(
             session,
             resource_max_age_seconds=settings.tron_withdrawal_resource_max_age_seconds,
         ).confirm(quote_id=quote_id, user_id=user.id)
     except FinancialExecutionDisabledError:
-        await callback.answer(
-            "Выводы отключены. Средства не зарезервированы, транзакция не отправлена.",
-            show_alert=True,
+        await message.answer(
+            "Выводы отключены. Средства не зарезервированы, транзакция не отправлена."
         )
         return
     except LookupError:
-        await callback.answer(
-            "Квота не найдена или принадлежит другому пользователю.",
-            show_alert=True,
-        )
+        await message.answer("Квота не найдена или принадлежит другому пользователю.")
         return
     except (TronWithdrawalError, FinancialLedgerConflict) as exc:
-        await callback.answer(str(exc), show_alert=True)
+        await message.answer(str(exc))
         return
     quote_service = TransferQuoteService(
         session,
@@ -1454,22 +1512,21 @@ async def confirm_tron_withdrawal(
         quote = await quote_service.get_quote(quote_id=quote_id, user_id=user.id)
         payload = await quote_service.response(quote)
     except (LookupError, TransferQuoteIntegrityError) as exc:
-        await callback.answer(str(exc), show_alert=True)
+        await message.answer(str(exc))
         return
-    await _safe_edit(
-        callback,
+    await message.answer(
         _quote_review_text(
             payload,
             withdrawal_status=intent.status,
             transaction_id=intent.transaction_id,
         ),
-        transfer_quote_review_kb(
+        reply_markup=transfer_quote_review_kb(
             settings,
             str(quote_id),
             recipient_address=_quote_recipient_address(payload),
         ),
+        parse_mode="HTML",
     )
-    await callback.answer(f"Статус вывода: {intent.status}.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("quote:cancel-withdrawal:"))

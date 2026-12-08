@@ -114,6 +114,7 @@ jobs:
             alembic/versions/0071_solana_withdrawal_reservations.py \
             alembic/versions/0072_testnet_trc20_deposit_guard.py \
             alembic/versions/0073_ethereum_mainnet_usdt_identity.py \
+            alembic/versions/0074_withdrawal_pin_security.py \
             scripts/provision_isolated_test_databases.py \
             scripts/provision_missing_test_databases.py \
             app/services/ethereum_mainnet_withdrawal.py \
@@ -130,6 +131,7 @@ jobs:
             app/services/transfer_quote_service.py \
             app/services/watcher_service.py \
             app/services/wallet_service.py \
+            app/services/withdrawal_pin_service.py \
             app/services/tron_deposit_credit_dispatcher.py \
             app/services/tron_deposit_observer.py \
             app/services/tron_withdrawal.py \
@@ -156,6 +158,7 @@ jobs:
             tests/test_testnet_deposit_ledger_postgres.py \
             tests/test_transfer_quote_service.py \
             tests/test_wallet_creation_scope_postgres.py \
+            tests/test_withdrawal_pin_security.py \
             tests/test_wallet_creation_scope.py \
             tests/test_watcher_service.py \
             tests/test_tron_mainnet_foundation.py \
@@ -310,9 +313,9 @@ jobs:
           clone_database nori_ci_template_0059 stage263_test_ci
 
           for database in stage22_test stage25_ledger_test stage28_fee_test; do
-            echo "Upgrading $database to 0073_ethereum_mainnet_usdt_identity"
+            echo "Upgrading $database to 0074_withdrawal_pin_security"
             database_url="$(runner_url "$database")"
-            run_alembic "$database_url" upgrade 0073_ethereum_mainnet_usdt_identity
+            run_alembic "$database_url" upgrade 0074_withdrawal_pin_security
             run_alembic "$database_url" current
             run_alembic "$database_url" check
           done
@@ -341,6 +344,7 @@ jobs:
           fi
           echo "Upgrading nori_ci_migration_0072 from 0072 to 0073"
           run_alembic "$migration_0072_url" upgrade 0073_ethereum_mainnet_usdt_identity
+          run_alembic "$migration_0072_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" check
           ethereum_identity="$(
@@ -349,7 +353,7 @@ jobs:
               --dbname=nori_ci_migration_0072 --tuples-only --no-align \
               --command="SELECT (SELECT version_num FROM alembic_version) || '|' || lower(t.contract_address) || '|' || CASE WHEN n.is_active OR t.is_active THEN 'active' ELSE 'inactive' END || '|' || t.decimals::text FROM supported_networks AS n JOIN supported_tokens AS t ON t.network_id = n.id WHERE n.key = 'ethereum_mainnet' AND t.symbol = 'USDT'"
           )"
-          if [[ "$ethereum_identity" != "0073_ethereum_mainnet_usdt_identity|0xdac17f958d2ee523a2206206994597c13d831ec7|inactive|6" ]]; then
+          if [[ "$ethereum_identity" != "0074_withdrawal_pin_security|0xdac17f958d2ee523a2206206994597c13d831ec7|inactive|6" ]]; then
             echo "Unexpected migrated Ethereum USDT identity or activation state: $ethereum_identity" >&2
             exit 1
           fi
@@ -357,6 +361,7 @@ jobs:
           run_alembic "$migration_0072_url" downgrade 0072_testnet_trc20_deposit_guard
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" upgrade 0073_ethereum_mainnet_usdt_identity
+          run_alembic "$migration_0072_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" check
           ethereum_identity="$(
@@ -365,7 +370,7 @@ jobs:
               --dbname=nori_ci_migration_0072 --tuples-only --no-align \
               --command="SELECT (SELECT version_num FROM alembic_version) || '|' || lower(t.contract_address) || '|' || CASE WHEN n.is_active OR t.is_active THEN 'active' ELSE 'inactive' END || '|' || t.decimals::text FROM supported_networks AS n JOIN supported_tokens AS t ON t.network_id = n.id WHERE n.key = 'ethereum_mainnet' AND t.symbol = 'USDT'"
           )"
-          if [[ "$ethereum_identity" != "0073_ethereum_mainnet_usdt_identity|0xdac17f958d2ee523a2206206994597c13d831ec7|inactive|6" ]]; then
+          if [[ "$ethereum_identity" != "0074_withdrawal_pin_security|0xdac17f958d2ee523a2206206994597c13d831ec7|inactive|6" ]]; then
             echo "Unexpected Ethereum USDT identity after downgrade/upgrade: $ethereum_identity" >&2
             exit 1
           fi
@@ -375,8 +380,8 @@ jobs:
             --dbname=solana_ledger_test --set=ON_ERROR_STOP=1 \
             --command="ALTER SCHEMA public OWNER TO norix_test_runner"
           solana_url="$(runner_url solana_ledger_test)"
-          echo "Migrating solana_ledger_test through 0073_ethereum_mainnet_usdt_identity"
-          run_alembic "$solana_url" upgrade 0073_ethereum_mainnet_usdt_identity
+          echo "Migrating solana_ledger_test through 0074_withdrawal_pin_security"
+          run_alembic "$solana_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$solana_url" current
           run_alembic "$solana_url" check
           postgres_version_num="$(
@@ -414,8 +419,8 @@ jobs:
           run_alembic "$migration_0071_url" upgrade 0071_solana_withdrawal_reservations
           run_alembic "$migration_0071_url" current
           verify_runner_database_ownership nori_ci_migration_0071
-          echo "Upgrading nori_ci_migration_0071 from 0071 to 0073"
-          run_alembic "$migration_0071_url" upgrade 0073_ethereum_mainnet_usdt_identity
+          echo "Upgrading nori_ci_migration_0071 to 0074"
+          run_alembic "$migration_0071_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$migration_0071_url" current
           run_alembic "$migration_0071_url" check
 
@@ -425,8 +430,8 @@ jobs:
             nori_ci_migration_0061 \
             nori_ci_migration_0071; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0073_ethereum_mainnet_usdt_identity"
-            run_alembic "$url" upgrade 0073_ethereum_mainnet_usdt_identity
+            echo "Upgrading $database to 0074_withdrawal_pin_security"
+            run_alembic "$url" upgrade 0074_withdrawal_pin_security
             run_alembic "$url" current
             run_alembic "$url" check
             revision="$(
@@ -435,7 +440,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0073_ethereum_mainnet_usdt_identity" ]]; then
+            if [[ "$revision" != "0074_withdrawal_pin_security" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi
@@ -527,8 +532,8 @@ jobs:
           export_ci_url SOLANA_PROVISIONING_TEST_DATABASE_URL nori_ci_migration_0071
           export_ci_url SOLANA_LEDGER_TEST_DATABASE_URL solana_ledger_test
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
-          echo "Clean upgrade and 0059/0060/0061/0071/0072-to-0073 migration paths verified."
-          echo "Solana lifecycle database is PostgreSQL 17, runner/schema-owned, and at revision 0073."
+          echo "Clean upgrade and 0059/0060/0061/0071/0072-to-0074 migration paths verified."
+          echo "Solana lifecycle database is PostgreSQL 17, runner/schema-owned, and at revision 0074."
 
       - name: Verify financial execution remains disabled
         run: |

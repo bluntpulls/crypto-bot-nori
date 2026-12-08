@@ -805,6 +805,8 @@ async def test_database_outage_is_reported_without_leaking_error_text() -> None:
         "0071_solana_withdrawal_reservations",
         "0072_testnet_trc20_deposit_guard",
         "0073_ethereum_mainnet_usdt_identity",
+        "0074_withdrawal_pin_security",
+        "0074_withdrawal_pin_security",
     ],
 )
 async def test_supported_migration_revisions_are_healthy(

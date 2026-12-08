@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.database.enums import UserStatus, WalletMode
-from app.database.models import User, Wallet
+from app.database.models import SupportedNetwork, User, Wallet, WalletAddress
 from app.services.financial_ledger_service import FinancialLedgerService
 from app.services.wallet_service import WalletService
 
@@ -36,6 +36,65 @@ def test_wallet_response_fields_do_not_include_key_material() -> None:
     assert "encrypted_private_key" not in source
     assert "encrypted_solana_key" not in source
     assert "private_key" not in source
+
+
+def test_first_login_requests_default_tron_mainnet_wallet() -> None:
+    source = (ROOT / "app" / "bot" / "handlers" / "start.py").read_text(encoding="utf-8")
+    assert "ensure_default_tron_mainnet_wallet(user)" in source
+
+
+def test_withdrawal_pin_migration_is_additive_and_downgradable() -> None:
+    source = (
+        ROOT / "alembic" / "versions" / "0074_withdrawal_pin_security.py"
+    ).read_text(encoding="utf-8")
+    assert "withdrawal_pin_hash" in source
+    assert "withdrawal_pin_failed_attempts" in source
+    assert "withdrawal_pin_locked_until" in source
+    assert "withdrawal_pin_updated_at" in source
+    assert "drop_column" in source
+
+
+@pytest.mark.asyncio
+async def test_default_tron_mainnet_wallet_is_idempotent() -> None:
+    session = MagicMock()
+    settings = MagicMock(
+        custodial_enabled=True,
+        is_testnet=False,
+    )
+    service = WalletService(session, settings, MagicMock())
+    tron_address = WalletAddress(
+        network_id=91,
+        address="TTestAddress",
+        network=SupportedNetwork(
+            key="tron_mainnet",
+            network_family="tron",
+            name="TRON Mainnet",
+            is_testnet=False,
+        ),
+    )
+    wallet = Wallet(
+        id=7,
+        user_id=42,
+        network_id=91,
+        asset_token_id=12,
+        is_active=True,
+        mode=WalletMode.CUSTODIAL,
+        addresses=[tron_address],
+    )
+    service.wallets.get_active_for_user = AsyncMock(return_value=wallet)
+    service.wallets.list_for_user = AsyncMock(return_value=[wallet])
+    service.create_wallet = AsyncMock()
+    user = User(
+        id=42,
+        telegram_id=123,
+        language="ru",
+        status=UserStatus.ACTIVE,
+    )
+
+    result = await service.ensure_default_tron_mainnet_wallet(user)
+
+    assert result is wallet
+    service.create_wallet.assert_not_awaited()
 
 
 @pytest.mark.asyncio

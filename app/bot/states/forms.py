@@ -9,6 +9,13 @@ class SendStates(StatesGroup):
     entering_address = State()
     entering_amount = State()
     reviewing_quote = State()
+    entering_withdrawal_pin = State()
+
+
+class SecurityStates(StatesGroup):
+    entering_pin_create = State()
+    entering_pin_reset_old = State()
+    entering_pin_reset_new = State()
 
 
 class AddressBookStates(StatesGroup):

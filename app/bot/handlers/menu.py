@@ -32,7 +32,7 @@ from app.bot.keyboards.menus import (
     wallet_create_assets_kb,
     wallet_create_networks_kb,
 )
-from app.bot.states.forms import ReceiveStates
+from app.bot.states.forms import ReceiveStates, SecurityStates
 from app.bot.ui import texts
 from app.bot.ui.registry import (
     emoji_markup,
@@ -2071,17 +2071,135 @@ async def exchange_menu(callback: CallbackQuery, settings: Settings) -> None:
 
 @router.callback_query(F.data == "menu:security")
 async def security_menu(
-    callback: CallbackQuery, settings: Settings, prefs: object
+    callback: CallbackQuery,
+    settings: Settings,
+    prefs: object,
+    session: AsyncSession,
 ) -> None:
+    from app.database.repositories import UserRepository
     from app.services.prefs_service import PrefsService
 
     assert isinstance(prefs, PrefsService)
     p = await prefs.get(callback.from_user.id)
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    pin_configured = bool(user and user.withdrawal_pin_hash)
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Создать PIN" if not pin_configured else "Сменить PIN",
+                    callback_data="security:pin:create" if not pin_configured else "security:pin:reset",
+                )
+            ],
+            [InlineKeyboardButton(text="Назад", callback_data="menu:more")],
+        ]
+    )
     await _safe_edit(
         callback,
         texts.settings_text(
             settings, hide_balance=p["hide_balance"], hide_zero=p["hide_zero"]
         ),
-        back_kb(settings, "menu:more"),
+        markup,
     )
     await callback.answer()
+
+
+@router.callback_query(F.data == "security:pin:create")
+async def security_pin_create(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.set_state(SecurityStates.entering_pin_create)
+    await callback.answer()
+    await callback.message.answer("Введите новый PIN из 4–8 цифр.")  # type: ignore[union-attr]
+
+
+@router.callback_query(F.data == "security:pin:reset")
+async def security_pin_reset(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.set_state(SecurityStates.entering_pin_reset_old)
+    await callback.answer()
+    await callback.message.answer("Введите текущий PIN.")  # type: ignore[union-attr]
+
+
+@router.message(SecurityStates.entering_pin_create)
+async def security_pin_create_entered(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+) -> None:
+    from app.database.repositories import UserRepository
+    from app.services.withdrawal_pin_service import (
+        WithdrawalPinError,
+        WithdrawalPinService,
+    )
+
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None:
+        await state.clear()
+        await message.answer("Сначала откройте бота командой /start.")
+        return
+    try:
+        await WithdrawalPinService(session).set_pin(user, message.text or "")
+    except WithdrawalPinError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    await message.answer("PIN для вывода сохранён.")
+
+
+@router.message(SecurityStates.entering_pin_reset_old)
+async def security_pin_reset_old_entered(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+) -> None:
+    from app.database.repositories import UserRepository
+    from app.services.withdrawal_pin_service import (
+        WithdrawalPinLocked,
+        WithdrawalPinService,
+    )
+
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None:
+        await state.clear()
+        await message.answer("Сначала откройте бота командой /start.")
+        return
+    try:
+        valid = await WithdrawalPinService(session).verify_pin(user, message.text or "")
+    except WithdrawalPinLocked as exc:
+        await message.answer(str(exc))
+        return
+    if not valid:
+        await message.answer("Текущий PIN неверен.")
+        return
+    await state.set_state(SecurityStates.entering_pin_reset_new)
+    await message.answer("Введите новый PIN из 4–8 цифр.")
+
+
+@router.message(SecurityStates.entering_pin_reset_new)
+async def security_pin_reset_new_entered(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+) -> None:
+    from app.database.repositories import UserRepository
+    from app.services.withdrawal_pin_service import (
+        WithdrawalPinError,
+        WithdrawalPinService,
+    )
+
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None:
+        await state.clear()
+        await message.answer("Сначала откройте бота командой /start.")
+        return
+    try:
+        await WithdrawalPinService(session).set_pin(user, message.text or "")
+    except WithdrawalPinError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    await message.answer("PIN изменён.")

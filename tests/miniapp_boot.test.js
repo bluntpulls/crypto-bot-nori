@@ -683,6 +683,11 @@ test("wallet creation retry reuses its idempotency key after a network error", a
   assert.equal(storage.size, 0);
 });
 
+test("TRON withdrawal confirmation sends the withdrawal PIN", () => {
+  assert.match(appSource, /window\.prompt\("Введите PIN для подтверждения вывода"\)/);
+  assert.match(appSource, /\?\s*\{ confirm: true, pin: withdrawalPin \}/);
+});
+
 test("wallet creation does not send if idempotency storage fails", async () => {
   const elements = {
     walletCreateRoute: { value: "eth_sepolia:21" },

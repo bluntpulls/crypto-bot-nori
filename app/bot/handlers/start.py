@@ -306,6 +306,12 @@ async def cmd_start(
 
     await seed_networks(session, settings)
 
+    if not settings.is_testnet:
+        try:
+            await wallet_service.ensure_default_tron_mainnet_wallet(user)
+        except LookupError:
+            pass
+
     payload = ""
     if message.text and " " in message.text:
         payload = message.text.split(maxsplit=1)[1].strip()

@@ -2088,6 +2088,12 @@ async function doConfirmTransfer() {
     const confirmPath = tronWithdrawal
       ? `/tron-withdrawal-quotes/${encodeURIComponent(state.activeQuoteId)}/confirm`
       : `/transfer-quotes/${encodeURIComponent(state.activeQuoteId)}/confirm`;
+    const withdrawalPin = tronWithdrawal
+      ? window.prompt("Введите PIN для подтверждения вывода")
+      : null;
+    if (tronWithdrawal && !withdrawalPin) {
+      throw new Error("Для вывода требуется PIN.");
+    }
     const { response, data } = await fetchMiniAppJson(
       confirmPath,
       {
@@ -2095,7 +2101,7 @@ async function doConfirmTransfer() {
         headers: headers(true),
         body: JSON.stringify(
           tronWithdrawal
-            ? { confirm: true }
+            ? { confirm: true, pin: withdrawalPin }
             : { idempotency_key: pending.idempotency_key }
         ),
       }

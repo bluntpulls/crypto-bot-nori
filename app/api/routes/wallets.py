@@ -120,6 +120,7 @@ class TransferQuoteConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     idempotency_key: str = Field(min_length=1, max_length=128)
+    pin: str | None = Field(default=None, min_length=4, max_length=8)
 
     @field_validator("idempotency_key")
     @classmethod
@@ -129,11 +130,26 @@ class TransferQuoteConfirmIn(BaseModel):
             raise ValueError("Idempotency key cannot be empty")
         return value
 
+    @field_validator("pin")
+    @classmethod
+    def require_numeric_pin(cls, value: str | None) -> str | None:
+        if value is not None and (not value.isdigit()):
+            raise ValueError("Withdrawal PIN must contain digits")
+        return value
+
 
 class TronWithdrawalConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm: Literal[True]
+    pin: str = Field(min_length=4, max_length=8)
+
+    @field_validator("pin")
+    @classmethod
+    def require_numeric_pin(cls, value: str) -> str:
+        if not value.isdigit():
+            raise ValueError("Withdrawal PIN must contain digits")
+        return value
 
 
 class TronWithdrawalCancelIn(BaseModel):
@@ -511,9 +527,24 @@ async def confirm_transfer_quote(
         network = await session.get(SupportedNetwork, quote.network_id)
         if network is not None and network.key == "tron_mainnet":
             from app.services.tron_withdrawal import TronWithdrawalIntentService
+            from app.services.withdrawal_pin_service import (
+                WithdrawalPinLocked,
+                WithdrawalPinError,
+                WithdrawalPinService,
+            )
 
             if body.idempotency_key != quote.idempotency_key:
                 raise HTTPException(409, "Withdrawal confirmation key does not match the quote")
+            if not body.pin:
+                raise HTTPException(403, "Withdrawal PIN is required")
+            try:
+                valid = await WithdrawalPinService(session).verify_pin(user, body.pin)
+            except WithdrawalPinLocked as exc:
+                raise HTTPException(423, str(exc)) from exc
+            except WithdrawalPinError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            if not valid:
+                raise HTTPException(403, "Withdrawal PIN is incorrect")
             tron_service = TronWithdrawalIntentService(
                 session,
                 resource_max_age_seconds=settings.tron_withdrawal_resource_max_age_seconds,
@@ -704,6 +735,21 @@ async def confirm_tron_withdrawal_quote(
 ) -> dict:
     if body.confirm is not True:
         raise HTTPException(422, "Explicit withdrawal confirmation is required")
+    from app.services.withdrawal_pin_service import (
+        WithdrawalPinLocked,
+        WithdrawalPinError,
+        WithdrawalPinService,
+    )
+
+    try:
+        valid = await WithdrawalPinService(session).verify_pin(user, body.pin)
+    except WithdrawalPinLocked as exc:
+        raise HTTPException(423, str(exc)) from exc
+    except WithdrawalPinError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not valid:
+        raise HTTPException(403, "Withdrawal PIN is incorrect")
+
     from app.services.tron_withdrawal import (
         TronWithdrawalError,
         TronWithdrawalIntentService,

@@ -401,6 +401,37 @@ class WalletService:
             return existing
         raise LookupError("Create and select a wallet before continuing")
 
+    async def ensure_default_tron_mainnet_wallet(self, user: User) -> Wallet:
+        existing = await self.wallets.get_active_for_user(user.id)
+        if existing is not None:
+            addresses = await self.wallets.list_for_user(user.id)
+            if any(
+                address.network_id == wallet.network_id
+                and getattr(address.network, "key", None) == TRON_MAINNET_NETWORK_KEY
+                for wallet in addresses
+                for address in wallet.addresses
+            ):
+                return existing
+
+        if self.settings.is_testnet:
+            raise LookupError("TRON Mainnet default wallet is only available in Mainnet mode")
+
+        network = await self.networks.get_by_key(TRON_MAINNET_NETWORK_KEY)
+        if network is None or not network.is_active or network.is_testnet:
+            raise LookupError("TRON Mainnet customer route is not activated")
+        token = await self.networks.get_token(network.id, "USDT")
+        if token is None or not token.is_active:
+            raise LookupError("TRON Mainnet USDT customer route is not activated")
+
+        return await self.create_wallet(
+            user,
+            name="Main",
+            idempotency_key=f"tron-mainnet-default:{user.telegram_id}",
+            network_key=TRON_MAINNET_NETWORK_KEY,
+            asset_token_id=token.id,
+            select_new=True,
+        )
+
     async def get_selected_wallet(self, user_id: int) -> Wallet | None:
         return await self.wallets.get_active_for_user(user_id)
 
@@ -813,7 +844,9 @@ class WalletService:
         if not self.settings.custodial_enabled:
             raise PermissionError("Custodial withdrawals are disabled")
         if not self.settings.is_testnet:
-            raise PermissionError("TRON Shasta withdrawals are testnet-only")
+            raise PermissionError(
+                "TRON Mainnet private-key signing is disabled; use the external signer"
+            )
         return KeyVault(self.settings).decrypt(wallet.encrypted_tron_key)
 
     def address_for_network(self, wallet: Wallet, network_id: int) -> str | None:

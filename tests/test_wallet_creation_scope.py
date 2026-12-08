@@ -20,6 +20,21 @@ from app.services.wallet_service import WalletService, available_wallet_routes
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_tron_mainnet_private_key_unlock_is_fail_closed() -> None:
+    settings = MagicMock(
+        custodial_enabled=True,
+        is_testnet=False,
+    )
+    wallet = Wallet(
+        mode=WalletMode.CUSTODIAL,
+        encrypted_tron_key="encrypted-test-key",
+    )
+    service = WalletService(MagicMock(), settings, MagicMock())
+
+    with pytest.raises(PermissionError, match="external signer"):
+        service.unlock_tron_key(wallet)
+
+
 @pytest.mark.asyncio
 async def test_wallet_options_return_only_service_approved_routes(monkeypatch) -> None:
     network = SimpleNamespace(
