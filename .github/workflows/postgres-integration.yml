@@ -122,6 +122,7 @@ jobs:
             tests/test_missing_test_database_provisioning.py \
             tests/test_mainnet_asset_registry.py \
             tests/test_operational_monitoring_postgres.py \
+            tests/test_solana_schema_ownership_postgres.py \
             tests/test_testnet_deposit_ledger_postgres.py \
             tests/test_transfer_quote_service.py \
             tests/test_wallet_creation_scope_postgres.py \
@@ -277,7 +278,9 @@ jobs:
 
           for database in stage22_test stage25_ledger_test stage28_fee_test; do
             echo "Upgrading $database to 0072_testnet_trc20_deposit_guard"
-            run_alembic "$(runner_url "$database")" upgrade 0072_testnet_trc20_deposit_guard
+            database_url="$(runner_url "$database")"
+            run_alembic "$database_url" upgrade 0072_testnet_trc20_deposit_guard
+            run_alembic "$database_url" current
           done
 
           operations_test_url="$(runner_url operations_test_nori_r2)"
@@ -286,13 +289,16 @@ jobs:
 
           migrate_database nori_ci_clean_upgrade head
           clean_url="$(runner_url nori_ci_clean_upgrade)"
+          run_alembic "$clean_url" current
           run_alembic "$clean_url" check
           migration_0071_url="$(runner_url nori_ci_migration_0071)"
           echo "Upgrading nori_ci_migration_0071 to 0071_solana_withdrawal_reservations"
           run_alembic "$migration_0071_url" upgrade 0071_solana_withdrawal_reservations
+          run_alembic "$migration_0071_url" current
           verify_runner_database_ownership nori_ci_migration_0071
           echo "Upgrading nori_ci_migration_0071 from 0071 to 0072"
           run_alembic "$migration_0071_url" upgrade 0072_testnet_trc20_deposit_guard
+          run_alembic "$migration_0071_url" current
           run_alembic "$migration_0071_url" check
 
           for database in \
@@ -303,6 +309,7 @@ jobs:
             url="$(runner_url "$database")"
             echo "Upgrading $database to 0072_testnet_trc20_deposit_guard"
             run_alembic "$url" upgrade 0072_testnet_trc20_deposit_guard
+            run_alembic "$url" current
             run_alembic "$url" check
             revision="$(
               PGPASSWORD="$runner_password" psql --no-psqlrc \
@@ -397,12 +404,21 @@ jobs:
           export_ci_url STAGE_2_6_TEST_DATABASE_URL stage26_test_ci
           export_ci_url STAGE_2_6_2_TEST_DATABASE_URL stage262_test_ci
           export_ci_url STAGE_2_6_3_TEST_DATABASE_URL stage263_test_ci
+          export_ci_url SOLANA_PROVISIONING_TEST_DATABASE_URL nori_ci_migration_0071
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
-          echo "Clean upgrade, 0059/0060/0061-to-0072, and 0071-to-0072 migration paths verified."
+          echo "Clean upgrade and 0059/0060/0061/0071-to-0072 migration paths verified."
 
       - name: Verify financial execution remains disabled
         run: |
           python -c "from app.core.financial_execution import FINANCIAL_EXECUTION_ENABLED; assert FINANCIAL_EXECUTION_ENABLED is False; print('Financial execution disabled')"
+
+      - name: Run Solana PostgreSQL ownership regression
+        run: python -m pytest -q tests/test_solana_schema_ownership_postgres.py
+
+      - name: Run exact treasury outbox retry-boundary test
+        run: >-
+          python -m pytest -q
+          tests/test_financial_ledger_service.py::test_treasury_outbox_worker_bounds_retries_and_persists_failure
 
       - name: Run all Python unit and PostgreSQL integration tests
         run: python -m pytest -q
