@@ -86,7 +86,7 @@ jobs:
 
       - name: Compile Python and check JavaScript and Ruff
         run: |
-          python -m compileall -q app scripts tests
+          python -m compileall -q app alembic scripts tests
           node --check app/admin_panel/app.js
           node --check app/miniapp/app.js
           ruff check --select F \
@@ -94,9 +94,18 @@ jobs:
             app/api/routes/admin.py \
             app/api/routes/panel.py \
             app/core/financial_execution.py \
+            app/database/enums.py \
+            app/database/models/__init__.py \
             app/database/models/entities.py \
+            alembic/versions/0069_solana_spl_assets.py \
+            alembic/versions/0070_solana_token_account_observation.py \
+            alembic/versions/0071_solana_withdrawal_reservations.py \
+            alembic/versions/0072_testnet_trc20_deposit_guard.py \
+            scripts/provision_isolated_test_databases.py \
+            scripts/provision_missing_test_databases.py \
             app/services/ethereum_mainnet_withdrawal.py \
             app/services/ethereum_signing_provider.py \
+            app/services/operational_monitoring.py \
             app/services/financial_ledger_service.py \
             app/services/treasury_liquidity.py \
             app/services/transaction_service.py \
@@ -109,9 +118,13 @@ jobs:
             tests/test_ethereum_withdrawal_recovery_postgres.py \
             tests/test_evm_mainnet_networks.py \
             tests/test_financial_ledger_service.py \
+            tests/test_isolated_test_database_provisioning.py \
+            tests/test_missing_test_database_provisioning.py \
             tests/test_mainnet_asset_registry.py \
+            tests/test_operational_monitoring_postgres.py \
             tests/test_testnet_deposit_ledger_postgres.py \
             tests/test_transfer_quote_service.py \
+            tests/test_wallet_creation_scope_postgres.py \
             tests/test_tron_withdrawal_execution_postgres.py
 
       - name: Run Mini App tests
@@ -170,6 +183,64 @@ jobs:
             echo "::add-mask::$url"
             printf '%s=%s\n' "$variable" "$url" >> "$GITHUB_ENV"
           }
+          verify_runner_database_ownership() {
+            local database="$1"
+            local ownership_violation
+            ownership_violation="$(
+              PGPASSWORD="$runner_password" psql --no-psqlrc \
+                --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+                --dbname="$database" --tuples-only --no-align --quiet \
+                --set=ON_ERROR_STOP=1 <<'SQL'
+          WITH public_objects AS (
+            SELECT 'relation'::text AS object_type, c.relname AS object_name,
+                   c.relowner AS owner_oid
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'i', 'I')
+            UNION ALL
+            SELECT 'routine', p.proname, p.proowner
+            FROM pg_proc AS p
+            JOIN pg_namespace AS n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+            UNION ALL
+            SELECT 'type', t.typname, t.typowner
+            FROM pg_type AS t
+            JOIN pg_namespace AS n ON n.oid = t.typnamespace
+            WHERE n.nspname = 'public'
+          ),
+          violations AS (
+            SELECT format(
+              '%s %I owned by %I',
+              object_type,
+              object_name,
+              pg_get_userbyid(owner_oid)
+            ) AS description
+            FROM public_objects
+            WHERE owner_oid <> (
+              SELECT oid FROM pg_roles WHERE rolname = 'norix_test_runner'
+            )
+            UNION ALL
+            SELECT format(
+              'database owned by %I',
+              pg_get_userbyid(datdba)
+            )
+            FROM pg_database
+            WHERE datname = current_database()
+              AND datdba <> (
+                SELECT oid FROM pg_roles WHERE rolname = 'norix_test_runner'
+              )
+          )
+          SELECT description FROM violations
+          ORDER BY description
+          LIMIT 1;
+          SQL
+            )"
+            if [[ -n "$ownership_violation" ]]; then
+              echo "$database ownership verification failed: $ownership_violation" >&2
+              return 1
+            fi
+          }
 
           migrate_database nori_ci_template_0036 0036_treasury_tron_guard
           clone_database nori_ci_template_0036 stage26_test_ci
@@ -183,7 +254,8 @@ jobs:
             stage23_test_nori_r2 \
             stage33_test_nori_r2 \
             operations_test_nori_r2 \
-            nori_ci_migration_0059; do
+            nori_ci_migration_0059 \
+            nori_ci_migration_0071; do
             clone_database nori_ci_template_0059 "$database"
           done
           tron_deposit_url="$(runner_url stage33_test_nori_r2)"
@@ -203,9 +275,10 @@ jobs:
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
-          ledger_test_url="$(runner_url stage25_ledger_test)"
-          echo "Upgrading stage25_ledger_test to 0067_tron_native_deposits"
-          run_alembic "$ledger_test_url" upgrade 0067_tron_native_deposits
+          for database in stage22_test stage25_ledger_test; do
+            echo "Upgrading $database to 0072_testnet_trc20_deposit_guard"
+            run_alembic "$(runner_url "$database")" upgrade 0072_testnet_trc20_deposit_guard
+          done
 
           operations_test_url="$(runner_url operations_test_nori_r2)"
           echo "Upgrading operations_test_nori_r2 to 0067_tron_native_deposits"
@@ -214,14 +287,22 @@ jobs:
           migrate_database nori_ci_clean_upgrade head
           clean_url="$(runner_url nori_ci_clean_upgrade)"
           run_alembic "$clean_url" check
+          migration_0071_url="$(runner_url nori_ci_migration_0071)"
+          echo "Upgrading nori_ci_migration_0071 to 0071_solana_withdrawal_reservations"
+          run_alembic "$migration_0071_url" upgrade 0071_solana_withdrawal_reservations
+          verify_runner_database_ownership nori_ci_migration_0071
+          echo "Upgrading nori_ci_migration_0071 from 0071 to 0072"
+          run_alembic "$migration_0071_url" upgrade 0072_testnet_trc20_deposit_guard
+          run_alembic "$migration_0071_url" check
 
           for database in \
             nori_ci_migration_0059 \
             nori_ci_migration_0060 \
-            nori_ci_migration_0061; do
+            nori_ci_migration_0061 \
+            nori_ci_migration_0071; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0068_tron_withdrawal_rejection"
-            run_alembic "$url" upgrade 0068_tron_withdrawal_rejection
+            echo "Upgrading $database to 0072_testnet_trc20_deposit_guard"
+            run_alembic "$url" upgrade 0072_testnet_trc20_deposit_guard
             run_alembic "$url" check
             revision="$(
               PGPASSWORD="$runner_password" psql --no-psqlrc \
@@ -229,7 +310,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0068_tron_withdrawal_rejection" ]]; then
+            if [[ "$revision" != "0072_testnet_trc20_deposit_guard" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi
@@ -281,6 +362,28 @@ jobs:
           $$;
           SQL
 
+          for database in \
+            nori_ci_template_0036 \
+            stage26_test_ci \
+            stage262_test_ci \
+            nori_ci_template_0059 \
+            stage22_test \
+            stage25_ledger_test \
+            stage21_test_nori_r2 \
+            stage23_test_nori_r2 \
+            stage33_test_nori_r2 \
+            operations_test_nori_r2 \
+            nori_ci_clean_upgrade \
+            nori_ci_migration_0059 \
+            nori_ci_migration_0060 \
+            nori_ci_migration_0061 \
+            nori_ci_migration_0071 \
+            stage352_test_nori_r2 \
+            stage28_fee_test \
+            stage263_test_ci; do
+            verify_runner_database_ownership "$database"
+          done
+
           export_ci_url DATABASE_URL nori_ci_clean_upgrade
           export_ci_url WORKER_DATABASE_URL nori_ci_clean_upgrade
           export_ci_url STAGE22_TEST_DATABASE_URL stage22_test
@@ -295,7 +398,7 @@ jobs:
           export_ci_url STAGE_2_6_2_TEST_DATABASE_URL stage262_test_ci
           export_ci_url STAGE_2_6_3_TEST_DATABASE_URL stage263_test_ci
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
-          echo "Clean upgrade and 0059/0060/0061-to-0066 migration paths verified."
+          echo "Clean upgrade, 0059/0060/0061-to-0072, and 0071-to-0072 migration paths verified."
 
       - name: Verify financial execution remains disabled
         run: |

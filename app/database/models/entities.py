@@ -243,6 +243,11 @@ class SupportedToken(Base, TimestampMixin):
             "(contract_address IS NOT NULL AND length(trim(contract_address)) > 0)",
             name="ck_trc20_contract_required",
         ),
+        CheckConstraint(
+            "CAST(kind AS VARCHAR) <> 'spl' OR "
+            "(contract_address IS NOT NULL AND length(trim(contract_address)) > 0)",
+            name="ck_spl_mint_required",
+        ),
         UniqueConstraint("id", "network_id", name="uq_supported_token_id_network"),
         Index(
             "uq_token_network_contract_address",
@@ -639,6 +644,7 @@ class Deposit(Base, TimestampMixin):
     )
     notified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     contract_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    token_account_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ledger_state: Mapped[str] = mapped_column(
         String(24),
         default="pending",
@@ -654,6 +660,71 @@ class Deposit(Base, TimestampMixin):
         nullable=True,
     )
     credit_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class SolanaTokenAccountObservation(Base, TimestampMixin):
+    __tablename__ = "solana_token_account_observations"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(token_account_address)) BETWEEN 1 AND 64",
+            name="ck_solana_token_observation_account_address",
+        ),
+        CheckConstraint(
+            "length(trim(owner_address)) BETWEEN 1 AND 64",
+            name="ck_solana_token_observation_owner_address",
+        ),
+        CheckConstraint(
+            "length(trim(mint_address)) BETWEEN 1 AND 64",
+            name="ck_solana_token_observation_mint_address",
+        ),
+        CheckConstraint(
+            "length(trim(token_program_id)) BETWEEN 1 AND 64",
+            name="ck_solana_token_observation_program_id",
+        ),
+        CheckConstraint(
+            "first_observed_slot >= 0 AND last_observed_slot >= first_observed_slot",
+            name="ck_solana_token_observation_slots",
+        ),
+        CheckConstraint(
+            "closed_slot IS NULL OR closed_slot >= first_observed_slot",
+            name="ck_solana_token_observation_closed_slot",
+        ),
+        UniqueConstraint(
+            "network_id",
+            "token_account_address",
+            name="uq_solana_token_observation_network_account",
+        ),
+        ForeignKeyConstraint(
+            ["token_id", "network_id"],
+            ["supported_tokens.id", "supported_tokens.network_id"],
+            ondelete="RESTRICT",
+            name="fk_solana_token_observation_asset_network",
+        ),
+        ForeignKeyConstraint(
+            ["wallet_address_id", "network_id"],
+            ["wallet_addresses.id", "wallet_addresses.network_id"],
+            ondelete="RESTRICT",
+            name="fk_solana_token_observation_wallet_network",
+        ),
+        Index(
+            "ix_solana_token_observation_wallet_asset",
+            "wallet_address_id",
+            "token_id",
+            "closed_slot",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    network_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    wallet_address_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_account_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    owner_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    mint_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    token_program_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    first_observed_slot: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    last_observed_slot: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    closed_slot: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class TronDepositObservation(Base, TimestampMixin):
@@ -1591,6 +1662,219 @@ class TronWithdrawalIntent(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SolanaWithdrawalIntent(Base):
+    __tablename__ = "solana_withdrawal_intents"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('requested', 'quoted', 'reserved', 'pending_review', "
+            "'approved', 'rejected', 'expired', 'signing_pending', 'signed', "
+            "'broadcast_pending', 'broadcast_unknown', 'submitted', 'confirmed', "
+            "'finalized', 'failed', 'recovery_required')",
+            name="ck_solana_withdrawal_intent_status",
+        ),
+        CheckConstraint(
+            "network_key = 'solana_mainnet' AND chain_id = 101 "
+            "AND asset_kind IN ('native', 'spl')",
+            name="ck_solana_withdrawal_intent_network_asset",
+        ),
+        CheckConstraint(
+            "(asset_kind = 'native' AND mint_address IS NULL "
+            "AND token_program_id IS NULL AND destination_token_account IS NULL) OR "
+            "(asset_kind = 'spl' AND mint_address IS NOT NULL "
+            "AND token_program_id IS NOT NULL "
+            "AND destination_token_account IS NOT NULL)",
+            name="ck_solana_withdrawal_intent_token_identity",
+        ),
+        CheckConstraint(
+            "amount_base_units > 0 AND base_fee_lamports >= 0 "
+            "AND priority_fee_lamports >= 0 AND compute_unit_limit > 0 "
+            "AND compute_unit_price_micro_lamports >= 0 "
+            "AND rent_reserve_lamports >= 0 "
+            "AND required_sol_reserve_lamports >= 0",
+            name="ck_solana_withdrawal_intent_amounts",
+        ),
+        CheckConstraint(
+            "required_sol_reserve_lamports = base_fee_lamports "
+            "+ priority_fee_lamports + rent_reserve_lamports",
+            name="ck_solana_withdrawal_intent_sol_reserve",
+        ),
+        CheckConstraint(
+            "recovery_status IN ('not_required', 'pending', 'recovery_required')",
+            name="ck_solana_withdrawal_intent_recovery_status",
+        ),
+        CheckConstraint(
+            "blockhash IS NULL OR length(trim(blockhash)) BETWEEN 1 AND 64",
+            name="ck_solana_withdrawal_intent_blockhash",
+        ),
+        ForeignKeyConstraint(
+            ["quote_id"],
+            ["transfer_quotes.id"],
+            name="fk_solana_withdrawal_intent_quote",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["operation_id"],
+            ["financial_operations.id"],
+            name="fk_solana_withdrawal_intent_operation",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["network_id"],
+            ["supported_networks.id"],
+            name="fk_solana_withdrawal_intent_network",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["asset_token_id", "network_id"],
+            ["supported_tokens.id", "supported_tokens.network_id"],
+            name="fk_solana_withdrawal_intent_asset_network",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["wallet_id", "user_id"],
+            ["wallets.id", "wallets.user_id"],
+            name="fk_solana_withdrawal_intent_wallet_owner",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("quote_id", name="uq_solana_withdrawal_intent_quote"),
+        UniqueConstraint("operation_id", name="uq_solana_withdrawal_intent_operation"),
+        UniqueConstraint(
+            "transaction_signature",
+            name="uq_solana_withdrawal_intent_signature",
+        ),
+        Index(
+            "ix_solana_withdrawal_intent_status_updated",
+            "status",
+            "updated_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    quote_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    operation_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    wallet_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    network_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    network_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    chain_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    asset_token_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    asset_symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    asset_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    mint_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    token_program_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    destination_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    destination_token_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    amount_base_units: Mapped[object] = mapped_column(Numeric(20, 0), nullable=False)
+    base_fee_lamports: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    priority_fee_lamports: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    compute_unit_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    compute_unit_price_micro_lamports: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+    rent_reserve_lamports: Mapped[int] = mapped_column(
+        BigInteger,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
+    required_sol_reserve_lamports: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    quote_expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(24),
+        default="quoted",
+        server_default=text("'quoted'"),
+        nullable=False,
+    )
+    transaction_signature: Mapped[str | None] = mapped_column(String(88), nullable=True)
+    blockhash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_valid_block_height: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    confirmation_slot: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    finalized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    recovery_status: Mapped[str] = mapped_column(
+        String(32),
+        default="not_required",
+        server_default=text("'not_required'"),
+        nullable=False,
+    )
+    recovery_last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    recovery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SolanaWithdrawalAuditEvent(Base):
+    __tablename__ = "solana_withdrawal_audit_events"
+    __table_args__ = (
+        CheckConstraint(
+            "from_state IS NULL OR from_state IN ('requested', 'quoted', 'reserved', "
+            "'pending_review', 'approved', 'rejected', 'expired', 'signing_pending', "
+            "'signed', 'broadcast_pending', 'broadcast_unknown', 'submitted', "
+            "'confirmed', 'finalized', 'failed', 'recovery_required')",
+            name="ck_solana_withdrawal_audit_from_state",
+        ),
+        CheckConstraint(
+            "to_state IN ('requested', 'quoted', 'reserved', 'pending_review', "
+            "'approved', 'rejected', 'expired', 'signing_pending', 'signed', "
+            "'broadcast_pending', 'broadcast_unknown', 'submitted', 'confirmed', "
+            "'finalized', 'failed', 'recovery_required')",
+            name="ck_solana_withdrawal_audit_to_state",
+        ),
+        CheckConstraint(
+            "length(trim(actor)) > 0 AND length(trim(event_key)) > 0",
+            name="ck_solana_withdrawal_audit_identity",
+        ),
+        ForeignKeyConstraint(
+            ["intent_id"],
+            ["solana_withdrawal_intents.id"],
+            name="fk_solana_withdrawal_audit_intent",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "intent_id",
+            "event_key",
+            name="uq_solana_withdrawal_audit_event_key",
+        ),
+        Index(
+            "ix_solana_withdrawal_audit_intent_created",
+            "intent_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    intent_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    from_state: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    to_state: Mapped[str] = mapped_column(String(24), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    details: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
         nullable=False,
     )
 

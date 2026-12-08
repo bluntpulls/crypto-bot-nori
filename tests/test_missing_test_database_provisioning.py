@@ -48,11 +48,18 @@ def test_targets_are_separate_and_use_fixture_required_revisions() -> None:
         "operations_test_nori_r2",
     )
     assert tuple(target.revision for target in provisioner.TARGETS) == (
-        base.TARGET_REVISION,
-        base.TARGET_REVISION,
+        provisioner.LATEST_REVISION,
+        provisioner.LATEST_REVISION,
         provisioner.WITHDRAWAL_TEST_REVISION,
-        base.TARGET_REVISION,
-        base.TARGET_REVISION,
+        provisioner.BASELINE_REVISION,
+        provisioner.OPERATIONS_TEST_REVISION,
+    )
+    assert tuple(target.upgrade_from for target in provisioner.TARGETS) == (
+        provisioner.BASELINE_REVISION,
+        provisioner.BASELINE_REVISION,
+        provisioner.LEGACY_WITHDRAWAL_REVISION,
+        None,
+        provisioner.BASELINE_REVISION,
     )
     assert (
         provisioner.TARGETS[2].upgrade_from
@@ -226,3 +233,24 @@ async def test_server_guard_rejects_stage13_directory_before_provisioning(
 
     with pytest.raises(RuntimeError, match="isolated test cluster"):
         await provisioner._validate_server(Connection())
+
+
+@pytest.mark.asyncio
+async def test_database_verifier_rejects_objects_owned_outside_test_runner() -> None:
+    class Connection:
+        async def fetchrow(self, _query: str, role: str) -> dict[str, str]:
+            assert role == base.RUNNER_ROLE
+            return {
+                "description": (
+                    "relation solana_withdrawal_audit_events owned by nori_ci_admin"
+                )
+            }
+
+    with pytest.raises(
+        RuntimeError,
+        match="stage25_ledger_test: relation solana_withdrawal_audit_events",
+    ):
+        await base._verify_runner_owned_objects(
+            Connection(),
+            "stage25_ledger_test",
+        )

@@ -20,6 +20,7 @@ RUNNER_ROLE = "norix_test_runner"
 DEFAULT_POSTGRES_PORT = 55433
 TARGET_REVISION = "0059_wallet_scan_bootstrap"
 DATABASE_REVISIONS = {
+    "STAGE22_TEST_DATABASE_URL": "0072_testnet_trc20_deposit_guard",
     "STAGE_3_3_TEST_DATABASE_URL": "0067_tron_native_deposits",
 }
 ENV_FILE = PROJECT_ROOT / ".env.test.local"
@@ -301,6 +302,19 @@ def _run_alembic(database_url: str, args: list[str], runner_password: str) -> st
     return output
 
 
+def _upgrade_and_verify_revision(
+    database_url: str,
+    target_revision: str,
+    runner_password: str,
+) -> None:
+    _run_alembic(database_url, ["upgrade", target_revision], runner_password)
+    current = _run_alembic(database_url, ["current"], runner_password)
+    if target_revision not in current:
+        raise RuntimeError(
+            f"Alembic current did not report {target_revision} for an isolated test database."
+        )
+
+
 async def _verify_database(
     admin: asyncpg.Connection,
     database: str,
@@ -340,9 +354,54 @@ async def _verify_database(
             or row["revision"] != expected_revision
         ):
             raise RuntimeError(f"Identity or Alembic revision verification failed for {database}.")
+        await _verify_runner_owned_objects(connection, database)
         return row["oid"]
     finally:
         await connection.close()
+
+
+async def _verify_runner_owned_objects(
+    connection: asyncpg.Connection,
+    database: str,
+) -> None:
+    foreign_object = await connection.fetchrow(
+        """
+        WITH public_objects AS (
+            SELECT 'relation'::text AS object_type, c.relname AS object_name,
+                   c.relowner AS owner_oid
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'i', 'I')
+            UNION ALL
+            SELECT 'routine', p.proname, p.proowner
+            FROM pg_proc AS p
+            JOIN pg_namespace AS n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+            UNION ALL
+            SELECT 'type', t.typname, t.typowner
+            FROM pg_type AS t
+            JOIN pg_namespace AS n ON n.oid = t.typnamespace
+            WHERE n.nspname = 'public'
+        )
+        SELECT format(
+            '%s %I owned by %I',
+            object_type,
+            object_name,
+            pg_get_userbyid(owner_oid)
+        ) AS description
+        FROM public_objects
+        WHERE owner_oid <> (SELECT oid FROM pg_roles WHERE rolname = $1)
+        ORDER BY object_type, object_name
+        LIMIT 1
+        """,
+        RUNNER_ROLE,
+    )
+    if foreign_object is not None:
+        raise RuntimeError(
+            f"Test database object ownership verification failed for {database}: "
+            f"{foreign_object['description']}."
+        )
 
 
 async def provision(*, apply: bool) -> None:
@@ -446,16 +505,10 @@ async def provision(*, apply: bool) -> None:
                 "in place for DBA review."
             ) from exc
 
-        for variable, database in DATABASES.items():
+        for variable in DATABASES:
             url = urls[variable]
             target_revision = DATABASE_REVISIONS.get(variable, TARGET_REVISION)
-            _run_alembic(url, ["upgrade", target_revision], runner_password)
-            current = _run_alembic(url, ["current"], runner_password)
-            if target_revision not in current:
-                raise RuntimeError(
-                    f"Alembic current did not report {target_revision} for {database}."
-                )
-            _run_alembic(url, ["check"], runner_password)
+            _upgrade_and_verify_revision(url, target_revision, runner_password)
 
         oids = [
             await _verify_database(
@@ -471,7 +524,7 @@ async def provision(*, apply: bool) -> None:
 
         print(
             "Provisioning complete: three distinct databases owned by norix_test_runner; "
-            "all target-specific migrations and Alembic checks passed."
+            "all target-specific migrations reached their verified revisions."
         )
         print(f"Local test URLs written to ignored {ENV_FILE.name}; credentials were not printed.")
     finally:

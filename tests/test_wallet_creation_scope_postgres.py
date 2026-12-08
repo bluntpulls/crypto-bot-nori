@@ -91,10 +91,10 @@ async def postgres_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]
             )
             if owner != "norix_test_runner":
                 raise AssertionError("Stage22 test database owner is not norix_test_runner")
-            if revision != "0059_wallet_scan_bootstrap":
+            if revision != "0072_testnet_trc20_deposit_guard":
                 raise AssertionError(
                     "Expected PostgreSQL at revision "
-                    f"0059_wallet_scan_bootstrap, got {revision!r}"
+                    f"0072_testnet_trc20_deposit_guard, got {revision!r}"
                 )
         yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     finally:
