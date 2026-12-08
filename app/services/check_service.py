@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from app.core import financial_execution
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.mainnet_networks import is_solana_mainnet_network
 from app.database.enums import CheckStatus, TxStatus, UserStatus
 from app.database.models import (
     FinancialOperation,
@@ -283,7 +284,11 @@ class CheckService:
         token = await self.networks.get_token(network.id, symbol)
         if token is None:
             raise ValueError("Актив не найден")
-        if not is_supported_customer_usdt(network, token, self.settings):
+        if is_solana_mainnet_network(network) and not is_supported_customer_usdt(
+            network,
+            token,
+            self.settings,
+        ):
             raise ValueError("Доступны только настроенные маршруты USDT")
         try:
             self.wallets.validate_financial_wallet(wallet, user_id=user.id)

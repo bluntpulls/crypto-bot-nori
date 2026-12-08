@@ -4068,7 +4068,9 @@ class FinancialLedgerService:
         if not is_solana and evm_mainnet_identity(network_key) is None:
             raise FinancialLedgerConflict("Unsupported Mainnet network")
         financial_execution.assert_financial_execution_allowed(
-            "Mainnet deposit ledger credit"
+            "Solana Mainnet deposit ledger credit"
+            if is_solana
+            else "EVM Mainnet deposit ledger credit"
         )
         async with self.session.begin_nested():
             await self._require_read_committed()

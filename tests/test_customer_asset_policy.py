@@ -7,7 +7,10 @@ import pytest
 
 from app.bot.keyboards.menus import collect_check_assets
 from app.core.config import Settings
-from app.core.mainnet_asset_identity import ETHEREUM_MAINNET_USDT_CONTRACT
+from app.core.mainnet_asset_identity import (
+    ETHEREUM_MAINNET_USDT_CONTRACT,
+    SOLANA_MAINNET_USDT_MINT,
+)
 from app.database.enums import AssetKind, UserStatus
 from app.services.check_service import CheckService
 from app.services.customer_asset_policy import (
@@ -133,18 +136,31 @@ def test_mainnet_customer_policy_requires_a_production_ready_route() -> None:
 
 
 def test_wallet_selection_hides_mainnet_routes_until_production_ready() -> None:
-    contract = ETHEREUM_MAINNET_USDT_CONTRACT
     settings = Settings(
         _env_file=None,
         TELEGRAM_BOT_TOKEN="123456789:test",
         NETWORK_MODE="mainnet",
-        ETHEREUM_MAINNET_RPC_URL="https://rpc.example",
-        ETHEREUM_MAINNET_USDT_CONTRACT=contract,
+        SOLANA_MAINNET_RPC_URL="https://rpc.example",
+        SOLANA_MAINNET_USDT_MINT=SOLANA_MAINNET_USDT_MINT,
+        SOLANA_MAINNET_USDT_DECIMALS=6,
     )
-    network = _network(testnet=False, key="ethereum_mainnet")
-    network.tokens = [
-        _token("USDT", AssetKind.ERC20, contract=contract),
-    ]
+    network = SimpleNamespace(
+        id=1,
+        key="solana_mainnet",
+        name="Solana Mainnet",
+        network_family="solana",
+        chain_id=101,
+        native_symbol="SOL",
+        is_testnet=False,
+        is_active=True,
+        tokens=[
+            _token(
+                "USDT",
+                AssetKind.SPL,
+                contract=SOLANA_MAINNET_USDT_MINT,
+            ),
+        ],
+    )
 
     class Adapter:
         @staticmethod
@@ -192,64 +208,34 @@ def test_telegram_check_choices_include_only_the_approved_usdt_route() -> None:
 
 
 @pytest.mark.asyncio
-async def test_transfer_quote_rejects_non_usdt_before_creating_a_quote() -> None:
-    service = object.__new__(TransferQuoteService)
-    service.prices = object()
-    service.transactions = object()
-    service.settings = SimpleNamespace(is_testnet=True)
-    user = SimpleNamespace(id=1, status=UserStatus.ACTIVE)
-    wallet = SimpleNamespace(id=2)
-    network = _network()
-    token = _token("USDC", AssetKind.ERC20, contract="0x" + "2" * 40)
-
-    async def get_owned(_wallet_id: int, _user_id: int) -> SimpleNamespace:
-        return wallet
-
-    async def get_network(_network_key: str) -> SimpleNamespace:
-        return network
-
-    async def get_token(_network_id: int, _symbol: str) -> SimpleNamespace:
-        return token
-
-    service.wallets = SimpleNamespace(
-        get_owned=get_owned,
-    )
-    service.wallet_service = SimpleNamespace(
-        validate_financial_wallet=lambda _wallet, *, user_id: wallet,
-    )
-    service.networks = SimpleNamespace(
-        get_by_key=get_network,
-        get_token=get_token,
-    )
-
-    with pytest.raises(ValueError, match="Only configured USDT routes"):
-        await service.create_quote(
-            user=user,
-            wallet_id=wallet.id,
-            operation_type="withdrawal",
-            network_key=network.key,
-            symbol="USDC",
-            amount=Decimal("100"),
-            recipient_address="0x" + "3" * 40,
-        )
-
-
-@pytest.mark.asyncio
 async def test_transfer_quote_rejects_disabled_mainnet_usdt_route() -> None:
-    contract = ETHEREUM_MAINNET_USDT_CONTRACT
     service = object.__new__(TransferQuoteService)
     service.prices = object()
     service.transactions = object()
-    service.settings = SimpleNamespace(
-        is_testnet=False,
-        ethereum_mainnet_usdt_contract=contract,
-        solana_mainnet_usdt_mint=None,
-        solana_mainnet_usdt_decimals=None,
+    service.settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+        SOLANA_MAINNET_RPC_URL="https://rpc.example",
+        SOLANA_MAINNET_USDT_MINT=SOLANA_MAINNET_USDT_MINT,
+        SOLANA_MAINNET_USDT_DECIMALS=6,
     )
     user = SimpleNamespace(id=1, status=UserStatus.ACTIVE)
     wallet = SimpleNamespace(id=2)
-    network = _network(testnet=False, key="ethereum_mainnet")
-    token = _token("USDT", AssetKind.ERC20, contract=contract)
+    network = SimpleNamespace(
+        id=1,
+        key="solana_mainnet",
+        network_family="solana",
+        chain_id=101,
+        native_symbol="SOL",
+        is_testnet=False,
+        is_active=True,
+    )
+    token = _token(
+        "USDT",
+        AssetKind.SPL,
+        contract=SOLANA_MAINNET_USDT_MINT,
+    )
 
     async def get_owned(_wallet_id: int, _user_id: int) -> SimpleNamespace:
         return wallet
@@ -277,12 +263,12 @@ async def test_transfer_quote_rejects_disabled_mainnet_usdt_route() -> None:
             network_key=network.key,
             symbol="USDT",
             amount=Decimal("100"),
-            recipient_address="0x" + "3" * 40,
+            recipient_address="So11111111111111111111111111111111111111112",
         )
 
 
 @pytest.mark.asyncio
-async def test_payment_check_rejects_non_usdt_before_reserving_customer_funds(
+async def test_payment_check_rejects_unready_solana_mainnet_usdt_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -290,9 +276,27 @@ async def test_payment_check_rejects_non_usdt_before_reserving_customer_funds(
         lambda _operation: None,
     )
     service = object.__new__(CheckService)
-    service.settings = SimpleNamespace(is_testnet=True)
-    network = _network()
-    token = _token("USDC", AssetKind.ERC20, contract="0x" + "2" * 40)
+    service.settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+        SOLANA_MAINNET_USDT_MINT=SOLANA_MAINNET_USDT_MINT,
+        SOLANA_MAINNET_USDT_DECIMALS=6,
+    )
+    network = SimpleNamespace(
+        id=1,
+        key="solana_mainnet",
+        network_family="solana",
+        chain_id=101,
+        native_symbol="SOL",
+        is_testnet=False,
+        is_active=True,
+    )
+    token = _token(
+        "USDT",
+        AssetKind.SPL,
+        contract=SOLANA_MAINNET_USDT_MINT,
+    )
 
     async def get_network(_network_key: str) -> SimpleNamespace:
         return network
@@ -310,6 +314,6 @@ async def test_payment_check_rejects_non_usdt_before_reserving_customer_funds(
             user=SimpleNamespace(id=1),
             wallet=SimpleNamespace(id=2),
             network_key=network.key,
-            symbol="USDC",
+            symbol="USDT",
             amount=Decimal("1"),
         )

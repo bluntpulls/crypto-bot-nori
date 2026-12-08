@@ -138,6 +138,7 @@ jobs:
             tests/test_ethereum_withdrawal_recovery_postgres.py \
             tests/test_evm_mainnet_networks.py \
             tests/test_financial_ledger_service.py \
+            tests/test_infrastructure.py \
             tests/test_isolated_test_database_provisioning.py \
             tests/test_missing_test_database_provisioning.py \
             tests/test_mainnet_asset_registry.py \

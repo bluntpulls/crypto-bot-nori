@@ -284,7 +284,11 @@ class TransferQuoteService:
         token = await self.networks.get_token(network.id, symbol.upper())
         if token is None:
             raise ValueError("Unknown asset for this network")
-        if not is_supported_customer_usdt(network, token, self.settings):
+        if is_solana_mainnet_network(network) and not is_supported_customer_usdt(
+            network,
+            token,
+            self.settings,
+        ):
             raise ValueError("Only configured USDT routes are available to customers")
         WalletService.validate_wallet_route(
             wallet,

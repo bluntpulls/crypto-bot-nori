@@ -11,6 +11,7 @@ from app.api.main import app
 from app.blockchain.adapters.evm import EvmAdapter
 from app.blockchain.adapters.solana import SolanaAdapter
 from app.blockchain.adapters.tron import TronAdapter
+from app.core import financial_execution
 from app.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,9 +174,17 @@ def test_shasta_rpc_accepts_only_official_https_endpoint() -> None:
             )
 
 
-def test_mainnet_mode_is_rejected() -> None:
-    with pytest.raises(ValueError, match="NETWORK_MODE=testnet"):
-        Settings(TELEGRAM_BOT_TOKEN="123456789:test", NETWORK_MODE="mainnet")
+def test_mainnet_mode_is_read_only_and_financial_execution_remains_disabled() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+    )
+
+    assert not settings.is_testnet
+    assert financial_execution.FINANCIAL_EXECUTION_ENABLED is False
+    with pytest.raises(financial_execution.FinancialExecutionDisabledError):
+        financial_execution.assert_financial_execution_allowed("Mainnet test")
 
 
 @pytest.mark.parametrize(
@@ -243,16 +252,24 @@ def test_mainnet_rpc_environment_setting_is_ignored_and_cannot_be_used(
         ).rpc_for("solana")
 
 
-def test_mainnet_configuration_is_never_enabled() -> None:
-    with pytest.raises(ValueError, match="NETWORK_MODE=testnet"):
+def test_mainnet_configuration_cannot_enable_financial_execution() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+        TESTNET_FINANCIAL_EXECUTION_ENABLED=False,
+    )
+
+    assert not settings.is_testnet
+    assert financial_execution.FINANCIAL_EXECUTION_ENABLED is False
+    with pytest.raises(financial_execution.FinancialExecutionDisabledError):
+        financial_execution.assert_financial_execution_allowed("Mainnet test")
+    with pytest.raises(ValueError, match="cannot be enabled in Mainnet mode"):
         Settings(
+            _env_file=None,
             TELEGRAM_BOT_TOKEN="123456789:test",
             NETWORK_MODE="mainnet",
-            DATABASE_URL="postgresql+asyncpg://app:secret@localhost:5432/wallet_bot",
-            REDIS_URL="redis://:secret@localhost:6379/0",
-            INTERNAL_API_TOKEN="i" * 32,
-            OPERATOR_API_TOKEN="o" * 32,
-            OPERATOR_PANEL_TOKEN="p" * 32,
+            TESTNET_FINANCIAL_EXECUTION_ENABLED=True,
         )
 
 

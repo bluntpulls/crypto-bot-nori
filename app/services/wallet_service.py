@@ -17,6 +17,7 @@ from app.core.logging import get_logger
 from app.core.mainnet_networks import (
     evm_mainnet_identity,
     is_evm_mainnet_network,
+    is_solana_mainnet_network,
 )
 from app.core.security import KeyVault
 from app.core.tron_mainnet import (
@@ -30,6 +31,7 @@ from app.services.customer_asset_policy import is_supported_customer_usdt
 from app.services.mainnet_asset_registry import (
     asset_route_for,
     asset_route_identity_matches,
+    asset_route_matches,
 )
 from app.services.tron_wallet import (
     generate_tron_keypair,
@@ -49,6 +51,7 @@ def available_wallet_routes(
     routes = []
     for network in networks:
         tron_mainnet = network.key == TRON_MAINNET_NETWORK_KEY
+        solana_mainnet = is_solana_mainnet_network(network)
         if (
             not network.is_active
             or network.is_testnet != settings.is_testnet
@@ -72,11 +75,20 @@ def available_wallet_routes(
             continue
         try:
             mainnet_identity = evm_mainnet_identity(network.key)
+            rpc_url = ""
             if mainnet_identity is not None:
                 if not is_evm_mainnet_network(network):
                     continue
                 rpc_urls = settings.mainnet_rpc_urls_for(mainnet_identity[0])
                 if not rpc_urls:
+                    continue
+                adapter = adapters.get(
+                    network.key,
+                    network.chain_id,
+                    network.native_symbol,
+                )
+            elif solana_mainnet:
+                if not settings.mainnet_rpc_urls_for("solana"):
                     continue
                 adapter = adapters.get(
                     network.key,
@@ -108,6 +120,7 @@ def available_wallet_routes(
         elif (
             (
                 mainnet_identity is None
+                and not solana_mainnet
                 and not rpc_url
             )
             or not callable(getattr(adapter, "get_balance", None))
@@ -116,7 +129,13 @@ def available_wallet_routes(
         ):
             continue
         for token in network.tokens:
-            if not is_supported_customer_usdt(network, token, settings):
+            if not token.is_active or token.decimals <= 0:
+                continue
+            if solana_mainnet and not is_supported_customer_usdt(
+                network,
+                token,
+                settings,
+            ):
                 continue
             if token.kind == AssetKind.NATIVE:
                 if (
@@ -147,6 +166,17 @@ def available_wallet_routes(
                     adapter.validate_address(token.contract_address)
                 except ValueError:
                     continue
+            elif token.kind == AssetKind.SPL:
+                if (
+                    not solana_mainnet
+                    or not token.contract_address
+                    or not callable(getattr(adapter, "get_token_balance", None))
+                ):
+                    continue
+                try:
+                    adapter.validate_address(token.contract_address)
+                except ValueError:
+                    continue
             else:
                 continue
             if mainnet_identity is not None:
@@ -169,6 +199,19 @@ def available_wallet_routes(
                     settings,
                 )
                 if not asset_route_identity_matches(
+                    asset_route,
+                    kind=token.kind,
+                    contract_address=token.contract_address,
+                    decimals=token.decimals,
+                ):
+                    continue
+            elif solana_mainnet:
+                asset_route = asset_route_for(
+                    network.key,
+                    token.symbol,
+                    settings,
+                )
+                if not asset_route_matches(
                     asset_route,
                     kind=token.kind,
                     contract_address=token.contract_address,
