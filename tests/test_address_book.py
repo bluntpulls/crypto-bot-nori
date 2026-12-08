@@ -52,25 +52,10 @@ async def test_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision not in {
-            "0046_saved_recipients",
-            "0051_schema_drift_alignment",
-            "0052_fee_payout_policy_alignment",
-            "0053_scoped_wallet_creation",
-            "0054_hash_check_passwords",
-            "0055_bind_quote_wallet",
-            "0056_testnet_deposit_ledger",
-            "0057_testnet_deposit_guard",
-            "0059_wallet_scan_bootstrap",
-        }:
+        if revision != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected migration 0046_saved_recipients or "
-                "0051_schema_drift_alignment or "
-                "0052_fee_payout_policy_alignment or "
-                "0053_scoped_wallet_creation or "
-                "0054_hash_check_passwords or "
-                "0055_bind_quote_wallet, 0056_testnet_deposit_ledger, or "
-                f"0059_wallet_scan_bootstrap, found {revision!r}"
+                "Expected migration 0074_withdrawal_pin_security, "
+                f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     yield sessions

@@ -278,6 +278,20 @@ jobs:
               return 1
             fi
           }
+          verify_withdrawal_pin_schema() {
+            local database="$1"
+            local pin_columns
+            pin_columns="$(
+              PGPASSWORD="$runner_password" psql --no-psqlrc \
+                --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+                --dbname="$database" --tuples-only --no-align \
+                --command="SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name IN ('withdrawal_pin_hash', 'withdrawal_pin_failed_attempts', 'withdrawal_pin_locked_until', 'withdrawal_pin_updated_at')"
+            )"
+            if [[ "$pin_columns" != "4" ]]; then
+              echo "$database is missing withdrawal PIN columns (found $pin_columns of 4)." >&2
+              return 1
+            fi
+          }
 
           migrate_database nori_ci_template_0036 0036_treasury_tron_guard
           clone_database nori_ci_template_0036 stage26_test_ci
@@ -312,12 +326,20 @@ jobs:
           clone_database nori_ci_template_0059 stage28_fee_test
           clone_database nori_ci_template_0059 stage263_test_ci
 
-          for database in stage22_test stage25_ledger_test stage28_fee_test; do
+          for database in \
+            stage21_test_nori_r2 \
+            stage22_test \
+            stage23_test_nori_r2 \
+            stage25_ledger_test \
+            stage28_fee_test \
+            stage33_test_nori_r2 \
+            stage352_test_nori_r2; do
             echo "Upgrading $database to 0074_withdrawal_pin_security"
             database_url="$(runner_url "$database")"
             run_alembic "$database_url" upgrade 0074_withdrawal_pin_security
             run_alembic "$database_url" current
             run_alembic "$database_url" check
+            verify_withdrawal_pin_schema "$database"
           done
 
           operations_test_url="$(runner_url operations_test_nori_r2)"
@@ -328,6 +350,7 @@ jobs:
           clean_url="$(runner_url nori_ci_clean_upgrade)"
           run_alembic "$clean_url" current
           run_alembic "$clean_url" check
+          verify_withdrawal_pin_schema nori_ci_clean_upgrade
           migrate_database nori_ci_migration_0072 0072_testnet_trc20_deposit_guard
           migration_0072_url="$(runner_url nori_ci_migration_0072)"
           run_alembic "$migration_0072_url" current
@@ -347,6 +370,7 @@ jobs:
           run_alembic "$migration_0072_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" check
+          verify_withdrawal_pin_schema nori_ci_migration_0072
           ethereum_identity="$(
             PGPASSWORD="$runner_password" psql --no-psqlrc \
               --host=127.0.0.1 --port=55433 --username=norix_test_runner \
@@ -364,6 +388,7 @@ jobs:
           run_alembic "$migration_0072_url" upgrade 0074_withdrawal_pin_security
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" check
+          verify_withdrawal_pin_schema nori_ci_migration_0072
           ethereum_identity="$(
             PGPASSWORD="$runner_password" psql --no-psqlrc \
               --host=127.0.0.1 --port=55433 --username=norix_test_runner \

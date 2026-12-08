@@ -26,7 +26,7 @@ class TestDatabaseTarget:
 
 BASELINE_REVISION = base.TARGET_REVISION
 LATEST_REVISION = "0074_withdrawal_pin_security"
-WITHDRAWAL_TEST_REVISION = "0067_tron_native_deposits"
+WITHDRAWAL_TEST_REVISION = LATEST_REVISION
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
 OPERATIONS_TEST_REVISION = "0067_tron_native_deposits"
 TARGETS = (
@@ -51,7 +51,8 @@ TARGETS = (
     TestDatabaseTarget(
         "STAGE21_TEST_DATABASE_URL",
         "stage21_test_nori_r2",
-        BASELINE_REVISION,
+        LATEST_REVISION,
+        upgrade_from=BASELINE_REVISION,
     ),
     TestDatabaseTarget(
         "OPS_TEST_DATABASE_URL",

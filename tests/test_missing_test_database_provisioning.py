@@ -51,14 +51,14 @@ def test_targets_are_separate_and_use_fixture_required_revisions() -> None:
         provisioner.LATEST_REVISION,
         provisioner.LATEST_REVISION,
         provisioner.WITHDRAWAL_TEST_REVISION,
-        provisioner.BASELINE_REVISION,
+        provisioner.LATEST_REVISION,
         provisioner.OPERATIONS_TEST_REVISION,
     )
     assert tuple(target.upgrade_from for target in provisioner.TARGETS) == (
         provisioner.BASELINE_REVISION,
         provisioner.BASELINE_REVISION,
         provisioner.LEGACY_WITHDRAWAL_REVISION,
-        None,
+        provisioner.BASELINE_REVISION,
         provisioner.BASELINE_REVISION,
     )
     assert (

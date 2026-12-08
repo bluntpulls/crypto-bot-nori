@@ -102,9 +102,9 @@ async def withdrawal_sessions(
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0067_tron_native_deposits":
+        if revision != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected schema 0067_tron_native_deposits, "
+                "Expected schema 0074_withdrawal_pin_security, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

@@ -78,9 +78,9 @@ async def worker_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage33 test database owner is not norix_test_runner")
-        if revision != "0067_tron_native_deposits":
+        if revision != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected schema 0067_tron_native_deposits, "
+                "Expected schema 0074_withdrawal_pin_security, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

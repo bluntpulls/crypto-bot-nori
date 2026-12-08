@@ -318,7 +318,7 @@ python scripts/provision_isolated_test_databases.py --apply
 ```
 
 The script refuses to alter any pre-existing target database, creates only when all required
-names are free, migrates new databases through `0059_wallet_scan_bootstrap`, verifies ownership,
+names are free, migrates new databases to their configured fixture revisions, verifies ownership,
 revision and distinct database identities, and runs `alembic check`. It writes the resulting
 test URLs to the ignored `.env.test.local` without printing credentials. PostgreSQL test
 fixtures independently require the exact database name, loopback port, and runner role.

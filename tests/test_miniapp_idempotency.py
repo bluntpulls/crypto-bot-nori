@@ -91,25 +91,9 @@ async def test_sessions(monkeypatch: pytest.MonkeyPatch):
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version not in {
-            "0045_telegram_user_access",
-            "0046_saved_recipients",
-            "0051_schema_drift_alignment",
-            "0052_fee_payout_policy_alignment",
-            "0053_scoped_wallet_creation",
-            "0054_hash_check_passwords",
-            "0055_bind_quote_wallet",
-            "0056_testnet_deposit_ledger",
-            "0057_testnet_deposit_guard",
-            "0059_wallet_scan_bootstrap",
-        }:
+        if version != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected migration 0045_telegram_user_access, "
-                "0046_saved_recipients, 0051_schema_drift_alignment, or "
-                "0052_fee_payout_policy_alignment, or "
-                "0053_scoped_wallet_creation, 0054_hash_check_passwords, or "
-                "0055_bind_quote_wallet, 0056_testnet_deposit_ledger, or "
-                "0059_wallet_scan_bootstrap, "
+                "Expected migration 0074_withdrawal_pin_security, "
                 f"found {version!r}"
             )
 

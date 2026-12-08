@@ -86,9 +86,9 @@ async def test_sessions(settings: Settings) -> AsyncIterator[async_sessionmaker[
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage23 test database owner is not norix_test_runner")
-        if version != "0059_wallet_scan_bootstrap":
+        if version != "0074_withdrawal_pin_security":
             pytest.fail(
-                "Expected migration 0059_wallet_scan_bootstrap, "
+                "Expected migration 0074_withdrawal_pin_security, "
                 f"found {version!r}"
             )
 
