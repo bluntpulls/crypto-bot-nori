@@ -1402,9 +1402,9 @@ async def _show_reviewed_withdrawal_result(
 @router.callback_query(F.data.startswith("quote:confirm-withdrawal:"))
 async def confirm_tron_withdrawal(
     callback: CallbackQuery,
-    state: FSMContext,
     session: AsyncSession,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
     from uuid import UUID
 
@@ -1425,6 +1425,12 @@ async def confirm_tron_withdrawal(
         )
         return
 
+    if state is None:
+        await callback.answer(
+            "PIN-подтверждение недоступно в этом интерфейсе.",
+            show_alert=True,
+        )
+        return
     await state.set_state(SendStates.entering_withdrawal_pin)
     await state.update_data(withdrawal_quote_id=str(quote_id), pin_setup_required=False)
     await callback.answer()

@@ -446,11 +446,16 @@ async def test_legacy_telegram_confirm_callback_never_executes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_telegram_withdrawal_confirmation_uses_authenticated_user_and_shared_service(
+async def test_telegram_withdrawal_confirmation_requires_pin_and_shared_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     quote_id = uuid4()
-    user = SimpleNamespace(id=12)
+    user = SimpleNamespace(
+        id=12,
+        withdrawal_pin_hash="stored-pin-hash",
+        withdrawal_pin_failed_attempts=0,
+        withdrawal_pin_locked_until=None,
+    )
     captured: dict = {}
 
     class Repo:
@@ -480,18 +485,87 @@ async def test_telegram_withdrawal_confirmation_uses_authenticated_user_and_shar
         data=f"quote:confirm-withdrawal:{quote_id}",
         from_user=SimpleNamespace(id=300),
         answer=AsyncMock(),
+        message=SimpleNamespace(answer=AsyncMock()),
     )
+    state = AsyncMock()
+    state.set_state = AsyncMock()
+    state.update_data = AsyncMock()
+    state.clear = AsyncMock()
+    state.get_data = AsyncMock(return_value={"withdrawal_quote_id": str(quote_id)})
 
     await send.confirm_tron_withdrawal(
         callback,
         MagicMock(),
         Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
+        state,
+    )
+
+    assert captured == {}
+    callback.answer.assert_awaited_once()
+    callback.message.answer.assert_awaited_once_with(
+        "Введите PIN для подтверждения вывода."
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_withdrawal_pin_handler_uses_shared_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quote_id = uuid4()
+    user = SimpleNamespace(
+        id=12,
+        withdrawal_pin_hash="stored-pin-hash",
+        withdrawal_pin_failed_attempts=0,
+        withdrawal_pin_locked_until=None,
+    )
+    captured: dict = {}
+
+    class Repo:
+        def __init__(self, _session) -> None:
+            pass
+
+        async def get_by_telegram_id(self, _telegram_id):
+            return user
+
+    class WithdrawalService:
+        def __init__(self, _session, **_kwargs) -> None:
+            pass
+
+        async def confirm(self, **kwargs):
+            captured.update(kwargs)
+            from app.core.financial_execution import FinancialExecutionDisabledError
+
+            raise FinancialExecutionDisabledError("disabled")
+
+    monkeypatch.setattr(send, "UserRepository", Repo)
+    monkeypatch.setattr(
+        "app.services.tron_withdrawal.TronWithdrawalIntentService",
+        WithdrawalService,
+    )
+    monkeypatch.setattr(
+        "app.services.withdrawal_pin_service.WithdrawalPinService.verify_pin",
+        AsyncMock(return_value=True),
+    )
+    state = AsyncMock()
+    state.clear = AsyncMock()
+    state.get_data = AsyncMock(
+        return_value={"withdrawal_quote_id": str(quote_id)}
+    )
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=300),
+        text="123456",
+        answer=AsyncMock(),
+    )
+
+    await send.confirm_tron_withdrawal_pin(
+        message,
+        state,
+        MagicMock(),
+        Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
     )
 
     assert captured == {"quote_id": quote_id, "user_id": user.id}
-    callback.answer.assert_awaited_once()
-    assert "Средства не зарезервированы" in callback.answer.await_args.args[0]
-    assert callback.answer.await_args.kwargs["show_alert"] is True
+    message.answer.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -567,12 +641,21 @@ async def test_mini_app_withdrawal_confirmation_uses_authenticated_user_and_shar
     monkeypatch.setattr(
         "app.services.tron_withdrawal.TronWithdrawalIntentService", WithdrawalService
     )
+    monkeypatch.setattr(
+        "app.services.withdrawal_pin_service.WithdrawalPinService.verify_pin",
+        AsyncMock(return_value=True),
+    )
     result = await wallets.confirm_tron_withdrawal_quote(
         quote_id,
-        wallets.TronWithdrawalConfirmIn(confirm=True),
+        wallets.TronWithdrawalConfirmIn(confirm=True, pin="123456"),
         session=MagicMock(),
         settings=Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
-        user=user,
+        user=SimpleNamespace(
+            id=user.id,
+            withdrawal_pin_hash="stored-pin-hash",
+            withdrawal_pin_failed_attempts=0,
+            withdrawal_pin_locked_until=None,
+        ),
     )
 
     assert result == {
@@ -605,10 +688,14 @@ async def test_mini_app_withdrawal_confirmation_reports_disabled_execution(
     monkeypatch.setattr(
         "app.services.tron_withdrawal.TronWithdrawalIntentService", WithdrawalService
     )
+    monkeypatch.setattr(
+        "app.services.withdrawal_pin_service.WithdrawalPinService.verify_pin",
+        AsyncMock(return_value=True),
+    )
     with pytest.raises(HTTPException) as raised:
         await wallets.confirm_tron_withdrawal_quote(
             uuid4(),
-            wallets.TronWithdrawalConfirmIn(confirm=True),
+            wallets.TronWithdrawalConfirmIn(confirm=True, pin="123456"),
             session=MagicMock(),
             settings=Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
             user=SimpleNamespace(id=12),
