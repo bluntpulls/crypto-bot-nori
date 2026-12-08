@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from typing import Literal, Mapping
+from typing import Literal
 
 from app.blockchain.adapters.mainnet_readonly_rpc import (
     EVM_MAINNET_CHAIN_IDS,
@@ -73,7 +74,13 @@ def build_mainnet_readiness_report(
     health_by_network = rpc_health or {}
     networks = tuple(
         _network_readiness(settings, network_key, health_by_network)
-        for network_key in ("ethereum", "bsc", "polygon", "tron_mainnet", "solana")
+        for network_key in (
+            "ethereum",
+            "bsc",
+            "polygon",
+            "tron_mainnet",
+            "solana_mainnet",
+        )
     )
     return MainnetReadinessReport(
         execution_enabled=financial_execution.FINANCIAL_EXECUTION_ENABLED,
@@ -90,14 +97,15 @@ def _network_readiness(
         settings,
         network_key,
     )
-    observed_health = rpc_health.get(network_key)
+    rpc_network_key = "solana" if network_key == "solana_mainnet" else network_key
+    observed_health = rpc_health.get(network_key) or rpc_health.get(rpc_network_key)
     if not configuration_valid or provider_count == 0:
         rpc_status: RpcStatus = "unconfigured"
         identity_verified: bool | None = None
     elif observed_health is None:
         rpc_status = "not_checked"
         identity_verified = None
-    elif observed_health.network_key != network_key:
+    elif observed_health.network_key != rpc_network_key:
         rpc_status = "unavailable"
         identity_verified = False
     else:
@@ -170,13 +178,14 @@ def _configured_provider_count(
             )
         ), not secondary or primary
     try:
-        return len(settings.mainnet_rpc_urls_for(network_key)), True
+        rpc_network_key = "solana" if network_key == "solana_mainnet" else network_key
+        return len(settings.mainnet_rpc_urls_for(rpc_network_key)), True
     except ValueError:
         return 0, False
 
 
 def _expected_identity(network_key: str) -> str:
-    if network_key == "solana":
+    if network_key in {"solana", "solana_mainnet"}:
         return f"genesis_hash:{SOLANA_MAINNET_GENESIS_HASH}"
     if network_key == "tron_mainnet":
         return "network_key:tron_mainnet"

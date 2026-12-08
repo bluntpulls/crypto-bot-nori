@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, MagicMock
 import base58
 import pytest
 from solders.message import Message
+from solders.pubkey import Pubkey
 
 from app.blockchain.adapters.base import TxInfo
-from app.blockchain.adapters.solana import SolanaAdapter
+from app.blockchain.adapters.solana import TOKEN_PROGRAM, SolanaAdapter
 from app.database.enums import TxDirection, TxStatus
-from app.database.models import Transaction
 from app.services.watcher_service import WatcherService
 
 
@@ -98,6 +98,41 @@ async def test_solana_token_fee_estimate_accounts_for_destination_ata_creation()
     ]
     message = Message.from_bytes(base64.b64decode(calls[2].args[1][0]))
     assert len(message.instructions) == 2
+
+
+def test_solana_token_fee_estimate_rejects_mismatched_destination_ata_owner() -> None:
+    adapter = SolanaAdapter("https://api.devnet.solana.com")
+    owner = base58.b58encode(bytes(range(32))).decode()
+    destination = base58.b58encode(bytes(range(1, 33))).decode()
+    mint = base58.b58encode(bytes(range(2, 34))).decode()
+    adapter._rpc = AsyncMock(
+        return_value={
+            "value": {
+                "owner": str(TOKEN_PROGRAM),
+                "data": {
+                    "program": "spl-token",
+                    "parsed": {
+                        "type": "account",
+                        "info": {
+                            "owner": owner,
+                            "mint": base58.b58encode(bytes([9]) * 32).decode(),
+                            "state": "initialized",
+                        },
+                    },
+                },
+            }
+        }
+    )
+    pending = adapter._transfer_instructions(
+        owner=Pubkey.from_string(owner),
+        destination=Pubkey.from_string(destination),
+        value=Decimal("1.25"),
+        token_contract=mint,
+        token_decimals=6,
+    )
+
+    with pytest.raises(RuntimeError, match="ownership validation"):
+        pending.send(None)
 
 
 @pytest.mark.asyncio
@@ -282,7 +317,7 @@ async def test_solana_block_hash_is_normalized_to_schema_compatible_hex() -> Non
 
 
 @pytest.mark.asyncio
-async def test_solana_watcher_persists_canonical_block_hash_for_deposit() -> None:
+async def test_solana_watcher_rejects_native_deposit_in_usdt_only_wallet() -> None:
     network = SimpleNamespace(
         id=1,
         key="solana",
@@ -332,14 +367,8 @@ async def test_solana_watcher_persists_canonical_block_hash_for_deposit() -> Non
 
     await watcher._scan_address(session, address)
 
-    adapter.get_block_hash.assert_awaited_once_with(101)
-    deposit_transaction = next(
-        value
-        for value in (call.args[0] for call in session.add.call_args_list)
-        if isinstance(value, Transaction)
-    )
-    assert deposit_transaction.direction == TxDirection.DEPOSIT
-    assert deposit_transaction.block_hash == canonical_hash
+    adapter.get_native_incoming.assert_not_awaited()
+    adapter.get_block_hash.assert_not_awaited()
 
 
 @pytest.mark.asyncio

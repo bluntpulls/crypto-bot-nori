@@ -23,7 +23,10 @@ def test_watcher_deposit_query_includes_trc20_tokens() -> None:
     source = (
         Path(watcher_module.__file__).read_text(encoding="utf-8")
     )
-    assert "SupportedToken.kind.in_((AssetKind.ERC20, AssetKind.TRC20))" in source
+    assert (
+        "SupportedToken.kind.in_((AssetKind.ERC20, AssetKind.TRC20, AssetKind.SPL))"
+        in source
+    )
 
 
 class _Savepoint:

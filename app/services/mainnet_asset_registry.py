@@ -3,6 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
+from app.core.mainnet_asset_identity import (
+    SOLANA_MAINNET_USDT_DECIMALS,
+    SOLANA_MAINNET_USDT_MINT,
+)
 from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
@@ -214,11 +218,23 @@ MAINNET_ASSET_REGISTRY = (
         operational_status="disabled",
     ),
     MainnetAssetRoute(
-        network_key="solana",
+        network_key="solana_mainnet",
         symbol="SOL",
         kind="native",
         contract_or_mint=None,
         decimals=9,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="solana_mainnet",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint=SOLANA_MAINNET_USDT_MINT,
+        decimals=SOLANA_MAINNET_USDT_DECIMALS,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
         fee_policy=None,
@@ -242,19 +258,25 @@ def assets_for_network(
 
     contract_fields = {
         "ethereum": {
-            "USDT": settings.ethereum_mainnet_usdt_contract,
-            "USDC": settings.ethereum_mainnet_usdc_contract,
+            "USDT": "ethereum_mainnet_usdt_contract",
+            "USDC": "ethereum_mainnet_usdc_contract",
         },
         "bsc": {
-            "USDT": settings.bsc_mainnet_usdt_contract,
-            "USDC": settings.bsc_mainnet_usdc_contract,
+            "USDT": "bsc_mainnet_usdt_contract",
+            "USDC": "bsc_mainnet_usdc_contract",
         },
         "polygon": {
-            "USDT": settings.polygon_mainnet_usdt_contract,
-            "USDC": settings.polygon_mainnet_usdc_contract,
+            "USDT": "polygon_mainnet_usdt_contract",
+            "USDC": "polygon_mainnet_usdc_contract",
+        },
+        "solana_mainnet": {
+            "USDT": "solana_mainnet_usdt_mint",
         },
     }
-    contracts = contract_fields.get(network_key, {})
+    contracts = {
+        symbol: getattr(settings, field_name, "")
+        for symbol, field_name in contract_fields.get(network_key, {}).items()
+    }
     return tuple(
         replace(route, contract_or_mint=contracts[route.symbol] or None)
         if route.symbol in contracts and route.kind == "token"
@@ -316,8 +338,12 @@ def asset_route_identity_matches(
         return kind_value == "native" and contract_address is None
     return (
         route.kind == "token"
-        and kind_value in {"erc20", "trc20"}
+        and kind_value in {"erc20", "trc20", "spl"}
         and bool(route.contract_or_mint)
         and bool(contract_address)
-        and route.contract_or_mint.lower() == contract_address.lower()
+        and (
+            route.contract_or_mint == contract_address
+            if route.network_key == "solana_mainnet"
+            else route.contract_or_mint.lower() == contract_address.lower()
+        )
     )

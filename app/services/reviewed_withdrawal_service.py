@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.core.mainnet_networks import (
     evm_mainnet_identity,
     is_evm_mainnet_network,
+    is_solana_mainnet_network,
 )
 from app.core.tron_mainnet import (
     TRON_MAINNET_TRX_DECIMALS,
@@ -23,12 +24,13 @@ from app.core.tron_mainnet import (
     validate_mainnet_trx_asset_identity,
     validate_mainnet_usdt_asset_identity,
 )
-from app.database.enums import CheckStatus, TxStatus
+from app.database.enums import AssetKind, CheckStatus, TxStatus
 from app.database.models import (
     EthereumWithdrawalExecution,
     FinancialOperation,
     PaymentCheck,
     PaymentCheckClaim,
+    SolanaWithdrawalIntent,
     SupportedNetwork,
     SupportedToken,
     Transaction,
@@ -43,6 +45,7 @@ from app.services.financial_ledger_service import (
 )
 from app.services.mainnet_asset_registry import (
     asset_route_for,
+    asset_route_identity_matches,
     asset_route_matches,
 )
 from app.services.price_service import PriceService
@@ -77,9 +80,24 @@ class ReviewedWithdrawalService:
         if self.settings.is_testnet:
             financial_execution.assert_testnet_execution_enabled(self.settings)
         else:
-            financial_execution.assert_financial_execution_allowed(
-                "Mainnet withdrawal review request"
+            network_key = await self.session.scalar(
+                select(SupportedNetwork.key)
+                .join(TransferQuote, TransferQuote.network_id == SupportedNetwork.id)
+                .where(TransferQuote.id == quote_id)
             )
+            network = (
+                await self.session.scalar(
+                    select(SupportedNetwork).where(
+                        SupportedNetwork.key == network_key
+                    )
+                )
+                if network_key is not None
+                else None
+            )
+            if network is None or not is_solana_mainnet_network(network):
+                financial_execution.assert_financial_execution_allowed(
+                    "Mainnet withdrawal review request"
+                )
         return await self.ledger.reserve_reviewed_withdrawal(
             quote_id=quote_id,
             user_id=user_id,
@@ -96,7 +114,8 @@ class ReviewedWithdrawalService:
         actor: str,
         idempotency_key: str,
         reason: str | None = None,
-    ) -> Transaction | TronWithdrawalIntent:
+    ) -> Transaction | TronWithdrawalIntent | SolanaWithdrawalIntent:
+        await self._revalidate_solana_quote(quote_id)
         operation, quote = await self._record_decision(
             quote_id=quote_id,
             action="approved",
@@ -135,7 +154,82 @@ class ReviewedWithdrawalService:
             ).broadcast(intent_id=intent.id)
             await self.session.refresh(intent)
             return intent
+        if network is not None and is_solana_mainnet_network(network):
+            intent = await self.session.scalar(
+                select(SolanaWithdrawalIntent).where(
+                    SolanaWithdrawalIntent.quote_id == quote.id
+                )
+            )
+            if intent is None:
+                raise FinancialLedgerConflict(
+                    "Solana withdrawal review has no durable intent"
+                )
+            return intent
         return await self._execute_approved(operation, quote)
+
+    async def _revalidate_solana_quote(self, quote_id: UUID) -> None:
+        quote = await self.session.get(TransferQuote, quote_id)
+        if quote is None:
+            return
+        network = await self.session.get(SupportedNetwork, quote.network_id)
+        if network is None or not is_solana_mainnet_network(network):
+            return
+        intent = await self.session.scalar(
+            select(SolanaWithdrawalIntent).where(
+                SolanaWithdrawalIntent.quote_id == quote.id
+            )
+        )
+        token = await self.session.get(SupportedToken, quote.asset_token_id)
+        wallet = await self.session.get(Wallet, quote.wallet_id)
+        if (
+            intent is None
+            or token is None
+            or wallet is None
+            or quote.recipient_address is None
+            or quote.maximum_network_fee is None
+            or intent.status not in {"pending_review", "approved"}
+        ):
+            raise FinancialLedgerConflict(
+                "Solana withdrawal intent is not awaiting administrator review"
+            )
+        if intent.status == "approved":
+            return
+        db_now = await self.session.scalar(select(func.statement_timestamp()))
+        if db_now is None or quote.expires_at <= db_now:
+            raise FinancialLedgerConflict(
+                "Solana withdrawal quote expired before administrator approval"
+            )
+        try:
+            _, estimated_token, _, _, current = (
+                await self.transactions.estimate_solana_mainnet_withdrawal(
+                    wallet,
+                    token.symbol,
+                    quote.recipient_address,
+                    Decimal(str(quote.amount)),
+                )
+            )
+        except (TimeoutError, OSError, RuntimeError, ValueError) as exc:
+            raise FinancialLedgerConflict(
+                "Solana withdrawal fees could not be revalidated"
+            ) from exc
+        current_fee_lamports = int(current.estimated_fee_native.scaleb(9))
+        current_rent_lamports = int(current.rent_reserve_lamports or 0)
+        maximum_fee_lamports = int(
+            Decimal(str(quote.maximum_network_fee)).scaleb(9)
+        )
+        if (
+            estimated_token.id != token.id
+            or current.estimated_fee_native.scaleb(9)
+            != Decimal(current_fee_lamports)
+            or current_fee_lamports <= 0
+            or current_fee_lamports > maximum_fee_lamports
+            or current_rent_lamports > intent.rent_reserve_lamports
+            or current_fee_lamports + current_rent_lamports
+            > intent.required_sol_reserve_lamports
+        ):
+            raise FinancialLedgerConflict(
+                "Current Solana fee or rent exceeds the approved reservation"
+            )
 
     async def reject(
         self,
@@ -279,10 +373,16 @@ class ReviewedWithdrawalService:
                         and not network.is_testnet
                         and not self.settings.is_testnet
                     )
+                    solana_mainnet = (
+                        network is not None
+                        and is_solana_mainnet_network(network)
+                        and not self.settings.is_testnet
+                    )
                     if (
                         network is None
                         or not (
                             (network.is_active and (mainnet_evm or testnet))
+                            or (network.is_active and solana_mainnet)
                             or tron_mainnet
                         )
                     ):
@@ -427,6 +527,115 @@ class ReviewedWithdrawalService:
                             raise FinancialLedgerConflict(
                                 "TRON Mainnet withdrawal asset identity is invalid"
                             ) from exc
+                    elif solana_mainnet:
+                        from app.blockchain.adapters.solana import TOKEN_PROGRAM
+
+                        asset = await self.session.get(
+                            SupportedToken,
+                            quote.asset_token_id,
+                        )
+                        fee_token = await self.session.get(
+                            SupportedToken,
+                            quote.fee_token_id,
+                        )
+                        network_fee_token = (
+                            await self.session.get(
+                                SupportedToken,
+                                quote.network_fee_token_id,
+                            )
+                            if quote.network_fee_token_id is not None
+                            else None
+                        )
+                        intent = await self.session.scalar(
+                            select(SolanaWithdrawalIntent)
+                            .where(SolanaWithdrawalIntent.quote_id == quote.id)
+                            .with_for_update()
+                        )
+                        db_now = await self.session.scalar(
+                            select(func.statement_timestamp())
+                        )
+                        asset_route = (
+                            asset_route_for(
+                                network.key,
+                                asset.symbol,
+                                self.settings,
+                            )
+                            if asset is not None
+                            else None
+                        )
+                        network_fee_route = (
+                            asset_route_for(network.key, "SOL", self.settings)
+                            if network_fee_token is not None
+                            else None
+                        )
+                        if (
+                            asset is None
+                            or fee_token is None
+                            or network_fee_token is None
+                            or intent is None
+                            or intent.operation_id != operation.id
+                            or intent.status != "pending_review"
+                            or intent.user_id != quote.user_id
+                            or intent.wallet_id != quote.wallet_id
+                            or intent.network_id != network.id
+                            or intent.network_key != network.key
+                            or intent.chain_id != network.chain_id
+                            or intent.asset_token_id != quote.asset_token_id
+                            or intent.asset_symbol.upper() != asset.symbol.upper()
+                            or intent.asset_kind != asset.kind.value
+                            or intent.destination_address != quote.recipient_address
+                            or db_now is None
+                            or quote.expires_at <= db_now
+                            or not asset.is_active
+                            or asset.kind not in {AssetKind.NATIVE, AssetKind.SPL}
+                            or not asset_route_identity_matches(
+                                asset_route,
+                                kind=asset.kind,
+                                contract_address=asset.contract_address,
+                                decimals=asset.decimals,
+                            )
+                            or fee_token.symbol.upper() != "USDT"
+                            or fee_token.network_id != network.id
+                            or fee_token.decimals != 6
+                            or not fee_token.is_active
+                            or network_fee_token.symbol.upper() != "SOL"
+                            or network_fee_token.network_id != network.id
+                            or network_fee_token.kind != AssetKind.NATIVE
+                            or network_fee_token.decimals != 9
+                            or not network_fee_token.is_active
+                            or not asset_route_identity_matches(
+                                network_fee_route,
+                                kind=network_fee_token.kind,
+                                contract_address=network_fee_token.contract_address,
+                                decimals=network_fee_token.decimals,
+                            )
+                            or quote.maximum_network_fee is None
+                            or (
+                                asset.kind == AssetKind.SPL
+                                and (
+                                    intent.mint_address
+                                    != asset.contract_address
+                                    or intent.token_program_id != str(TOKEN_PROGRAM)
+                                    or intent.destination_token_account is None
+                                )
+                            )
+                            or (
+                                asset.kind == AssetKind.NATIVE
+                                and (
+                                    intent.mint_address is not None
+                                    or intent.token_program_id is not None
+                                    or intent.destination_token_account is not None
+                                )
+                            )
+                        ):
+                            raise FinancialLedgerConflict(
+                                "Solana Mainnet withdrawal quote is stale or inconsistent"
+                            )
+                        await self.ledger.assert_reviewed_withdrawal_reservation(
+                            operation_id=operation.id,
+                            quote_id=quote.id,
+                            allow_pending_review=True,
+                        )
                     else:
                         financial_execution.assert_testnet_execution_allowed(
                             self.settings,
@@ -446,6 +655,38 @@ class ReviewedWithdrawalService:
                 self.session.add(decision)
                 await self.session.flush()
                 network = await self.session.get(SupportedNetwork, quote.network_id)
+                if network is not None and is_solana_mainnet_network(network):
+                    intent = await self.session.scalar(
+                        select(SolanaWithdrawalIntent)
+                        .where(SolanaWithdrawalIntent.quote_id == quote.id)
+                        .with_for_update()
+                    )
+                    if intent is None or intent.operation_id != operation.id:
+                        raise FinancialLedgerConflict(
+                            "Solana withdrawal review has no matching durable intent"
+                        )
+                    if action == "approved":
+                        self.ledger._transition_solana_withdrawal(
+                            intent,
+                            to_state="approved",
+                            actor=actor,
+                            event_key=f"admin-approved:{idempotency_key}",
+                            details={
+                                "reason": reason or "",
+                                "review_decision_id": str(decision.id),
+                            },
+                        )
+                    elif action == "rejected":
+                        self.ledger._transition_solana_withdrawal(
+                            intent,
+                            to_state="rejected",
+                            actor=actor,
+                            event_key=f"admin-rejected:{idempotency_key}",
+                            details={
+                                "reason": reason or "",
+                                "review_decision_id": str(decision.id),
+                            },
+                        )
                 if (
                     network is not None
                     and network.key == "tron_mainnet"
@@ -475,6 +716,15 @@ class ReviewedWithdrawalService:
                             f"{quote.id}:{idempotency_key}:{action}".encode()
                         ).hexdigest(),
                         commit=False,
+                    )
+                elif (
+                    network is not None
+                    and is_solana_mainnet_network(network)
+                    and action == "rejected"
+                ):
+                    await self.ledger.settle_reviewed_withdrawal(
+                        quote_id=quote.id,
+                        succeeded=False,
                     )
                 elif action == "rejected":
                     await self.ledger.settle_reviewed_withdrawal(

@@ -19,6 +19,8 @@ EVM_MAINNET_CHAIN_IDS: Final = MappingProxyType(
     }
 )
 SOLANA_MAINNET_GENESIS_HASH: Final = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+SOLANA_MAINNET_NETWORK_KEY: Final = "solana_mainnet"
+SOLANA_MAINNET_CHAIN_ID: Final = 101
 
 
 def evm_mainnet_identity(network_key: str) -> tuple[str, int, str] | None:
@@ -32,5 +34,15 @@ def is_evm_mainnet_network(network: object) -> bool:
         and getattr(network, "network_family", None) == "evm"
         and getattr(network, "chain_id", None) == identity[1]
         and getattr(network, "native_symbol", "").upper() == identity[2]
+        and getattr(network, "is_testnet", True) is False
+    )
+
+
+def is_solana_mainnet_network(network: object) -> bool:
+    return (
+        getattr(network, "key", "") == SOLANA_MAINNET_NETWORK_KEY
+        and getattr(network, "network_family", None) == "solana"
+        and getattr(network, "chain_id", None) == SOLANA_MAINNET_CHAIN_ID
+        and getattr(network, "native_symbol", "").upper() == "SOL"
         and getattr(network, "is_testnet", True) is False
     )

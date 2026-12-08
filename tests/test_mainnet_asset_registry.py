@@ -3,6 +3,10 @@ from __future__ import annotations
 import pytest
 
 from app.core.config import Settings
+from app.core.mainnet_asset_identity import (
+    SOLANA_MAINNET_USDT_DECIMALS,
+    SOLANA_MAINNET_USDT_MINT,
+)
 from app.core.tron_mainnet import (
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
@@ -15,7 +19,13 @@ from app.services.mainnet_asset_registry import (
 
 def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens() -> None:
     networks = {route.network_key for route in MAINNET_ASSET_REGISTRY}
-    assert networks == {"ethereum", "bsc", "polygon", "tron_mainnet", "solana"}
+    assert networks == {
+        "ethereum",
+        "bsc",
+        "polygon",
+        "tron_mainnet",
+        "solana_mainnet",
+    }
     assert all(route.operational_status == "disabled" for route in MAINNET_ASSET_REGISTRY)
     assert all(not route.production_ready for route in MAINNET_ASSET_REGISTRY)
     assert all(route.minimum_withdrawal_base_units is None for route in MAINNET_ASSET_REGISTRY)
@@ -24,7 +34,7 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
     assert all(route.confirmation_threshold is None for route in MAINNET_ASSET_REGISTRY)
 
     token_routes = [route for route in MAINNET_ASSET_REGISTRY if route.kind == "token"]
-    assert len(token_routes) == 7
+    assert len(token_routes) == 8
     tron_usdt = next(
         route for route in token_routes if route.network_key == "tron_mainnet"
     )
@@ -54,6 +64,14 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
         for route in token_routes
         if route.network_key in {"bsc", "polygon"}
     )
+    solana_usdt = next(
+        route
+        for route in token_routes
+        if route.network_key == "solana_mainnet"
+    )
+    assert solana_usdt.symbol == "USDT"
+    assert solana_usdt.contract_or_mint == SOLANA_MAINNET_USDT_MINT
+    assert solana_usdt.decimals == SOLANA_MAINNET_USDT_DECIMALS
 
 
 def test_ethereum_token_contracts_are_explicit_and_never_auto_enabled() -> None:
@@ -117,7 +135,25 @@ def test_bsc_token_contract_configuration_rejects_non_addresses() -> None:
             BSC_MAINNET_USDT_CONTRACT="not-an-address",
         )
 
+def test_solana_spl_route_is_configured_but_never_auto_enabled() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        SOLANA_MAINNET_USDT_MINT=SOLANA_MAINNET_USDT_MINT,
+        SOLANA_MAINNET_USDT_DECIMALS=SOLANA_MAINNET_USDT_DECIMALS,
+    )
+    route = next(
+        route
+        for route in assets_for_network("solana_mainnet", settings)
+        if route.symbol == "USDT"
+    )
+
+    assert route.contract_or_mint == SOLANA_MAINNET_USDT_MINT
+    assert route.decimals == SOLANA_MAINNET_USDT_DECIMALS
+    assert route.operational_status == "disabled"
+    assert not route.production_ready
+
 
 def test_asset_lookup_does_not_expose_assets_for_an_unknown_network() -> None:
-    assert assets_for_network("solana")[0].symbol == "SOL"
+    assert assets_for_network("solana_mainnet")[0].symbol == "SOL"
     assert assets_for_network("unknown") == ()

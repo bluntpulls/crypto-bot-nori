@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
+import base58
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +22,10 @@ from app.core import financial_execution
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.mainnet_networks import (
+    SOLANA_MAINNET_NETWORK_KEY,
     evm_mainnet_identity,
     is_evm_mainnet_network,
+    is_solana_mainnet_network,
 )
 from app.core.tron_mainnet import (
     TRON_MAINNET_NATIVE_CONTRACT_MARKER,
@@ -50,6 +54,8 @@ from app.database.models import (
     FinancialPosting,
     PaymentCheck,
     PaymentCheckClaim,
+    SolanaWithdrawalAuditEvent,
+    SolanaWithdrawalIntent,
     SupportedNetwork,
     SupportedToken,
     Transaction,
@@ -69,6 +75,7 @@ from app.database.models import (
     User,
     Wallet,
     WalletAddress,
+    WithdrawalReviewDecision,
 )
 from app.services.bingx_destination_approval import (
     BingxDestinationApprovalError,
@@ -77,6 +84,7 @@ from app.services.bingx_destination_approval import (
 from app.services.fee_payout_fingerprint import compute_fee_payout_intent_fingerprint
 from app.services.mainnet_asset_registry import (
     asset_route_for,
+    asset_route_identity_matches,
     asset_route_matches,
     assets_for_network,
 )
@@ -197,6 +205,82 @@ class FinancialLedgerService:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    def _transition_solana_withdrawal(
+        self,
+        intent: SolanaWithdrawalIntent,
+        *,
+        to_state: str,
+        actor: str,
+        event_key: str,
+        details: dict[str, object],
+    ) -> None:
+        allowed = {
+            "requested": {"quoted"},
+            "quoted": {"reserved", "expired", "recovery_required"},
+            "reserved": {"pending_review"},
+            "pending_review": {
+                "approved",
+                "rejected",
+                "expired",
+                "recovery_required",
+            },
+            "approved": {"signing_pending", "recovery_required"},
+            "signing_pending": {"signed", "recovery_required"},
+            "signed": {"broadcast_pending", "recovery_required"},
+            "broadcast_pending": {
+                "broadcast_unknown",
+                "submitted",
+                "recovery_required",
+            },
+            "broadcast_unknown": {
+                "submitted",
+                "confirmed",
+                "failed",
+                "recovery_required",
+            },
+            "submitted": {"confirmed", "finalized", "failed", "recovery_required"},
+            "confirmed": {"finalized", "recovery_required"},
+            "recovery_required": {
+                "broadcast_unknown",
+                "submitted",
+                "confirmed",
+                "finalized",
+                "failed",
+            },
+        }
+        from_state = intent.status
+        if to_state not in allowed.get(from_state, set()):
+            raise FinancialLedgerConflict(
+                f"Invalid Solana withdrawal transition: {from_state} -> {to_state}"
+            )
+        if not actor.strip() or not event_key.strip():
+            raise FinancialLedgerConflict(
+                "Solana withdrawal audit identity is required"
+            )
+        evidence = json.dumps(
+            {
+                "intent_id": str(intent.id),
+                "from_state": from_state,
+                "to_state": to_state,
+                "event_key": event_key,
+                "details": details,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        intent.status = to_state
+        self.session.add(
+            SolanaWithdrawalAuditEvent(
+                intent_id=intent.id,
+                from_state=from_state,
+                to_state=to_state,
+                actor=actor,
+                event_key=event_key,
+                evidence_hash=hashlib.sha256(evidence.encode()).hexdigest(),
+                details=details,
+            )
+        )
 
     async def wallet_account_balances(
         self,
@@ -629,17 +713,27 @@ class FinancialLedgerService:
             if quote is None:
                 raise LookupError("Transfer quote not found")
             network = await self.session.get(SupportedNetwork, quote.network_id)
+            solana_mainnet = (
+                network is not None
+                and is_solana_mainnet_network(network)
+                and expected_is_testnet is False
+            )
+            solana_intent: SolanaWithdrawalIntent | None = None
             if expected_is_testnet is False:
                 if (
                     network is None
-                    or not is_evm_mainnet_network(network)
+                    or not (
+                        is_evm_mainnet_network(network)
+                        or solana_mainnet
+                    )
                 ):
                     raise FinancialLedgerConflict(
-                        "Mainnet reviewed withdrawals require a supported EVM chain identity"
+                        "Mainnet reviewed withdrawal network identity is unsupported"
                     )
-                financial_execution.assert_financial_execution_allowed(
-                    "EVM Mainnet withdrawal reservation"
-                )
+                if is_evm_mainnet_network(network):
+                    financial_execution.assert_financial_execution_allowed(
+                        "EVM Mainnet withdrawal reservation"
+                    )
             else:
                 financial_execution.assert_testnet_execution_allowed(
                     execution_settings,
@@ -687,29 +781,133 @@ class FinancialLedgerService:
                 or network.is_testnet != expected_is_testnet
                 or (
                     expected_is_testnet is False
-                    and not is_evm_mainnet_network(network)
+                    and not (
+                        is_evm_mainnet_network(network)
+                        or solana_mainnet
+                    )
                 )
             ):
                 raise FinancialLedgerConflict(
                     "Quote does not target a supported withdrawal network"
                 )
             if expected_is_testnet is False:
-                network_identity = evm_mainnet_identity(network.key)
-                if network_identity is None:
-                    raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
+                if solana_mainnet:
+                    solana_intent = await self.session.scalar(
+                        select(SolanaWithdrawalIntent)
+                        .where(SolanaWithdrawalIntent.quote_id == quote.id)
+                        .with_for_update()
+                    )
+                    route = asset_route_for(
+                        SOLANA_MAINNET_NETWORK_KEY,
+                        asset.symbol,
+                        execution_settings,
+                    )
+                    if (
+                        solana_intent is None
+                        or solana_intent.status
+                        not in {
+                            "quoted",
+                            "pending_review",
+                            "approved",
+                            "recovery_required",
+                        }
+                        or (
+                            solana_intent.status == "quoted"
+                            and solana_intent.operation_id is not None
+                        )
+                        or (
+                            solana_intent.status != "quoted"
+                            and solana_intent.operation_id is None
+                        )
+                        or solana_intent.user_id != quote.user_id
+                        or solana_intent.wallet_id != quote.wallet_id
+                        or solana_intent.network_id != network.id
+                        or solana_intent.asset_token_id != asset.id
+                        or solana_intent.destination_address
+                        != quote.recipient_address
+                        or solana_intent.quote_expires_at != quote.expires_at
+                        or not asset.is_active
+                        or asset.kind not in {AssetKind.NATIVE, AssetKind.SPL}
+                        or not asset_route_identity_matches(
+                            route,
+                            kind=asset.kind,
+                            contract_address=asset.contract_address,
+                            decimals=asset.decimals,
+                        )
+                        or network_fee_token is None
+                        or network_fee_token.symbol.upper() != "SOL"
+                        or network_fee_token.kind != AssetKind.NATIVE
+                        or network_fee_token.decimals != 9
+                        or not network_fee_token.is_active
+                        or quote.maximum_network_fee is None
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Solana Mainnet withdrawal quote identity is invalid"
+                        )
+                    fee_metadata = quote.price_provenance.get(
+                        "solana_fee_estimate"
+                    )
+                    if not isinstance(fee_metadata, dict):
+                        raise FinancialLedgerConflict(
+                            "Solana Mainnet fee quote metadata is incomplete"
+                        )
+                    try:
+                        fee_lamports = self._transfer_base_units(
+                            Decimal(str(quote.maximum_network_fee)),
+                            9,
+                        )
+                    except (ValueError, InvalidOperation) as exc:
+                        raise FinancialLedgerConflict(
+                            "Solana Mainnet fee quote is invalid"
+                        ) from exc
+                    if (
+                        fee_lamports
+                        != solana_intent.base_fee_lamports
+                        + solana_intent.priority_fee_lamports
+                        or fee_lamports
+                        + solana_intent.rent_reserve_lamports
+                        != solana_intent.required_sol_reserve_lamports
+                        or fee_metadata.get("base_fee_lamports")
+                        != solana_intent.base_fee_lamports
+                        or fee_metadata.get("priority_fee_lamports")
+                        != solana_intent.priority_fee_lamports
+                        or fee_metadata.get("rent_reserve_lamports")
+                        != solana_intent.rent_reserve_lamports
+                        or fee_metadata.get("compute_unit_limit")
+                        != solana_intent.compute_unit_limit
+                        or fee_metadata.get(
+                            "priority_fee_micro_lamports_per_compute_unit"
+                        )
+                        != solana_intent.compute_unit_price_micro_lamports
+                        or Decimal(str(quote.amount)).scaleb(asset.decimals)
+                        != Decimal(str(solana_intent.amount_base_units))
+                    ):
+                        raise FinancialLedgerConflict(
+                            "Solana Mainnet fee quote differs from its durable intent"
+                        )
+                else:
+                    network_identity = evm_mainnet_identity(network.key)
+                    if network_identity is None:
+                        raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
                 asset_route = asset_route_for(
-                    network_identity[0],
+                    SOLANA_MAINNET_NETWORK_KEY
+                    if solana_mainnet
+                    else network_identity[0],
                     asset.symbol,
                     execution_settings,
                 )
                 fee_route = asset_route_for(
-                    network_identity[0],
+                    SOLANA_MAINNET_NETWORK_KEY
+                    if solana_mainnet
+                    else network_identity[0],
                     fee_token.symbol,
                     execution_settings,
                 )
                 network_fee_route = (
                     asset_route_for(
-                        network_identity[0],
+                        SOLANA_MAINNET_NETWORK_KEY
+                        if solana_mainnet
+                        else network_identity[0],
                         network_fee_token.symbol,
                         execution_settings,
                     )
@@ -722,19 +920,31 @@ class FinancialLedgerService:
                     else _ZERO
                 )
                 if (
-                    not asset_route_matches(
+                    not (
+                        asset_route_identity_matches
+                        if solana_mainnet
+                        else asset_route_matches
+                    )(
                         asset_route,
                         kind=asset.kind,
                         contract_address=asset.contract_address,
                         decimals=asset.decimals,
                     )
-                    or not asset_route_matches(
+                    or not (
+                        asset_route_identity_matches
+                        if solana_mainnet
+                        else asset_route_matches
+                    )(
                         fee_route,
                         kind=fee_token.kind,
                         contract_address=fee_token.contract_address,
                         decimals=fee_token.decimals,
                     )
-                    or not asset_route_matches(
+                    or not (
+                        asset_route_identity_matches
+                        if solana_mainnet
+                        else asset_route_matches
+                    )(
                         network_fee_route,
                         kind=(
                             network_fee_token.kind
@@ -756,12 +966,13 @@ class FinancialLedgerService:
                     or network_fee_token.symbol.upper()
                     != network.native_symbol.upper()
                     or network_fee_token.kind != AssetKind.NATIVE
-                    or network_fee_token.decimals != 18
+                    or network_fee_token.decimals
+                    != (9 if solana_mainnet else 18)
                     or not maximum_network_fee.is_finite()
                     or maximum_network_fee <= 0
                 ):
                     raise FinancialLedgerConflict(
-                        "EVM Mainnet quote assets or fee policy are incomplete"
+                        "Mainnet quote assets or fee policy are incomplete"
                     )
 
             operation = await self.session.scalar(
@@ -785,9 +996,30 @@ class FinancialLedgerService:
                     raise FinancialLedgerConflict(
                         "Existing withdrawal operation has an unconfirmed quote"
                     )
+                if solana_mainnet and (
+                    solana_intent is None
+                    or solana_intent.operation_id != operation.id
+                    or solana_intent.status
+                    not in {
+                        "pending_review",
+                        "approved",
+                        "recovery_required",
+                    }
+                ):
+                    raise FinancialLedgerConflict(
+                        "Existing Solana withdrawal intent differs from its operation"
+                    )
                 result = (operation, quote)
             elif quote.status == "quoted" and quote.expires_at <= db_now:
                 quote.status = "expired"
+                if solana_intent is not None:
+                    self._transition_solana_withdrawal(
+                        solana_intent,
+                        to_state="expired",
+                        actor="quote-expiry",
+                        event_key="quote-expired",
+                        details={"expired_at": db_now.isoformat()},
+                    )
                 expired = True
             elif quote.status != "quoted":
                 raise FinancialLedgerConflict(
@@ -829,10 +1061,13 @@ class FinancialLedgerService:
                 network_fee_amount = _ZERO
                 network_fee_account = None
                 network_fee_reserved_account = None
-                if is_evm_mainnet_network(network):
-                    if network_fee_token is None or quote.maximum_network_fee is None:
+                if is_evm_mainnet_network(network) or solana_mainnet:
+                    if (
+                        network_fee_token is None
+                        or quote.maximum_network_fee is None
+                    ):
                         raise FinancialLedgerConflict(
-                            "EVM Mainnet withdrawal has no network-fee asset or ceiling"
+                            "Mainnet withdrawal has no network-fee asset or ceiling"
                         )
                     network_fee_amount = Decimal(
                         self._transfer_base_units(
@@ -840,6 +1075,24 @@ class FinancialLedgerService:
                             network_fee_token.decimals,
                         )
                     ).scaleb(-network_fee_token.decimals)
+                    if solana_mainnet:
+                        if solana_intent is None:
+                            raise FinancialLedgerConflict(
+                                "Solana withdrawal has no durable fee quote"
+                            )
+                        rent_amount = Decimal(
+                            solana_intent.rent_reserve_lamports
+                        ).scaleb(-9)
+                        network_fee_amount += rent_amount
+                        if (
+                            network_fee_amount.scaleb(9)
+                            != Decimal(
+                                solana_intent.required_sol_reserve_lamports
+                            )
+                        ):
+                            raise FinancialLedgerConflict(
+                                "Solana SOL fee and rent reserve do not match the quote"
+                            )
                     network_fee_account = await self._get_or_create_account(
                         account_type="customer_wallet",
                         wallet_id=wallet.id,
@@ -978,6 +1231,34 @@ class FinancialLedgerService:
                 )
                 self.session.add(operation)
                 await self.session.flush()
+                if solana_mainnet:
+                    if solana_intent is None:
+                        raise FinancialLedgerConflict(
+                            "Solana withdrawal intent disappeared before reservation"
+                        )
+                    solana_intent.operation_id = operation.id
+                    self._transition_solana_withdrawal(
+                        solana_intent,
+                        to_state="reserved",
+                        actor="financial-ledger",
+                        event_key="ledger-reserved",
+                        details={
+                            "principal_base_units": str(
+                                solana_intent.amount_base_units
+                            ),
+                            "required_sol_reserve_lamports": (
+                                solana_intent.required_sol_reserve_lamports
+                            ),
+                        },
+                    )
+                    await self.session.flush([solana_intent])
+                    self._transition_solana_withdrawal(
+                        solana_intent,
+                        to_state="pending_review",
+                        actor="financial-ledger",
+                        event_key="review-requested",
+                        details={"operation_id": str(operation.id)},
+                    )
                 reservation_postings = [
                     (principal_account.id, "debit", principal_amount),
                     (
@@ -1064,17 +1345,242 @@ class FinancialLedgerService:
         if commit:
             await self.session.commit()
 
+    async def recover_solana_withdrawals(self, *, limit: int = 100) -> dict[str, int]:
+        if not 1 <= limit <= 500:
+            raise ValueError("Recovery batch limit must be between 1 and 500")
+        db_now = await self.session.scalar(select(func.statement_timestamp()))
+        if db_now is None:
+            raise FinancialLedgerConflict("Database time is unavailable")
+        rows = await self.session.scalars(
+            select(SolanaWithdrawalIntent)
+            .where(
+                SolanaWithdrawalIntent.status.in_(
+                    (
+                        "quoted",
+                        "reserved",
+                        "pending_review",
+                        "approved",
+                        "signing_pending",
+                        "signed",
+                        "broadcast_pending",
+                        "broadcast_unknown",
+                        "submitted",
+                        "confirmed",
+                        "recovery_required",
+                    )
+                )
+            )
+            .order_by(SolanaWithdrawalIntent.updated_at, SolanaWithdrawalIntent.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        counts = {"checked": 0, "expired": 0, "recovery_required": 0}
+        for intent in rows:
+            async with self.session.begin_nested():
+                quote = await self.session.scalar(
+                    select(TransferQuote)
+                    .where(TransferQuote.id == intent.quote_id)
+                    .with_for_update()
+                )
+                operation = (
+                    await self.session.scalar(
+                        select(FinancialOperation)
+                        .where(FinancialOperation.id == intent.operation_id)
+                        .with_for_update()
+                    )
+                    if intent.operation_id is not None
+                    else None
+                )
+                if quote is None:
+                    self._mark_solana_recovery_required(
+                        intent,
+                        "Referenced quote is missing",
+                    )
+                    counts["recovery_required"] += 1
+                    continue
+                if intent.status == "quoted":
+                    if quote.status == "quoted" and quote.expires_at <= db_now:
+                        quote.status = "expired"
+                        self._transition_solana_withdrawal(
+                            intent,
+                            to_state="expired",
+                            actor="system:recovery",
+                            event_key="recovery-quote-expired",
+                            details={"expired_at": db_now.isoformat()},
+                        )
+                        counts["expired"] += 1
+                    elif quote.status != "quoted":
+                        self._mark_solana_recovery_required(
+                            intent,
+                            "Quoted intent and transfer quote states disagree",
+                        )
+                        counts["recovery_required"] += 1
+                    else:
+                        counts["checked"] += 1
+                    intent.recovery_last_checked_at = db_now
+                    continue
+
+                if intent.status == "reserved":
+                    self._transition_solana_withdrawal(
+                        intent,
+                        to_state="pending_review",
+                        actor="system:recovery",
+                        event_key="recovery-review-state",
+                        details={"recovered_at": db_now.isoformat()},
+                    )
+                    await self.session.flush([intent])
+
+                if intent.status == "pending_review":
+                    if (
+                        operation is None
+                        or operation.status != "reserved"
+                        or operation.review_status != "pending_review"
+                        or quote.status != "confirmed"
+                    ):
+                        self._mark_solana_recovery_required(
+                            intent,
+                            "Pending-review operation or quote state is inconsistent",
+                        )
+                        counts["recovery_required"] += 1
+                    else:
+                        try:
+                            await self.assert_reviewed_withdrawal_reservation(
+                                operation_id=operation.id,
+                                quote_id=quote.id,
+                                allow_pending_review=True,
+                            )
+                        except FinancialLedgerConflict as exc:
+                            self._mark_solana_recovery_required(
+                                intent,
+                                f"Pending-review reservation is inconsistent: {exc}",
+                            )
+                            counts["recovery_required"] += 1
+                        else:
+                            if intent.quote_expires_at <= db_now:
+                                operation.review_status = "rejected"
+                                self.session.add(
+                                    WithdrawalReviewDecision(
+                                        operation_id=operation.id,
+                                        action="rejected",
+                                        actor="system:quote-expiry",
+                                        idempotency_key=f"solana-expired:{quote.id}",
+                                        reason=(
+                                            "Solana quote expired before "
+                                            "administrator review"
+                                        ),
+                                    )
+                                )
+                                quote.status = "expired"
+                                self._transition_solana_withdrawal(
+                                    intent,
+                                    to_state="expired",
+                                    actor="system:quote-expiry",
+                                    event_key="review-quote-expired",
+                                    details={"expired_at": db_now.isoformat()},
+                                )
+                                await self.settle_reviewed_withdrawal(
+                                    quote_id=quote.id,
+                                    succeeded=False,
+                                )
+                                counts["expired"] += 1
+                            else:
+                                counts["checked"] += 1
+                elif intent.status == "approved":
+                    if (
+                        operation is None
+                        or operation.status != "reserved"
+                        or operation.review_status != "approved"
+                    ):
+                        self._mark_solana_recovery_required(
+                            intent,
+                            "Approved operation state is inconsistent",
+                        )
+                        counts["recovery_required"] += 1
+                    else:
+                        try:
+                            await self.assert_reviewed_withdrawal_reservation(
+                                operation_id=operation.id,
+                                quote_id=quote.id,
+                            )
+                        except FinancialLedgerConflict as exc:
+                            self._mark_solana_recovery_required(
+                                intent,
+                                f"Approved reservation is inconsistent: {exc}",
+                            )
+                            counts["recovery_required"] += 1
+                        else:
+                            counts["checked"] += 1
+                elif intent.status == "recovery_required":
+                    intent.recovery_status = "recovery_required"
+                    if (
+                        operation is not None
+                        and operation.status in {"reserved", "uncertain"}
+                        and operation.review_status
+                        in {"pending_review", "approved"}
+                    ):
+                        try:
+                            await self.assert_reviewed_withdrawal_reservation(
+                                operation_id=operation.id,
+                                quote_id=quote.id,
+                                allow_pending_review=(
+                                    operation.review_status == "pending_review"
+                                ),
+                            )
+                        except FinancialLedgerConflict as exc:
+                            intent.recovery_error = (
+                                f"Reservation reconciliation failed: {exc}"[:2000]
+                            )
+                    counts["recovery_required"] += 1
+                elif intent.status in {
+                    "signing_pending",
+                    "signed",
+                    "broadcast_pending",
+                    "broadcast_unknown",
+                    "submitted",
+                    "confirmed",
+                }:
+                    self._mark_solana_recovery_required(
+                        intent,
+                        "Transaction state requires reconciliation; funds remain reserved",
+                    )
+                    counts["recovery_required"] += 1
+                intent.recovery_last_checked_at = db_now
+        await self.session.flush()
+        return counts
+
+    def _mark_solana_recovery_required(
+        self,
+        intent: SolanaWithdrawalIntent,
+        reason: str,
+    ) -> None:
+        if intent.status != "recovery_required":
+            self._transition_solana_withdrawal(
+                intent,
+                to_state="recovery_required",
+                actor="system:recovery",
+                event_key=f"recovery-required:{intent.status}",
+                details={"reason": reason},
+            )
+        intent.recovery_status = "recovery_required"
+        intent.recovery_error = reason[:2000]
+
     async def assert_reviewed_withdrawal_reservation(
         self,
         *,
         operation_id: UUID,
         quote_id: UUID,
+        allow_pending_review: bool = False,
     ) -> None:
         operation, quote, _ = await self._load_operation(operation_id)
         if (
             operation.operation_type != "withdrawal"
             or operation.status not in {"reserved", "uncertain"}
-            or operation.review_status != "approved"
+            or operation.review_status
+            not in (
+                {"pending_review", "approved"}
+                if allow_pending_review
+                else {"approved"}
+            )
             or quote.id != quote_id
             or quote.operation_type != "withdrawal"
             or quote.status != "confirmed"
@@ -1192,6 +1698,119 @@ class FinancialLedgerService:
             elif await self._account_balance(gas_reserved_account.id) < network_fee_amount:
                 raise FinancialLedgerConflict(
                     f"Reserved {network.native_symbol} Mainnet network fee is no longer available"
+                )
+        elif is_solana_mainnet_network(network):
+            intent = await self.session.scalar(
+                select(SolanaWithdrawalIntent)
+                .where(
+                    SolanaWithdrawalIntent.operation_id == operation.id,
+                    SolanaWithdrawalIntent.quote_id == quote.id,
+                )
+                .with_for_update()
+            )
+            network_fee_token = (
+                await self.session.get(
+                    SupportedToken,
+                    quote.network_fee_token_id,
+                )
+                if quote.network_fee_token_id is not None
+                else None
+            )
+            if (
+                intent is None
+                or intent.status
+                not in {
+                    "pending_review",
+                    "approved",
+                    "recovery_required",
+                }
+                or network_fee_token is None
+                or network_fee_token.network_id != network.id
+                or network_fee_token.symbol.upper() != "SOL"
+                or network_fee_token.kind != AssetKind.NATIVE
+                or network_fee_token.decimals != 9
+                or quote.maximum_network_fee is None
+            ):
+                raise FinancialLedgerConflict(
+                    "Solana Mainnet reservation identity is missing"
+                )
+            fee_metadata = quote.price_provenance.get("solana_fee_estimate")
+            if not isinstance(fee_metadata, dict):
+                raise FinancialLedgerConflict(
+                    "Solana Mainnet fee quote metadata is incomplete"
+                )
+            maximum_fee = Decimal(str(quote.maximum_network_fee))
+            fee_lamports = Decimal(
+                self._transfer_base_units(maximum_fee, 9)
+            )
+            if (
+                not maximum_fee.is_finite()
+                or maximum_fee <= 0
+                or fee_lamports
+                != Decimal(
+                    intent.base_fee_lamports + intent.priority_fee_lamports
+                )
+                or fee_lamports + Decimal(intent.rent_reserve_lamports)
+                != Decimal(intent.required_sol_reserve_lamports)
+                or intent.amount_base_units
+                != self._transfer_base_units(
+                    Decimal(str(quote.amount)),
+                    token.decimals,
+                )
+                or fee_metadata.get("base_fee_lamports")
+                != intent.base_fee_lamports
+                or fee_metadata.get("priority_fee_lamports")
+                != intent.priority_fee_lamports
+                or fee_metadata.get("rent_reserve_lamports")
+                != intent.rent_reserve_lamports
+                or fee_metadata.get("compute_unit_limit")
+                != intent.compute_unit_limit
+                or fee_metadata.get(
+                    "priority_fee_micro_lamports_per_compute_unit"
+                )
+                != intent.compute_unit_price_micro_lamports
+            ):
+                raise FinancialLedgerConflict(
+                    "Solana Mainnet fee quote differs from its durable intent"
+                )
+            network_fee_amount = Decimal(
+                intent.required_sol_reserve_lamports
+            ).scaleb(-9)
+            gas_wallet_account = await self._get_account(
+                account_type="customer_wallet",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
+            )
+            gas_reserved_account = await self._get_account(
+                account_type="customer_reserved",
+                wallet_id=quote.wallet_id,
+                network_id=network.id,
+                asset_token_id=network_fee_token.id,
+            )
+            if (
+                gas_wallet_account is None
+                or gas_reserved_account is None
+                or not gas_wallet_account.is_active
+                or not gas_reserved_account.is_active
+            ):
+                raise FinancialLedgerConflict(
+                    "SOL fee and rent reservation accounts are missing"
+                )
+            expected_reservation.extend(
+                (
+                    (gas_wallet_account.id, "debit", network_fee_amount),
+                    (gas_reserved_account.id, "credit", network_fee_amount),
+                )
+            )
+            if network_fee_token.id == token.id:
+                reserved_principal_required += network_fee_amount
+            elif (
+                await self._account_balance(gas_reserved_account.id)
+                < network_fee_amount
+            ):
+                raise FinancialLedgerConflict(
+                    "Reserved SOL fees and rent are no longer available"
                 )
         await self._assert_journal(
             reservation,
@@ -1326,7 +1945,75 @@ class FinancialLedgerService:
                     "Reserved withdrawal principal is missing"
                 )
             network_fee_postings: list[tuple[UUID, str, Decimal]] = []
-            if network is not None and is_evm_mainnet_network(network):
+            if network is not None and is_solana_mainnet_network(network):
+                if succeeded:
+                    raise FinancialLedgerConflict(
+                        "Solana withdrawal cannot settle without verified finality"
+                    )
+                intent = await self.session.scalar(
+                    select(SolanaWithdrawalIntent)
+                    .where(
+                        SolanaWithdrawalIntent.operation_id == operation.id,
+                        SolanaWithdrawalIntent.quote_id == quote.id,
+                    )
+                    .with_for_update()
+                )
+                fee_token = (
+                    await self._lock_token(
+                        quote.network_id,
+                        quote.network_fee_token_id,
+                    )
+                    if quote.network_fee_token_id is not None
+                    else None
+                )
+                if (
+                    intent is None
+                    or intent.status not in {"rejected", "expired"}
+                    or fee_token is None
+                    or fee_token.symbol.upper() != "SOL"
+                    or fee_token.kind != AssetKind.NATIVE
+                    or fee_token.decimals != 9
+                    or intent.required_sol_reserve_lamports
+                    != intent.base_fee_lamports
+                    + intent.priority_fee_lamports
+                    + intent.rent_reserve_lamports
+                ):
+                    raise FinancialLedgerConflict(
+                        "Solana withdrawal is not safely releasable"
+                    )
+                reserve = Decimal(
+                    intent.required_sol_reserve_lamports
+                ).scaleb(-9)
+                fee_reserved_account = await self._get_account(
+                    account_type="customer_reserved",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=fee_token.id,
+                )
+                fee_wallet_account = await self._get_account(
+                    account_type="customer_wallet",
+                    wallet_id=quote.wallet_id,
+                    network_id=quote.network_id,
+                    asset_token_id=fee_token.id,
+                )
+                if (
+                    fee_reserved_account is None
+                    or fee_wallet_account is None
+                    or not fee_reserved_account.is_active
+                    or not fee_wallet_account.is_active
+                    or await self._account_balance(fee_reserved_account.id)
+                    < reserve
+                ):
+                    raise FinancialLedgerConflict(
+                        "Reserved Solana fees and rent are missing"
+                    )
+                network_fee_postings.extend(
+                    (
+                        (fee_reserved_account.id, "debit", reserve),
+                        (fee_wallet_account.id, "credit", reserve),
+                    )
+                )
+            elif network is not None and is_evm_mainnet_network(network):
                 fee_token = (
                     await self._lock_token(
                         quote.network_id,
@@ -3345,6 +4032,31 @@ class FinancialLedgerService:
             network_key="ethereum_mainnet",
         )
 
+    async def credit_solana_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        settings: Settings,
+    ) -> FinancialJournal:
+        return await self.credit_evm_mainnet_deposit(
+            deposit_id,
+            settings=settings,
+            network_key=SOLANA_MAINNET_NETWORK_KEY,
+        )
+
+    @staticmethod
+    def _is_solana_signature(value: object) -> bool:
+        if not isinstance(value, str) or not value:
+            return False
+        try:
+            decoded = base58.b58decode(value)
+        except ValueError:
+            return False
+        return (
+            len(decoded) == 64
+            and base58.b58encode(decoded).decode("ascii") == value
+        )
+
     async def credit_evm_mainnet_deposit(
         self,
         deposit_id: int,
@@ -3352,10 +4064,11 @@ class FinancialLedgerService:
         settings: Settings,
         network_key: str,
     ) -> FinancialJournal:
-        if evm_mainnet_identity(network_key) is None:
-            raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
+        is_solana = network_key == SOLANA_MAINNET_NETWORK_KEY
+        if not is_solana and evm_mainnet_identity(network_key) is None:
+            raise FinancialLedgerConflict("Unsupported Mainnet network")
         financial_execution.assert_financial_execution_allowed(
-            "EVM Mainnet deposit ledger credit"
+            "Mainnet deposit ledger credit"
         )
         async with self.session.begin_nested():
             await self._require_read_committed()
@@ -3381,10 +4094,14 @@ class FinancialLedgerService:
                 .with_for_update()
             )
             if network is None:
-                raise LookupError("EVM Mainnet deposit network was not found")
+                raise LookupError("Mainnet deposit network was not found")
             if (
                 network.key != network_key
-                or not is_evm_mainnet_network(network)
+                or not (
+                    is_solana_mainnet_network(network)
+                    if is_solana
+                    else is_evm_mainnet_network(network)
+                )
                 or not network.is_active
                 or network.confirmations <= 0
                 or transaction.direction != TxDirection.DEPOSIT
@@ -3397,11 +4114,22 @@ class FinancialLedgerService:
                 or transaction.block_hash is None
                 or transaction.event_index < -1
                 or transaction.confirmations < network.confirmations
-                or not re.fullmatch(r"0x[0-9a-fA-F]{64}", transaction.tx_hash)
+                or not (
+                    (
+                        isinstance(transaction.tx_hash, str)
+                        and transaction.tx_hash.startswith("0x")
+                        and re.fullmatch(
+                            r"0x[0-9a-fA-F]{64}",
+                            transaction.tx_hash,
+                        )
+                    )
+                    if not is_solana
+                    else self._is_solana_signature(transaction.tx_hash)
+                )
                 or not re.fullmatch(r"[0-9a-fA-F]{64}", transaction.block_hash)
             ):
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit lacks a confirmed chain identity"
+                    "Mainnet deposit lacks a confirmed chain identity"
                 )
 
             token = await self._lock_token(network.id, transaction.token_id)
@@ -3438,14 +4166,14 @@ class FinancialLedgerService:
                 or user.status != UserStatus.ACTIVE
             ):
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit recipient is not an active owned custodial wallet"
+                    "Mainnet deposit recipient is not an active owned custodial wallet"
                 )
             if wallet.network_id is not None and (
                 wallet.network_id != network.id
                 or wallet.asset_token_id != token.id
             ):
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit asset does not match the scoped wallet"
+                    "Mainnet deposit asset does not match the scoped wallet"
                 )
             if (
                 not token.is_active
@@ -3454,7 +4182,13 @@ class FinancialLedgerService:
                 or token.decimals > 18
             ):
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit token identity is inactive or mismatched"
+                    "Mainnet deposit token identity is inactive or mismatched"
+                )
+            if is_solana and (
+                token.symbol.upper() != "USDT" or token.kind == AssetKind.NATIVE
+            ):
+                raise FinancialLedgerConflict(
+                    "Only USDT deposits can be credited to customer wallets"
                 )
             if token.kind == AssetKind.NATIVE:
                 if (
@@ -3464,7 +4198,20 @@ class FinancialLedgerService:
                     raise FinancialLedgerConflict(
                         "EVM Mainnet native deposit identity is invalid"
                     )
+                if is_solana and not asset_route_matches(
+                    asset_route_for(network_key, token.symbol, settings),
+                    kind=token.kind,
+                    contract_address=None,
+                    decimals=token.decimals,
+                ):
+                    raise FinancialLedgerConflict(
+                        "Solana Mainnet native route is not production-ready"
+                    )
             elif token.kind == AssetKind.ERC20:
+                if is_solana:
+                    raise FinancialLedgerConflict(
+                        "Solana Mainnet deposits require SPL token identity"
+                    )
                 network_identity = evm_mainnet_identity(network.key)
                 if network_identity is None:
                     raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
@@ -3488,9 +4235,28 @@ class FinancialLedgerService:
                         "EVM Mainnet token deposit does not match "
                         "the configured asset registry"
                     )
+            elif token.kind == AssetKind.SPL and is_solana:
+                registered = {
+                    asset.symbol.upper(): asset
+                    for asset in assets_for_network(network.key, settings)
+                }.get(token.symbol.upper())
+                if (
+                    registered is None
+                    or not registered.production_ready
+                    or registered.kind != "token"
+                    or not registered.contract_or_mint
+                    or not token.contract_address
+                    or deposit.contract_address != token.contract_address
+                    or registered.contract_or_mint != token.contract_address
+                    or token.decimals != registered.decimals
+                ):
+                    raise FinancialLedgerConflict(
+                        "Solana Mainnet SPL deposit does not match "
+                        "the configured asset registry"
+                    )
             else:
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit token standard is unsupported"
+                    "Mainnet deposit token standard is unsupported"
                 )
 
             amount = Decimal(str(transaction.amount))
@@ -3502,7 +4268,7 @@ class FinancialLedgerService:
                 or amount >= Decimal("1e18")
             ):
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit amount is invalid for its token precision"
+                    "Mainnet deposit amount is invalid for its token precision"
                 )
             existing = await self.session.scalar(
                 select(FinancialJournal)
@@ -3533,13 +4299,13 @@ class FinancialLedgerService:
             if existing is not None:
                 if deposit.ledger_state != "credited":
                     raise FinancialLedgerConflict(
-                        "An EVM Mainnet deposit journal exists without credited state"
+                        "A Mainnet deposit journal exists without credited state"
                     )
                 await self._assert_journal(existing, expected=expected)
                 return existing
             if deposit.ledger_state != "pending":
                 raise FinancialLedgerConflict(
-                    "Only a pending confirmed EVM Mainnet deposit may be credited"
+                    "Only a pending confirmed Mainnet deposit may be credited"
                 )
             journal = await self._post_journal(
                 operation_id=None,
@@ -3572,6 +4338,20 @@ class FinancialLedgerService:
             network_key="ethereum_mainnet",
         )
 
+    async def reverse_solana_mainnet_deposit(
+        self,
+        deposit_id: int,
+        *,
+        old_block_hash: str,
+        canonical_block_hash: str,
+    ) -> FinancialJournal:
+        return await self.reverse_evm_mainnet_deposit(
+            deposit_id,
+            old_block_hash=old_block_hash,
+            canonical_block_hash=canonical_block_hash,
+            network_key=SOLANA_MAINNET_NETWORK_KEY,
+        )
+
     async def reverse_evm_mainnet_deposit(
         self,
         deposit_id: int,
@@ -3580,8 +4360,9 @@ class FinancialLedgerService:
         canonical_block_hash: str,
         network_key: str,
     ) -> FinancialJournal:
-        if evm_mainnet_identity(network_key) is None:
-            raise FinancialLedgerConflict("Unsupported EVM Mainnet network")
+        is_solana = network_key == SOLANA_MAINNET_NETWORK_KEY
+        if not is_solana and evm_mainnet_identity(network_key) is None:
+            raise FinancialLedgerConflict("Unsupported Mainnet network")
         if (
             not re.fullmatch(r"[0-9a-fA-F]{64}", old_block_hash)
             or not re.fullmatch(r"[0-9a-fA-F]{64}", canonical_block_hash)
@@ -3613,10 +4394,14 @@ class FinancialLedgerService:
                 transaction.network_id,
             )
             if network is None:
-                raise LookupError("EVM Mainnet deposit network was not found")
+                raise LookupError("Mainnet deposit network was not found")
             if (
                 network.key != network_key
-                or not is_evm_mainnet_network(network)
+                or not (
+                    is_solana_mainnet_network(network)
+                    if is_solana
+                    else is_evm_mainnet_network(network)
+                )
                 or not network.is_active
                 or transaction.direction != TxDirection.DEPOSIT
                 or transaction.network_id != network.id
@@ -3626,7 +4411,7 @@ class FinancialLedgerService:
                 not in {"credited", "review_required", "reversed"}
             ):
                 raise FinancialLedgerConflict(
-                    "Only the matching credited EVM Mainnet deposit can be reversed"
+                    "Only the matching credited Mainnet deposit can be reversed"
                 )
             original = await self.session.scalar(
                 select(FinancialJournal)
@@ -3638,12 +4423,12 @@ class FinancialLedgerService:
             )
             if original is None:
                 raise FinancialLedgerConflict(
-                    "Credited EVM Mainnet deposit has no original ledger journal"
+                    "Credited Mainnet deposit has no original ledger journal"
                 )
             original_postings = await self._journal_postings(original.id)
             if len(original_postings) != 2:
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit journal cannot be safely reversed"
+                    "Mainnet deposit journal cannot be safely reversed"
                 )
             inverse = tuple(
                 (
@@ -3664,13 +4449,13 @@ class FinancialLedgerService:
             if existing is not None:
                 if deposit.ledger_state != "reversed":
                     raise FinancialLedgerConflict(
-                        "An EVM Mainnet reversal journal exists without reversed state"
+                        "A Mainnet reversal journal exists without reversed state"
                     )
                 await self._assert_journal(existing, expected=inverse)
                 return existing
             if deposit.ledger_state not in {"credited", "review_required"}:
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit is not in a reversible credited state"
+                    "Mainnet deposit is not in a reversible credited state"
                 )
             debit_account_ids = {
                 posting.account_id
@@ -3688,14 +4473,14 @@ class FinancialLedgerService:
             account_ids = {account.id for account in locked_accounts}
             if account_ids != debit_account_ids:
                 raise FinancialLedgerConflict(
-                    "EVM Mainnet deposit wallet account is missing"
+                    "Mainnet deposit wallet account is missing"
                 )
             for posting in original_postings:
                 if posting.side == "credit" and await self._account_balance(
                     posting.account_id
                 ) < Decimal(posting.amount):
                     raise FinancialLedgerConflict(
-                        "EVM Mainnet deposit funds are not available for safe reorg reversal"
+                        "Mainnet deposit funds are not available for safe reorg reversal"
                     )
             if deposit.ledger_state == "review_required":
                 deposit.ledger_state = "credited"
@@ -3717,7 +4502,7 @@ class FinancialLedgerService:
             deposit.credit_error_code = "reorg_detected"
             transaction.status = TxStatus.FAILED
             transaction.error_message = (
-                "Deposit block was removed by an EVM Mainnet reorganization"
+                "Deposit block was removed by a Mainnet reorganization"
             )
             await self.session.flush()
             return journal

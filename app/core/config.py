@@ -7,9 +7,14 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
+import base58
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.mainnet_asset_identity import (
+    SOLANA_MAINNET_USDT_DECIMALS,
+    SOLANA_MAINNET_USDT_MINT,
+)
 from app.core.rpc_policy import assert_testnet_rpc_endpoint
 from app.core.tron_mainnet import (
     TRON_MAINNET_NETWORK_KEY,
@@ -195,6 +200,26 @@ class Settings(BaseSettings):
     solana_mainnet_secondary_rpc_url: SecretStr = Field(
         default=SecretStr(""),
         alias="SOLANA_MAINNET_SECONDARY_RPC_URL",
+    )
+    solana_mainnet_usdt_mint: str = Field(
+        default="",
+        alias="SOLANA_MAINNET_USDT_MINT",
+    )
+    solana_mainnet_usdt_decimals: int | None = Field(
+        default=None,
+        ge=0,
+        le=18,
+        alias="SOLANA_MAINNET_USDT_DECIMALS",
+    )
+    solana_mainnet_usdc_mint: str = Field(
+        default="",
+        alias="SOLANA_MAINNET_USDC_MINT",
+    )
+    solana_mainnet_usdc_decimals: int | None = Field(
+        default=None,
+        ge=0,
+        le=18,
+        alias="SOLANA_MAINNET_USDC_DECIMALS",
     )
     mainnet_rpc_timeout_seconds: float = Field(
         default=10.0,
@@ -548,8 +573,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_infrastructure_secrets(self) -> Settings:
-        if self.network_mode != "testnet":
-            raise ValueError("NETWORK_MODE=testnet is required")
+        if self.network_mode == "mainnet" and self.testnet_financial_execution_enabled:
+            raise ValueError(
+                "Testnet financial execution cannot be enabled in Mainnet mode"
+            )
         if self.testnet_execution_network_set - {
             "ethereum",
             "bsc",
@@ -613,6 +640,30 @@ class Settings(BaseSettings):
             raise ValueError(
                 "EVM_MAINNET_SIGNING_SERVICE_URL and "
                 "EVM_MAINNET_SIGNING_SERVICE_TOKEN must be configured together"
+            )
+        for mint_name, decimals_name in (
+            ("solana_mainnet_usdt_mint", "solana_mainnet_usdt_decimals"),
+            ("solana_mainnet_usdc_mint", "solana_mainnet_usdc_decimals"),
+        ):
+            if bool(getattr(self, mint_name)) != (
+                getattr(self, decimals_name) is not None
+            ):
+                raise ValueError(
+                    f"{mint_name} and {decimals_name} must be configured together"
+                )
+        if (
+            self.solana_mainnet_usdt_mint
+            and self.solana_mainnet_usdt_mint != SOLANA_MAINNET_USDT_MINT
+        ):
+            raise ValueError(
+                "SOLANA_MAINNET_USDT_MINT must match the verified Tether mint"
+            )
+        if (
+            self.solana_mainnet_usdt_decimals is not None
+            and self.solana_mainnet_usdt_decimals != SOLANA_MAINNET_USDT_DECIMALS
+        ):
+            raise ValueError(
+                "SOLANA_MAINNET_USDT_DECIMALS must match the verified Tether mint"
             )
         if self.deployment_environment == "production":
             if not self.database_url:
@@ -842,6 +893,28 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"0x[0-9a-fA-F]{40}", contract):
             raise ValueError("EVM Mainnet token contracts must be EVM addresses")
         return contract
+
+    @field_validator(
+        "solana_mainnet_usdt_mint",
+        "solana_mainnet_usdc_mint",
+        mode="before",
+    )
+    @classmethod
+    def _validate_solana_mainnet_mint(cls, value: object) -> object:
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Solana Mainnet token mints must be base58 public keys")
+        mint = value.strip()
+        try:
+            decoded = base58.b58decode(mint)
+        except ValueError as exc:
+            raise ValueError(
+                "Solana Mainnet token mints must be base58 public keys"
+            ) from exc
+        if len(decoded) != 32:
+            raise ValueError("Solana Mainnet token mints must be 32-byte public keys")
+        return base58.b58encode(decoded).decode("ascii")
 
     @property
     def admin_id_set(self) -> set[int]:

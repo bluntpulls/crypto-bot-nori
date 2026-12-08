@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.config import Settings, get_settings
 from app.database.enums import AssetKind
 from app.database.models import SupportedNetwork, SupportedToken
-from app.database.seed import TESTNET_NETWORKS, seed_networks
+from app.database.seed import MAINNET_NETWORKS, TESTNET_NETWORKS, seed_networks
 
 
 def test_testnet_catalog_has_evm_and_solana() -> None:
@@ -42,10 +41,46 @@ def test_shasta_usdt_contract_stays_unconfigured_by_default() -> None:
 
 
 @pytest.mark.asyncio
-async def test_seed_networks_rejects_mainnet_catalog_request() -> None:
-    settings = get_settings().model_copy(update={"network_mode": "mainnet"})
-    with pytest.raises(ValueError, match="Mainnet network seeding is disabled"):
-        await seed_networks(AsyncMock(), settings)
+async def test_mainnet_seed_keeps_solana_assets_inactive() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+    )
+    added: list[object] = []
+
+    class SeedSession:
+        async def scalar(self, _statement):
+            del _statement
+            return None
+
+        async def scalars(self, _statement):
+            del _statement
+            return []
+
+        def add(self, value) -> None:
+            added.append(value)
+
+        async def flush(self) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+    await seed_networks(SeedSession(), settings)
+
+    network = next(
+        item for item in added if isinstance(item, SupportedNetwork)
+    )
+    native_asset = next(
+        item for item in added if isinstance(item, SupportedToken)
+    )
+    assert {item["key"] for item in MAINNET_NETWORKS} == {"solana_mainnet"}
+    assert network.key == "solana_mainnet"
+    assert network.is_testnet is False
+    assert network.is_active is False
+    assert native_asset.kind == AssetKind.NATIVE
+    assert native_asset.is_active is False
 
 
 @pytest.mark.asyncio

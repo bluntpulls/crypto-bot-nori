@@ -7,10 +7,10 @@ import httpx
 import pytest
 
 from app.blockchain.adapters.mainnet_readonly_rpc import (
-    MainnetRpcNetwork,
+    SOLANA_MAINNET_GENESIS_HASH,
     MainnetReadOnlyRpcPool,
     MainnetRpcError,
-    SOLANA_MAINNET_GENESIS_HASH,
+    MainnetRpcNetwork,
 )
 from app.core.config import Settings
 
@@ -193,6 +193,76 @@ def test_solana_pool_requires_mainnet_genesis_hash() -> None:
     assert health.healthy
     assert health.providers[0].head == 123
     assert health.providers[0].chain_identity == SOLANA_MAINNET_GENESIS_HASH
+
+
+def test_solana_consistent_read_rejects_provider_disagreement() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["method"] == "getGenesisHash":
+            return _rpc_response(request, SOLANA_MAINNET_GENESIS_HASH)
+        if payload["method"] == "getTransaction":
+            slot = 123 if request.url.host == "rpc-primary.example" else 124
+            return _rpc_response(request, {"slot": slot})
+        raise AssertionError(f"Unexpected RPC method: {payload['method']}")
+
+    pool = MainnetReadOnlyRpcPool(
+        network_key="solana",
+        endpoints=(
+            "https://rpc-primary.example",
+            "https://rpc-secondary.example",
+        ),
+        max_retries=0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(MainnetRpcError) as error:
+        asyncio.run(pool.call_consistent("getTransaction", ["signature"]))
+
+    assert error.value.category == "provider_disagreement"
+
+
+def test_solana_token_account_read_ignores_context_slot_and_order_only() -> None:
+    accounts = [
+        {"pubkey": "token-account-a", "account": {"owner": "token-program"}},
+        {"pubkey": "token-account-b", "account": {"owner": "token-program"}},
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["method"] == "getGenesisHash":
+            return _rpc_response(request, SOLANA_MAINNET_GENESIS_HASH)
+        if payload["method"] == "getTokenAccountsByOwner":
+            ordered_accounts = (
+                accounts if request.url.host == "rpc-primary.example" else list(reversed(accounts))
+            )
+            slot = 123 if request.url.host == "rpc-primary.example" else 124
+            return _rpc_response(
+                request,
+                {"context": {"slot": slot}, "value": ordered_accounts},
+            )
+        raise AssertionError(f"Unexpected RPC method: {payload['method']}")
+
+    pool = MainnetReadOnlyRpcPool(
+        network_key="solana",
+        endpoints=(
+            "https://rpc-primary.example",
+            "https://rpc-secondary.example",
+        ),
+        max_retries=0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = asyncio.run(
+        pool.call_consistent(
+            "getTokenAccountsByOwner",
+            ["wallet", {"mint": "mint"}, {"encoding": "jsonParsed"}],
+        )
+    )
+
+    assert result == {
+        "context": {"slot": 123},
+        "value": accounts,
+    }
 
 
 @pytest.mark.parametrize(

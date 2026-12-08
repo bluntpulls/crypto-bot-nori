@@ -6,6 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.mainnet_networks import (
+    SOLANA_MAINNET_CHAIN_ID,
+    SOLANA_MAINNET_NETWORK_KEY,
+)
 from app.database.enums import AssetKind
 from app.database.models import SupportedNetwork, SupportedToken
 
@@ -222,10 +226,34 @@ TESTNET_NETWORKS = [
     },
 ]
 
+
+MAINNET_NETWORKS = [
+    {
+        "key": SOLANA_MAINNET_NETWORK_KEY,
+        "network_family": "solana",
+        "name": "Solana Mainnet",
+        "chain_id": SOLANA_MAINNET_CHAIN_ID,
+        "is_testnet": False,
+        "is_active": False,
+        "native_symbol": "SOL",
+        "explorer_url": "https://solscan.io",
+        "tokens": [
+            {
+                "symbol": "SOL",
+                "name": "Solana",
+                "kind": AssetKind.NATIVE,
+                "decimals": 9,
+                "coingecko_id": "solana",
+                "is_active": False,
+            },
+        ],
+    },
+]
+
+
 async def seed_networks(session: AsyncSession, settings: Settings) -> None:
-    if not settings.is_testnet:
-        raise ValueError("Mainnet network seeding is disabled")
-    for item in TESTNET_NETWORKS:
+    networks = TESTNET_NETWORKS if settings.is_testnet else MAINNET_NETWORKS
+    for item in networks:
         tokens = list(item["tokens"])
         if (
             item["key"] == "tron_shasta"
@@ -241,6 +269,31 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                     "coingecko_id": "tether",
                 }
             )
+        if item["key"] == SOLANA_MAINNET_NETWORK_KEY:
+            for symbol, mint, decimals in (
+                (
+                    "USDT",
+                    settings.solana_mainnet_usdt_mint,
+                    settings.solana_mainnet_usdt_decimals,
+                ),
+                (
+                    "USDC",
+                    settings.solana_mainnet_usdc_mint,
+                    settings.solana_mainnet_usdc_decimals,
+                ),
+            ):
+                if mint and decimals is not None:
+                    tokens.append(
+                        {
+                            "symbol": symbol,
+                            "name": "Configured Solana SPL token",
+                            "kind": AssetKind.SPL,
+                            "contract_address": mint,
+                            "decimals": decimals,
+                            "coingecko_id": "tether" if symbol == "USDT" else "usd-coin",
+                            "is_active": False,
+                        }
+                    )
         existing = await session.scalar(
             select(SupportedNetwork).where(SupportedNetwork.key == item["key"])
         )
@@ -265,6 +318,19 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
             network.chain_id = item["chain_id"]
             network.is_testnet = item.get("is_testnet", settings.is_testnet)
             network.explorer_url = item["explorer_url"]
+            if "is_active" in item:
+                network.is_active = item["is_active"]
+
+        if not settings.is_testnet:
+            existing_tokens = list(
+                await session.scalars(
+                    select(SupportedToken).where(
+                        SupportedToken.network_id == network.id
+                    )
+                )
+            )
+            for existing_token in existing_tokens:
+                existing_token.is_active = False
 
         for token in tokens:
             found = await session.scalar(
@@ -283,13 +349,17 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                         contract_address=token.get("contract_address"),
                         decimals=token["decimals"],
                         coingecko_id=token.get("coingecko_id"),
-                        is_active=True,
+                        is_active=token.get("is_active", True),
                     )
                 )
             else:
                 if token.get("contract_address") is not None:
                     found.contract_address = token["contract_address"]
-                found.decimals = token["decimals"]
+                if token.get("decimals") is not None:
+                    found.decimals = token["decimals"]
                 found.kind = token["kind"]
-                found.coingecko_id = token.get("coingecko_id")
+                if token.get("coingecko_id") is not None:
+                    found.coingecko_id = token["coingecko_id"]
+                if "is_active" in token:
+                    found.is_active = token["is_active"]
     await session.commit()

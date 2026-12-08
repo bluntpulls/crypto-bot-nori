@@ -23,6 +23,11 @@ class FeeEstimate:
     bandwidth_available: int | None = None
     energy_required: int | None = None
     energy_available: int | None = None
+    base_fee_lamports: int | None = None
+    priority_fee_lamports: int | None = None
+    rent_reserve_lamports: int | None = None
+    compute_unit_limit: int | None = None
+    compute_unit_price_micro_lamports: int | None = None
 
 
 @dataclass(frozen=True)

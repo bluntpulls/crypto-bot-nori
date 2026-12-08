@@ -15,6 +15,7 @@ from app.core.logging import get_logger
 from app.core.mainnet_networks import (
     evm_mainnet_identity,
     is_evm_mainnet_network,
+    is_solana_mainnet_network,
 )
 from app.database.enums import AssetKind, TxDirection, TxStatus
 from app.database.models import (
@@ -35,12 +36,12 @@ from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
 )
+from app.services.limits_service import LimitsService
 from app.services.mainnet_asset_registry import (
     asset_route_for,
     asset_route_identity_matches,
     asset_route_matches,
 )
-from app.services.limits_service import LimitsService
 from app.services.price_service import PriceService
 from app.services.transfer_quote_service import (
     TransferQuoteIntegrityError,
@@ -103,6 +104,10 @@ class TransactionService:
         network = await self.networks.get_by_key(network_key)
         if network is None:
             raise ValueError("Unknown network")
+        if is_solana_mainnet_network(network):
+            raise ValueError(
+                "Solana Mainnet withdrawals require the dedicated secure-signing lifecycle"
+            )
         mainnet_identity = evm_mainnet_identity(network.key)
         if mainnet_identity is not None:
             mainnet_quote_preview = (
@@ -175,7 +180,9 @@ class TransactionService:
                     or token.decimals != 6
                     or not token.contract_address
                 ):
-                    raise ValueError("Only configured six-decimal USDT TRC-20 is supported on Shasta")
+                    raise ValueError(
+                        "Only configured six-decimal USDT TRC-20 is supported on Shasta"
+                    )
             else:
                 raise ValueError("Unsupported TRON asset standard")
         if token.kind == AssetKind.ERC20 and not token.contract_address:
@@ -196,6 +203,53 @@ class TransactionService:
                 token.contract_address
                 if token.kind in {AssetKind.ERC20, AssetKind.TRC20}
                 else None
+            ),
+            token_decimals=token.decimals,
+        )
+        return network, token, from_address, checksum, fee
+
+    async def estimate_solana_mainnet_withdrawal(
+        self,
+        wallet: Wallet,
+        symbol: str,
+        to_address: str,
+        amount: Decimal,
+    ):
+        TransferQuoteService._validate_amount(amount)
+        network = await self.networks.get_by_key("solana_mainnet")
+        if (
+            network is None
+            or not is_solana_mainnet_network(network)
+            or self.settings.is_testnet
+        ):
+            raise ValueError("Solana Mainnet withdrawal quote is unavailable")
+        token = await self.networks.get_token(network.id, symbol.upper())
+        if token is None or token.network_id != network.id:
+            raise ValueError("Unknown Solana Mainnet asset")
+        route = asset_route_for("solana_mainnet", token.symbol, self.settings)
+        if not asset_route_identity_matches(
+            route,
+            kind=token.kind,
+            contract_address=token.contract_address,
+            decimals=token.decimals,
+        ) or token.kind not in {AssetKind.NATIVE, AssetKind.SPL}:
+            raise ValueError("Solana Mainnet asset identity is not configured")
+        TransferQuoteService._validate_token_precision(amount, token)
+        from_address = self.wallets.address_for_network(wallet, network.id)
+        if not from_address:
+            raise ValueError("No address for this Solana wallet")
+        adapter = self.adapters.get(
+            network.key,
+            network.chain_id,
+            network.native_symbol,
+        )
+        checksum = adapter.validate_address(to_address)
+        fee = await adapter.estimate_fee(
+            from_address=from_address,
+            to_address=checksum,
+            value=amount,
+            token_contract=(
+                token.contract_address if token.kind == AssetKind.SPL else None
             ),
             token_decimals=token.decimals,
         )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -103,9 +104,7 @@ class MainnetRpcHealth:
 
     @property
     def healthy(self) -> bool:
-        return bool(self.providers) and all(
-            provider.healthy for provider in self.providers
-        )
+        return bool(self.providers) and all(provider.healthy for provider in self.providers)
 
 
 @dataclass(frozen=True)
@@ -156,9 +155,7 @@ class MainnetReadOnlyRpcPool:
                 or parsed.fragment
                 or host in seen_hosts
             ):
-                raise ValueError(
-                    "Mainnet RPC endpoints must use distinct explicit HTTPS providers"
-                )
+                raise ValueError("Mainnet RPC endpoints must use distinct explicit HTTPS providers")
             seen_hosts.add(host)
             provider_id = "primary" if not providers else "secondary"
             providers.append(_Provider(provider_id, endpoint.strip()))
@@ -221,6 +218,49 @@ class MainnetReadOnlyRpcPool:
         if len(failures) == 1:
             raise failures[0]
         raise MainnetRpcError(self.network_key, "all_providers_failed")
+
+    async def call_consistent(
+        self,
+        method: str,
+        params: list[object] | None = None,
+    ) -> object:
+        if not isinstance(method, str) or method not in self._allowed_methods:
+            raise MainnetRpcError(self.network_key, "method_not_allowed")
+        if params is not None and not isinstance(params, list):
+            raise ValueError("JSON-RPC parameters must be a list")
+        request_params = params or []
+        results: list[object] = []
+        for provider in self.providers:
+            identity = await self._request(
+                provider,
+                self._identity_method,
+                self._identity_params,
+            )
+            self._validate_identity(provider, identity)
+            results.append(await self._request(provider, method, request_params))
+        if len(results) > 1:
+            normalized = []
+            for result in results:
+                comparable = result
+                if (
+                    self.network_key == "solana"
+                    and method == "getTokenAccountsByOwner"
+                    and isinstance(result, Mapping)
+                ):
+                    comparable = dict(result)
+                    comparable.pop("context", None)
+                    accounts = comparable.get("value")
+                    if isinstance(accounts, list):
+                        comparable["value"] = sorted(
+                            accounts,
+                            key=lambda item: (
+                                item.get("pubkey", "") if isinstance(item, Mapping) else ""
+                            ),
+                        )
+                normalized.append(json.dumps(comparable, sort_keys=True, separators=(",", ":")))
+            if any(result != normalized[0] for result in normalized[1:]):
+                raise MainnetRpcError(self.network_key, "provider_disagreement")
+        return results[0]
 
     async def health_check(self) -> MainnetRpcHealth:
         results: list[MainnetRpcProviderHealth] = []
@@ -320,15 +360,9 @@ class MainnetReadOnlyRpcPool:
                         if response.status_code == 429
                         else None
                     )
-                    await self.sleep(
-                        delay if delay is not None else self._backoff(attempt)
-                    )
+                    await self.sleep(delay if delay is not None else self._backoff(attempt))
                     continue
-                category = (
-                    "rate_limited"
-                    if response.status_code == 429
-                    else "upstream_unavailable"
-                )
+                category = "rate_limited" if response.status_code == 429 else "upstream_unavailable"
                 raise MainnetRpcError(
                     self.network_key,
                     category,
@@ -375,10 +409,7 @@ class MainnetReadOnlyRpcPool:
                         provider_id=provider.provider_id,
                     )
                 lower_message = message.lower()
-                retryable = any(
-                    indicator in lower_message
-                    for indicator in _RETRYABLE_RPC_MESSAGES
-                )
+                retryable = any(indicator in lower_message for indicator in _RETRYABLE_RPC_MESSAGES)
                 if retryable and attempt < self.max_retries:
                     await self.sleep(self._backoff(attempt))
                     continue
@@ -410,11 +441,7 @@ class MainnetReadOnlyRpcPool:
                     provider_id=provider.provider_id,
                 )
             return SOLANA_MAINNET_GENESIS_HASH
-        if (
-            not isinstance(result, str)
-            or not result.startswith("0x")
-            or len(result) < 3
-        ):
+        if not isinstance(result, str) or not result.startswith("0x") or len(result) < 3:
             raise MainnetRpcError(
                 self.network_key,
                 "invalid_response",
@@ -441,11 +468,7 @@ class MainnetReadOnlyRpcPool:
         if self.network_key == "solana":
             if type(result) is int and result >= 0:
                 return result
-        elif (
-            isinstance(result, str)
-            and result.startswith("0x")
-            and len(result) > 2
-        ):
+        elif isinstance(result, str) and result.startswith("0x") and len(result) > 2:
             try:
                 head = int(result, 16)
             except ValueError:

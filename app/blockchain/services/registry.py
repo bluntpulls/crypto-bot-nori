@@ -16,10 +16,14 @@ from app.blockchain.adapters.evm import (
     PolygonAdapter,
 )
 from app.blockchain.adapters.solana import SolanaAdapter
+from app.blockchain.adapters.solana_mainnet import SolanaMainnetAdapter
 from app.blockchain.adapters.tron import TronAdapter
 from app.blockchain.adapters.tron_mainnet_wallet import TronMainnetWalletAdapter
 from app.core.config import Settings
-from app.core.mainnet_networks import evm_mainnet_identity
+from app.core.mainnet_networks import (
+    SOLANA_MAINNET_CHAIN_ID,
+    evm_mainnet_identity,
+)
 from app.core.rpc_policy import TESTNET_CHAIN_IDS
 from app.core.tron_mainnet import TRON_MAINNET_NETWORK_KEY
 
@@ -56,6 +60,12 @@ def build_adapter(
         if settings.is_testnet:
             raise ValueError("TRON Mainnet adapter requires Mainnet mode")
         return TronMainnetWalletAdapter.from_settings(settings)
+    if network_key == "solana_mainnet" and chain_id == SOLANA_MAINNET_CHAIN_ID:
+        if native_symbol.upper() != "SOL":
+            raise ValueError("Invalid Solana Mainnet network identity")
+        if settings.is_testnet:
+            raise ValueError("Solana Mainnet adapter requires Mainnet mode")
+        return SolanaMainnetAdapter(settings)
     if network_key not in TESTNET_CHAIN_IDS or TESTNET_CHAIN_IDS[network_key] != chain_id:
         raise ValueError(f"Invalid testnet chain identity for '{network_key}'")
     rpc = settings.rpc_for(network_key)

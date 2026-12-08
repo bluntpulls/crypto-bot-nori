@@ -17,12 +17,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.core.mainnet_networks import is_evm_mainnet_network
+from app.core.mainnet_networks import (
+    is_evm_mainnet_network,
+    is_solana_mainnet_network,
+)
 from app.database.enums import AssetKind, CheckStatus, UserStatus
 from app.database.models import (
     FinancialOperation,
     PaymentCheck,
     PaymentCheckClaim,
+    SolanaWithdrawalAuditEvent,
+    SolanaWithdrawalIntent,
     SupportedNetwork,
     SupportedToken,
     Transaction,
@@ -33,6 +38,7 @@ from app.database.models import (
     WalletAddress,
 )
 from app.database.repositories import NetworkRepository, WalletRepository
+from app.services.customer_asset_policy import is_supported_customer_usdt
 from app.services.fee_policy_service import (
     LEGACY_PLATFORM_FEE_USDT,
     FeePolicyService,
@@ -244,21 +250,42 @@ class TransferQuoteService:
             and not network.is_active
             and self.settings.is_testnet
         )
+        is_solana_mainnet_withdrawal = (
+            network is not None
+            and operation_type == "withdrawal"
+            and is_solana_mainnet_network(network)
+            and not self.settings.is_testnet
+        )
+        is_solana_mainnet_preview = (
+            is_solana_mainnet_withdrawal
+            and network is not None
+            and not network.is_active
+        )
         if (
             network is None
             or (
                 not network.is_active
-                and not (is_tron_mainnet_preview or is_evm_mainnet_preview)
+                and not (
+                    is_tron_mainnet_preview
+                    or is_evm_mainnet_preview
+                    or is_solana_mainnet_preview
+                )
             )
             or (
                 network.is_testnet != self.settings.is_testnet
-                and not (is_tron_mainnet_preview or is_evm_mainnet_preview)
+                and not (
+                    is_tron_mainnet_preview
+                    or is_evm_mainnet_preview
+                    or is_solana_mainnet_preview
+                )
             )
         ):
             raise ValueError("Unknown or inactive network")
         token = await self.networks.get_token(network.id, symbol.upper())
         if token is None:
             raise ValueError("Unknown asset for this network")
+        if not is_supported_customer_usdt(network, token, self.settings):
+            raise ValueError("Only configured USDT routes are available to customers")
         WalletService.validate_wallet_route(
             wallet,
             network_id=network.id,
@@ -273,6 +300,8 @@ class TransferQuoteService:
         tron_resource_estimate: Any | None = None
         maximum_network_fee: Decimal | None = None
         maximum_network_fee_usd: Decimal | None = None
+        solana_network_fee_balance_check: dict[str, object] | None = None
+        solana_fee_estimate: Any | None = None
         quote_id = uuid4()
         if operation_type == "withdrawal":
             if not recipient_address or recipient_username:
@@ -422,6 +451,101 @@ class TransferQuoteService:
                         network_fee_price.value_usd,
                     )
                 )
+            elif is_solana_mainnet_withdrawal:
+                from app.services.mainnet_asset_registry import (
+                    asset_route_for,
+                    asset_route_identity_matches,
+                )
+
+                if not idempotency_key or token.kind not in {
+                    AssetKind.NATIVE,
+                    AssetKind.SPL,
+                }:
+                    raise ValueError(
+                        "Solana Mainnet withdrawal quotes require an idempotency key "
+                        "and a configured SOL or SPL asset"
+                    )
+                route = asset_route_for("solana_mainnet", token.symbol, self.settings)
+                if not asset_route_identity_matches(
+                    route,
+                    kind=token.kind,
+                    contract_address=token.contract_address,
+                    decimals=token.decimals,
+                ):
+                    raise ValueError(
+                        "Solana Mainnet asset identity is not configured"
+                    )
+                canonical_address = self.transactions.adapters.get(
+                    network.key,
+                    network.chain_id,
+                    network.native_symbol,
+                ).validate_address(recipient_address.strip())
+                existing = await self._find_idempotent_quote(
+                    user_id=user.id,
+                    wallet_id=wallet.id,
+                    operation_type=operation_type,
+                    network_id=network.id,
+                    asset_token_id=token.id,
+                    recipient_address=canonical_address,
+                    recipient_user_id=None,
+                    recipient_wallet_id=None,
+                    amount=amount,
+                    idempotency_key=idempotency_key,
+                )
+                if existing is not None:
+                    return existing
+                try:
+                    (
+                        estimated_network,
+                        estimated_token,
+                        _,
+                        canonical_address,
+                        estimate,
+                    ) = await self.transactions.estimate_solana_mainnet_withdrawal(
+                        wallet,
+                        token.symbol,
+                        canonical_address,
+                        amount,
+                    )
+                    solana_fee_estimate = estimate
+                except (TimeoutError, OSError, RuntimeError) as exc:
+                    logger.warning(
+                        "solana_withdrawal_fee_estimate_failed",
+                        error_type=type(exc).__name__,
+                    )
+                    raise TransferQuoteUnavailable(
+                        "Solana Mainnet withdrawal fees could not be verified"
+                    ) from exc
+                if (
+                    estimated_network.id != network.id
+                    or estimated_token.id != token.id
+                    or estimate.native_symbol.upper() != "SOL"
+                    or not estimate.estimated_fee_native.is_finite()
+                    or estimate.estimated_fee_native <= 0
+                ):
+                    raise TransferQuoteIntegrityError(
+                        "Solana Mainnet fee estimate does not match the quote"
+                    )
+                network_fee_token = await self.networks.get_token(network.id, "SOL")
+                if (
+                    network_fee_token is None
+                    or network_fee_token.kind != AssetKind.NATIVE
+                    or network_fee_token.decimals != 9
+                    or network_fee_token.symbol.upper() != "SOL"
+                ):
+                    raise TransferQuoteIntegrityError(
+                        "Solana Mainnet fee asset is missing or inconsistent"
+                    )
+                network_fee = self._canonical_amount(
+                    estimate.estimated_fee_native,
+                    network_fee_token.decimals,
+                )
+                maximum_network_fee = network_fee
+                network_fee_price = await self._verified_price(network_fee_token)
+                network_fee_usd = self._usd(
+                    self._multiply(network_fee, network_fee_price.value_usd)
+                )
+                maximum_network_fee_usd = network_fee_usd
             elif network.key == "tron_shasta":
                 if (
                     network.network_family != "tron"
@@ -837,6 +961,42 @@ class TransferQuoteService:
                 required=fee_required,
             )
 
+        if is_solana_mainnet_withdrawal:
+            from app.services.financial_ledger_service import FinancialLedgerService
+
+            ledger_balances = await FinancialLedgerService(
+                self.session
+            ).wallet_account_balances(wallet.id)
+            available_sol = next(
+                (
+                    balance
+                    for network_key, asset_symbol, balance in ledger_balances
+                    if network_key == network.key and asset_symbol.upper() == "SOL"
+                ),
+                Decimal("0"),
+            )
+            if solana_fee_estimate is None:
+                raise TransferQuoteIntegrityError(
+                    "Solana Mainnet fee quote metadata is missing"
+                )
+            rent_reserve = Decimal(
+                str(solana_fee_estimate.rent_reserve_lamports or 0)
+            ).scaleb(-9)
+            required_sol = (maximum_network_fee or Decimal("0")) + rent_reserve
+            if token.symbol.upper() == "SOL":
+                required_sol += amount
+            if available_sol < required_sol:
+                raise ValueError(
+                    "Insufficient posted SOL balance for withdrawal amount, fee, and rent"
+                )
+            solana_network_fee_balance_check = {
+                "asset": "SOL",
+                "required": self._decimal_text(required_sol),
+                "available": self._decimal_text(available_sol),
+                "checked_at": now.isoformat(),
+                "sources": ["financial_journal"],
+            }
+
         prices_by_role: dict[str, dict[str, str]] = {
             "transfer_asset": self._price_record(token, asset_price),
             "platform_fee": self._price_record(fee_token, fee_price),
@@ -882,8 +1042,47 @@ class TransferQuoteService:
         }
         if tron_resource_estimate is not None:
             provenance["tron_resource_estimate"] = tron_resource_estimate.as_json()
+        if network.key == "solana_mainnet" and maximum_network_fee is not None:
+            provenance["solana_fee_estimate"] = {
+                "estimated_network_fee_sol": self._decimal_text(
+                    maximum_network_fee
+                ),
+                "required_sol_reserve_sol": self._decimal_text(
+                    maximum_network_fee
+                    + Decimal(
+                        str(
+                            solana_fee_estimate.rent_reserve_lamports
+                        )
+                    ).scaleb(-9)
+                ),
+                "base_fee_lamports": solana_fee_estimate.base_fee_lamports,
+                "priority_fee_lamports": getattr(
+                    solana_fee_estimate,
+                    "priority_fee_lamports",
+                    None,
+                ),
+                "priority_fee_micro_lamports_per_compute_unit": getattr(
+                    solana_fee_estimate,
+                    "compute_unit_price_micro_lamports",
+                    None,
+                ),
+                "compute_unit_limit": getattr(
+                    solana_fee_estimate,
+                    "compute_unit_limit",
+                    None,
+                ),
+                "rent_reserve_lamports": getattr(
+                    solana_fee_estimate,
+                    "rent_reserve_lamports",
+                    None,
+                ),
+            }
         if network.key == "tron_mainnet" and token.symbol.upper() == "TRX":
             provenance["network_fee_balance_check"] = provenance_resource_balance
+        if solana_network_fee_balance_check is not None:
+            provenance["network_fee_balance_check"] = (
+                solana_network_fee_balance_check
+            )
         idempotency_user_id = user.id
         idempotency_wallet_id = wallet.id
         idempotency_network_id = network.id
@@ -929,6 +1128,114 @@ class TransferQuoteService:
         self.session.add(quote)
         try:
             await self.session.flush()
+            if is_solana_mainnet_withdrawal:
+                if solana_fee_estimate is None or canonical_address is None:
+                    raise TransferQuoteIntegrityError(
+                        "Solana Mainnet quote is missing durable transaction metadata"
+                    )
+                amount_base_units = amount.scaleb(token.decimals)
+                if (
+                    amount_base_units != amount_base_units.to_integral_value()
+                    or amount_base_units <= 0
+                    or amount_base_units > 2**64 - 1
+                ):
+                    raise ValueError(
+                        "Solana withdrawal amount exceeds supported integer base units"
+                    )
+                mint_address = (
+                    token.contract_address
+                    if token.kind == AssetKind.SPL
+                    else None
+                )
+                destination_token_account = None
+                token_program_id = None
+                if mint_address is not None:
+                    from solders.pubkey import Pubkey
+                    from spl.token.instructions import get_associated_token_address
+
+                    from app.blockchain.adapters.solana import TOKEN_PROGRAM
+
+                    destination_token_account = str(
+                        get_associated_token_address(
+                            Pubkey.from_string(canonical_address),
+                            Pubkey.from_string(mint_address),
+                        )
+                    )
+                    token_program_id = str(TOKEN_PROGRAM)
+                base_fee_lamports = int(
+                    solana_fee_estimate.base_fee_lamports or 0
+                )
+                priority_fee_lamports = int(
+                    solana_fee_estimate.priority_fee_lamports or 0
+                )
+                rent_reserve_lamports = int(
+                    solana_fee_estimate.rent_reserve_lamports or 0
+                )
+                intent = SolanaWithdrawalIntent(
+                    quote_id=quote.id,
+                    user_id=user.id,
+                    wallet_id=wallet.id,
+                    network_id=network.id,
+                    network_key=network.key,
+                    chain_id=network.chain_id,
+                    asset_token_id=token.id,
+                    asset_symbol=token.symbol.upper(),
+                    asset_kind=token.kind.value,
+                    mint_address=mint_address,
+                    token_program_id=token_program_id,
+                    destination_address=canonical_address,
+                    destination_token_account=destination_token_account,
+                    amount_base_units=amount_base_units,
+                    base_fee_lamports=base_fee_lamports,
+                    priority_fee_lamports=priority_fee_lamports,
+                    compute_unit_limit=int(
+                        solana_fee_estimate.compute_unit_limit or 1
+                    ),
+                    compute_unit_price_micro_lamports=int(
+                        solana_fee_estimate.compute_unit_price_micro_lamports or 0
+                    ),
+                    rent_reserve_lamports=rent_reserve_lamports,
+                    required_sol_reserve_lamports=(
+                        base_fee_lamports
+                        + priority_fee_lamports
+                        + rent_reserve_lamports
+                    ),
+                    quote_expires_at=quote.expires_at,
+                    status="quoted",
+                )
+                self.session.add(intent)
+                await self.session.flush()
+                evidence_hash = hashlib.sha256(
+                    (
+                        f"{quote.id}:{token.id}:{canonical_address}:"
+                        f"{amount_base_units}:{quote.request_fingerprint}"
+                    ).encode()
+                ).hexdigest()
+                self.session.add_all(
+                    [
+                        SolanaWithdrawalAuditEvent(
+                            intent_id=intent.id,
+                            from_state=None,
+                            to_state="requested",
+                            actor="user",
+                            event_key="request-created",
+                            evidence_hash=evidence_hash,
+                            details={"quote_id": str(quote.id)},
+                        ),
+                        SolanaWithdrawalAuditEvent(
+                            intent_id=intent.id,
+                            from_state="requested",
+                            to_state="quoted",
+                            actor="quote-service",
+                            event_key="quote-created",
+                            evidence_hash=evidence_hash,
+                            details={
+                                "expires_at": quote.expires_at.isoformat(),
+                                "fee_estimate": provenance["solana_fee_estimate"],
+                            },
+                        ),
+                    ]
+                )
             if _commit:
                 await self.session.commit()
         except IntegrityError:
@@ -1073,6 +1380,15 @@ class TransferQuoteService:
             if network.key == "tron_mainnet"
             else None
         )
+        solana_intent = (
+            await self.session.scalar(
+                select(SolanaWithdrawalIntent).where(
+                    SolanaWithdrawalIntent.quote_id == quote.id
+                )
+            )
+            if network.key == "solana_mainnet"
+            else None
+        )
         tron_execution_status = (
             tron_withdrawal_execution_status(tron_intent.status)
             if tron_intent is not None
@@ -1121,6 +1437,18 @@ class TransferQuoteService:
                 tron_execution_status
                 if tron_execution_status is not None
                 else "pending_review"
+                if solana_intent is not None
+                and solana_intent.status in {"reserved", "pending_review"}
+                else "processing"
+                if solana_intent is not None
+                and solana_intent.status == "approved"
+                else "failed"
+                if solana_intent is not None
+                and solana_intent.status in {"rejected", "expired", "failed"}
+                else "manual_review"
+                if solana_intent is not None
+                and solana_intent.status == "recovery_required"
+                else "pending_review"
                 if operation is not None
                 and operation.review_status == "pending_review"
                 else "failed"
@@ -1139,6 +1467,11 @@ class TransferQuoteService:
             **(
                 {"withdrawal_status": tron_intent.status}
                 if tron_intent is not None
+                else {}
+            ),
+            **(
+                {"withdrawal_status": solana_intent.status}
+                if solana_intent is not None
                 else {}
             ),
             "transaction": (
@@ -1168,6 +1501,11 @@ class TransferQuoteService:
                         and network.network_family == "tron"
                         and not network.is_testnet
                         and token.symbol.upper() in {"TRX", "USDT"}
+                    )
+                    or (
+                        network.key == "solana_mainnet"
+                        and not network.is_testnet
+                        and token.kind in {AssetKind.NATIVE, AssetKind.SPL}
                     )
                 )
             ),
@@ -1241,6 +1579,35 @@ class TransferQuoteService:
                     else None
                 ),
             },
+            **(
+                {
+                    "solana_fee_breakdown": {
+                        "base_fee_lamports": solana_intent.base_fee_lamports,
+                        "priority_fee_lamports": (
+                            solana_intent.priority_fee_lamports
+                        ),
+                        "rent_reserve_lamports": (
+                            solana_intent.rent_reserve_lamports
+                        ),
+                        "required_sol_reserve_lamports": (
+                            solana_intent.required_sol_reserve_lamports
+                        ),
+                        "compute_unit_limit": solana_intent.compute_unit_limit,
+                        "compute_unit_price_micro_lamports": (
+                            solana_intent.compute_unit_price_micro_lamports
+                        ),
+                        "destination_token_account": (
+                            solana_intent.destination_token_account
+                        ),
+                        "quote_expires_at": (
+                            solana_intent.quote_expires_at.isoformat()
+                        ),
+                        "status": solana_intent.status,
+                    }
+                }
+                if solana_intent is not None
+                else {}
+            ),
             "total_cost_usd": self._decimal_text(total_cost_usd),
             "total_cost_by_asset": [
                 {

@@ -614,7 +614,11 @@ def check_receive_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def collect_check_assets(networks: list) -> list[tuple[str, str, str]]:
+def collect_check_assets(
+    networks: list,
+    *,
+    supported_route_ids: set[tuple[int, int]] | None = None,
+) -> list[tuple[str, str, str]]:
     """One entry per symbol with preferred network (CryptoBot-style: no extra network step).
 
     Returns list of (symbol, network_key, network_name).
@@ -632,6 +636,11 @@ def collect_check_assets(networks: list) -> list[tuple[str, str, str]]:
     by_symbol: dict[str, list] = {}
     for network in networks:
         for token in _active_tokens(network):
+            if (
+                supported_route_ids is not None
+                and (network.id, token.id) not in supported_route_ids
+            ):
+                continue
             sym = token.symbol.upper()
             by_symbol.setdefault(sym, []).append(network)
 

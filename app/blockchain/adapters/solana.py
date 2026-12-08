@@ -169,7 +169,7 @@ class SolanaAdapter:
             destination_ata = get_associated_token_address(destination, mint)
             account_info = await self._rpc(
                 "getAccountInfo",
-                [str(destination_ata), {"encoding": "base64"}],
+                [str(destination_ata), {"encoding": "jsonParsed"}],
             )
             if not isinstance(account_info, dict) or "value" not in account_info:
                 raise RuntimeError("Solana destination token account response is invalid")
@@ -182,8 +182,26 @@ class SolanaAdapter:
                         mint=mint,
                     )
                 )
-            elif not isinstance(account_info["value"], dict):
-                raise RuntimeError("Solana destination token account response is invalid")
+            else:
+                value_info = account_info["value"]
+                data = value_info.get("data") if isinstance(value_info, dict) else None
+                parsed = data.get("parsed") if isinstance(data, dict) else None
+                info = parsed.get("info") if isinstance(parsed, dict) else None
+                if (
+                    not isinstance(value_info, dict)
+                    or value_info.get("owner") != str(TOKEN_PROGRAM)
+                    or not isinstance(data, dict)
+                    or data.get("program") != "spl-token"
+                    or not isinstance(parsed, dict)
+                    or parsed.get("type") != "account"
+                    or not isinstance(info, dict)
+                    or info.get("owner") != str(destination)
+                    or info.get("mint") != str(mint)
+                    or info.get("state") != "initialized"
+                ):
+                    raise RuntimeError(
+                        "Solana destination token account failed ownership validation"
+                    )
             instructions.append(
                 transfer_checked(
                     TransferCheckedParams(

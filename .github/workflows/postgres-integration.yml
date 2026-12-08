@@ -46,6 +46,8 @@ jobs:
       POLYGON_MAINNET_SECONDARY_RPC_URL: ""
       POLYGON_MAINNET_USDT_CONTRACT: ""
       POLYGON_MAINNET_USDC_CONTRACT: ""
+      SOLANA_MAINNET_RPC_URL: ""
+      SOLANA_MAINNET_SECONDARY_RPC_URL: ""
       TRON_SHASTA_RPC_URL: ""
       TRON_MAINNET_RPC_URL: ""
       PYTHONUNBUFFERED: "1"
@@ -90,13 +92,23 @@ jobs:
           node --check app/admin_panel/app.js
           node --check app/miniapp/app.js
           ruff check --select F \
+            app/blockchain/adapters/base.py \
+            app/blockchain/adapters/mainnet_readonly_rpc.py \
+            app/blockchain/adapters/solana.py \
+            app/blockchain/adapters/solana_mainnet.py \
+            app/blockchain/services/registry.py \
             app/blockchain/adapters/ethereum_mainnet_withdrawal.py \
             app/api/routes/admin.py \
             app/api/routes/panel.py \
+            app/bot/keyboards/menus.py \
+            app/core/config.py \
             app/core/financial_execution.py \
+            app/core/mainnet_asset_identity.py \
+            app/core/mainnet_networks.py \
             app/database/enums.py \
             app/database/models/__init__.py \
             app/database/models/entities.py \
+            app/database/seed.py \
             alembic/versions/0069_solana_spl_assets.py \
             alembic/versions/0070_solana_token_account_observation.py \
             alembic/versions/0071_solana_withdrawal_reservations.py \
@@ -106,9 +118,17 @@ jobs:
             app/services/ethereum_mainnet_withdrawal.py \
             app/services/ethereum_signing_provider.py \
             app/services/operational_monitoring.py \
+            app/services/check_service.py \
             app/services/financial_ledger_service.py \
-            app/services/treasury_liquidity.py \
+            app/services/mainnet_asset_registry.py \
+            app/services/mainnet_readiness.py \
+            app/services/customer_asset_policy.py \
+            app/services/reviewed_withdrawal_service.py \
             app/services/transaction_service.py \
+            app/services/treasury_liquidity.py \
+            app/services/transfer_quote_service.py \
+            app/services/watcher_service.py \
+            app/services/wallet_service.py \
             app/services/tron_withdrawal.py \
             tests/test_admin_panel.py \
             tests/test_deposit_watcher_postgres.py \
@@ -121,11 +141,17 @@ jobs:
             tests/test_isolated_test_database_provisioning.py \
             tests/test_missing_test_database_provisioning.py \
             tests/test_mainnet_asset_registry.py \
+            tests/test_mainnet_readiness.py \
+            tests/test_customer_asset_policy.py \
             tests/test_operational_monitoring_postgres.py \
             tests/test_solana_schema_ownership_postgres.py \
+            tests/test_solana_ledger_postgres.py \
+            tests/test_solana_mainnet_adapter.py \
+            tests/test_solana_adapter.py \
             tests/test_testnet_deposit_ledger_postgres.py \
             tests/test_transfer_quote_service.py \
             tests/test_wallet_creation_scope_postgres.py \
+            tests/test_watcher_service.py \
             tests/test_tron_withdrawal_execution_postgres.py
 
       - name: Run Mini App tests
@@ -291,6 +317,46 @@ jobs:
           clean_url="$(runner_url nori_ci_clean_upgrade)"
           run_alembic "$clean_url" current
           run_alembic "$clean_url" check
+          create_database solana_ledger_test
+          PGPASSWORD="$runner_password" psql --no-psqlrc \
+            --host=127.0.0.1 --port=55433 --username=nori_ci_admin \
+            --dbname=solana_ledger_test --set=ON_ERROR_STOP=1 \
+            --command="ALTER SCHEMA public OWNER TO norix_test_runner"
+          solana_url="$(runner_url solana_ledger_test)"
+          echo "Migrating solana_ledger_test through 0072_testnet_trc20_deposit_guard"
+          run_alembic "$solana_url" upgrade 0072_testnet_trc20_deposit_guard
+          run_alembic "$solana_url" current
+          run_alembic "$solana_url" check
+          postgres_version_num="$(
+            PGPASSWORD="$runner_password" psql --no-psqlrc \
+              --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+              --dbname=solana_ledger_test --tuples-only --no-align \
+              --command="SHOW server_version_num"
+          )"
+          if [[ "$postgres_version_num" -lt 170000 || "$postgres_version_num" -ge 180000 ]]; then
+            echo "Solana lifecycle database is not PostgreSQL 17: $postgres_version_num" >&2
+            exit 1
+          fi
+          solana_identity="$(
+            PGPASSWORD="$runner_password" psql --no-psqlrc \
+              --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+              --dbname=solana_ledger_test --tuples-only --no-align \
+              --command="SELECT current_database() || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()"
+          )"
+          if [[ "$solana_identity" != "solana_ledger_test|norix_test_runner" ]]; then
+            echo "Unexpected Solana lifecycle database identity: $solana_identity" >&2
+            exit 1
+          fi
+          solana_schema_owner="$(
+            PGPASSWORD="$runner_password" psql --no-psqlrc \
+              --host=127.0.0.1 --port=55433 --username=norix_test_runner \
+              --dbname=solana_ledger_test --tuples-only --no-align \
+              --command="SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'"
+          )"
+          if [[ "$solana_schema_owner" != "norix_test_runner" ]]; then
+            echo "Unexpected Solana lifecycle schema owner: $solana_schema_owner" >&2
+            exit 1
+          fi
           migration_0071_url="$(runner_url nori_ci_migration_0071)"
           echo "Upgrading nori_ci_migration_0071 to 0071_solana_withdrawal_reservations"
           run_alembic "$migration_0071_url" upgrade 0071_solana_withdrawal_reservations
@@ -387,7 +453,8 @@ jobs:
             nori_ci_migration_0071 \
             stage352_test_nori_r2 \
             stage28_fee_test \
-            stage263_test_ci; do
+            stage263_test_ci \
+            solana_ledger_test; do
             verify_runner_database_ownership "$database"
           done
 
@@ -405,8 +472,10 @@ jobs:
           export_ci_url STAGE_2_6_2_TEST_DATABASE_URL stage262_test_ci
           export_ci_url STAGE_2_6_3_TEST_DATABASE_URL stage263_test_ci
           export_ci_url SOLANA_PROVISIONING_TEST_DATABASE_URL nori_ci_migration_0071
+          export_ci_url SOLANA_LEDGER_TEST_DATABASE_URL solana_ledger_test
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
           echo "Clean upgrade and 0059/0060/0061/0071-to-0072 migration paths verified."
+          echo "Solana lifecycle database is PostgreSQL 17, runner/schema-owned, and at revision 0072."
 
       - name: Verify financial execution remains disabled
         run: |
@@ -419,6 +488,9 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_financial_ledger_service.py::test_treasury_outbox_worker_bounds_retries_and_persists_failure
+
+      - name: Run complete Solana PostgreSQL lifecycle module
+        run: python -m pytest -q tests/test_solana_ledger_postgres.py
 
       - name: Run all Python unit and PostgreSQL integration tests
         run: python -m pytest -q

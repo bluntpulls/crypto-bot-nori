@@ -7,10 +7,12 @@ from decimal import Decimal
 
 from aiogram import Bot
 from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.blockchain.adapters.ethereum_mainnet import EthereumMainnetProvider
+from app.blockchain.adapters.solana import TOKEN_PROGRAM
 from app.blockchain.services.registry import AdapterRegistry
 from app.core.config import Settings
 from app.core.financial_execution import FinancialExecutionDisabledError
@@ -19,6 +21,7 @@ from app.core.mainnet_networks import (
     EVM_MAINNET_NETWORKS,
     evm_mainnet_identity,
     is_evm_mainnet_network,
+    is_solana_mainnet_network,
 )
 from app.core.redis import get_redis
 from app.database.enums import AssetKind, TxDirection, TxStatus
@@ -27,6 +30,7 @@ from app.database.models import (
     Deposit,
     EthereumWithdrawalExecution,
     FinancialOperation,
+    SolanaTokenAccountObservation,
     SupportedNetwork,
     SupportedToken,
     Transaction,
@@ -38,15 +42,16 @@ from app.database.models import (
 )
 from app.database.repositories import TransactionRepository
 from app.database.session import SessionLocal
+from app.services.customer_asset_policy import is_customer_usdt_identity
+from app.services.ethereum_mainnet_withdrawal import (
+    EthereumMainnetWithdrawalRecoveryService,
+)
 from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
 )
 from app.services.notification_service import NotificationService
 from app.services.price_service import PriceService
-from app.services.ethereum_mainnet_withdrawal import (
-    EthereumMainnetWithdrawalRecoveryService,
-)
 
 logger = get_logger(__name__)
 
@@ -54,6 +59,7 @@ _UNSIGNED_REVIEWED_WITHDRAWAL_TIMEOUT = timedelta(minutes=5)
 _SIGNED_REVIEWED_WITHDRAWAL_TIMEOUT = timedelta(minutes=5)
 _DEPOSIT_BOOTSTRAP_LOOKBACK = timedelta(minutes=15)
 _MAX_NEW_SCAN_BLOCKS_PER_RUN = 40
+_SOLANA_TOKEN_PROGRAM_ID = str(TOKEN_PROGRAM)
 
 
 class WatcherService:
@@ -98,6 +104,12 @@ class WatcherService:
         network: SupportedNetwork,
         adapter: object,
     ) -> None:
+        if is_solana_mainnet_network(network):
+            verify_network_identity = getattr(adapter, "verify_network_identity", None)
+            if not callable(verify_network_identity):
+                raise RuntimeError("Solana Mainnet adapter cannot verify network identity")
+            await verify_network_identity()
+            return
         if network.network_family != "evm":
             return
         rpc_url = getattr(adapter, "rpc_url", None)
@@ -158,10 +170,13 @@ class WatcherService:
                     or_(
                         SupportedNetwork.is_testnet.is_(True),
                         and_(
-                            SupportedNetwork.key.in_(
-                                tuple(EVM_MAINNET_NETWORKS.keys())
-                            ),
+                            SupportedNetwork.key.in_(tuple(EVM_MAINNET_NETWORKS.keys())),
                             SupportedNetwork.network_family == "evm",
+                            SupportedNetwork.is_testnet.is_(False),
+                        ),
+                        and_(
+                            SupportedNetwork.key == "solana_mainnet",
+                            SupportedNetwork.network_family == "solana",
                             SupportedNetwork.is_testnet.is_(False),
                         ),
                     ),
@@ -187,6 +202,11 @@ class WatcherService:
                         deposit.id,
                         settings=self.settings,
                         network_key=network.key,
+                    )
+                elif network is not None and is_solana_mainnet_network(network):
+                    await ledger.credit_solana_mainnet_deposit(
+                        deposit.id,
+                        settings=self.settings,
                     )
                 else:
                     await ledger.credit_testnet_deposit(
@@ -290,7 +310,10 @@ class WatcherService:
     async def _scan_address(self, session: AsyncSession, wa: WalletAddress) -> None:
         network = wa.network
         is_evm_mainnet = is_evm_mainnet_network(network)
-        if not network.is_active or (not network.is_testnet and not is_evm_mainnet):
+        is_solana_mainnet = is_solana_mainnet_network(network)
+        if not network.is_active or (
+            not network.is_testnet and not is_evm_mainnet and not is_solana_mainnet
+        ):
             return
         scan_state = getattr(wa, "deposit_scan_state", "legacy")
         checkpoint = wa.last_scanned_block
@@ -397,20 +420,24 @@ class WatcherService:
             )
         )
         if native_token is None:
-            raise RuntimeError(
-                f"Active native asset is not configured for network {network.key}"
-            )
+            raise RuntimeError(f"Active native asset is not configured for network {network.key}")
         if not 0 <= native_token.decimals <= 18:
             raise RuntimeError("Native asset has invalid decimal precision")
         tokens = list(
             await session.scalars(
                 select(SupportedToken).where(
                     SupportedToken.network_id == network.id,
-                    SupportedToken.kind.in_((AssetKind.ERC20, AssetKind.TRC20)),
+                    SupportedToken.kind.in_((AssetKind.ERC20, AssetKind.TRC20, AssetKind.SPL)),
                     SupportedToken.is_active.is_(True),
                 )
             )
         )
+        if is_solana_mainnet:
+            tokens = [
+                token
+                for token in tokens
+                if is_customer_usdt_identity(network, token, self.settings)
+            ]
         solana_block_hashes: dict[int, str] = {}
 
         async def set_event_block_hash(item: dict) -> None:
@@ -426,73 +453,51 @@ class WatcherService:
 
         for batch_start in range(from_block + 1, scan_end + 1, 40):
             batch_end = min(batch_start + 39, scan_end)
-            natives = await adapter.get_native_incoming(
-                wa.address, batch_start, batch_end
-            )
-            for item in natives:
-                amount_base_units = item.get("value_wei")
-                if (
-                    isinstance(amount_base_units, bool)
-                    or not isinstance(amount_base_units, int)
-                    or amount_base_units <= 0
-                ):
-                    raise RuntimeError(
-                        "Deposit scanner returned an invalid native amount"
-                    )
-                await set_event_block_hash(item)
-                self._validate_scan_event(
-                    adapter,
-                    wa,
-                    item,
-                    batch_start=batch_start,
-                    batch_end=batch_end,
-                )
-                await self._record_deposit(
-                    session,
-                    wa,
-                    tx_hash=item["tx_hash"],
-                    amount=Decimal(amount_base_units).scaleb(-native_token.decimals),
-                    symbol=network.native_symbol,
-                    token_id=native_token.id,
-                    from_address=item.get("from"),
-                    block_number=item["block_number"],
-                    block_hash=item.get("block_hash"),
-                    event_index=item.get("event_index", -1),
-                    contract_address=None,
-                )
-
             for token in tokens:
                 if not token.contract_address:
                     continue
                 if not 0 <= token.decimals <= 18:
-                    raise RuntimeError(
-                        f"Active token {token.symbol} has invalid decimal precision"
+                    raise RuntimeError(f"Active token {token.symbol} has invalid decimal precision")
+                if token.kind == AssetKind.SPL and is_solana_mainnet:
+                    validate_token_mint = getattr(
+                        adapter,
+                        "validate_token_mint",
+                        None,
                     )
-                transfers = await adapter.get_token_transfers(
-                    wa.address, token.contract_address, batch_start, batch_end
-                )
+                    if not callable(validate_token_mint):
+                        raise RuntimeError(
+                            "Solana Mainnet adapter cannot validate SPL mint metadata"
+                        )
+                    await validate_token_mint(
+                        token.contract_address,
+                        token.decimals,
+                    )
+                    transfers = await self._solana_spl_transfers(
+                        session,
+                        adapter,
+                        wa,
+                        token,
+                        batch_start=batch_start,
+                        batch_end=batch_end,
+                    )
+                else:
+                    transfers = await adapter.get_token_transfers(
+                        wa.address, token.contract_address, batch_start, batch_end
+                    )
                 for item in transfers:
                     value = item.get("value")
-                    if (
-                        isinstance(value, bool)
-                        or not isinstance(value, int)
-                        or value <= 0
-                    ):
-                        raise RuntimeError(
-                            "Deposit scanner returned an invalid token amount"
-                        )
+                    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                        raise RuntimeError("Deposit scanner returned an invalid token amount")
                     reported_contract = item.get("contract_address")
-                    if (
-                        reported_contract is not None
-                        and (
-                            not isinstance(reported_contract, str)
-                            or reported_contract.lower()
-                            != token.contract_address.lower()
+                    if reported_contract is not None and (
+                        not isinstance(reported_contract, str)
+                        or (
+                            reported_contract != token.contract_address
+                            if token.kind == AssetKind.SPL
+                            else reported_contract.lower() != token.contract_address.lower()
                         )
                     ):
-                        raise RuntimeError(
-                            "Deposit scanner returned a mismatched token contract"
-                        )
+                        raise RuntimeError("Deposit scanner returned a mismatched token contract")
                     await set_event_block_hash(item)
                     self._validate_scan_event(
                         adapter,
@@ -513,6 +518,46 @@ class WatcherService:
                         block_hash=item.get("block_hash"),
                         event_index=item.get("event_index", -1),
                         contract_address=token.contract_address,
+                        token_account_address=item.get("token_account_address"),
+                    )
+            if network.network_family != "solana":
+                natives = await adapter.get_native_incoming(
+                    wa.address,
+                    batch_start,
+                    batch_end,
+                )
+                for item in natives:
+                    amount_base_units = item.get("value_wei")
+                    if (
+                        isinstance(amount_base_units, bool)
+                        or not isinstance(amount_base_units, int)
+                        or amount_base_units <= 0
+                    ):
+                        raise RuntimeError(
+                            "Deposit scanner returned an invalid native amount"
+                        )
+                    await set_event_block_hash(item)
+                    self._validate_scan_event(
+                        adapter,
+                        wa,
+                        item,
+                        batch_start=batch_start,
+                        batch_end=batch_end,
+                    )
+                    await self._record_deposit(
+                        session,
+                        wa,
+                        tx_hash=item["tx_hash"],
+                        amount=Decimal(amount_base_units).scaleb(
+                            -native_token.decimals
+                        ),
+                        symbol=network.native_symbol,
+                        token_id=native_token.id,
+                        from_address=item.get("from"),
+                        block_number=item["block_number"],
+                        block_hash=item.get("block_hash"),
+                        event_index=item.get("event_index", -1),
+                        contract_address=None,
                     )
             wa.last_scanned_block = batch_end
         if (
@@ -534,6 +579,206 @@ class WatcherService:
                 checkpoint=wa.last_scanned_block,
                 latest_block=latest,
             )
+
+    async def _solana_spl_transfers(
+        self,
+        session: AsyncSession,
+        adapter: object,
+        wa: WalletAddress,
+        token: SupportedToken,
+        *,
+        batch_start: int,
+        batch_end: int,
+    ) -> list[dict]:
+        mint = token.contract_address
+        if not isinstance(mint, str) or not mint:
+            raise RuntimeError("Configured Solana SPL token has no mint identity")
+        validate_address = getattr(adapter, "validate_address", None)
+        if not callable(validate_address):
+            raise RuntimeError("Solana Mainnet adapter cannot validate token accounts")
+        discover_accounts = getattr(adapter, "get_token_accounts_by_owner", None)
+        lifecycle_events = getattr(
+            adapter,
+            "get_token_account_lifecycle_events",
+            None,
+        )
+        transfers_for_account = getattr(
+            adapter,
+            "get_token_account_transfers",
+            None,
+        )
+        if not all(
+            callable(method)
+            for method in (discover_accounts, lifecycle_events, transfers_for_account)
+        ):
+            raise RuntimeError("Solana Mainnet adapter cannot discover SPL token accounts")
+
+        discovered = await discover_accounts(
+            wa.address,
+            mint,
+            token.decimals,
+        )
+        if not isinstance(discovered, list):
+            raise RuntimeError("Solana token-account discovery response is invalid")
+        current_accounts: set[str] = set()
+        for item in discovered:
+            if not isinstance(item, dict):
+                raise RuntimeError("Solana token-account identity is invalid")
+            token_account = item.get("token_account")
+            if (
+                item.get("owner") != wa.address
+                or item.get("mint") != mint
+                or not isinstance(token_account, str)
+                or item.get("program_id") != _SOLANA_TOKEN_PROGRAM_ID
+                or validate_address(token_account) != token_account
+            ):
+                raise RuntimeError("Solana token-account ownership validation failed")
+            current_accounts.add(token_account)
+            await self._upsert_solana_token_account(
+                session,
+                wa,
+                token,
+                token_account=token_account,
+                owner=wa.address,
+                mint=mint,
+                token_program_id=item["program_id"],
+                slot=batch_start,
+                action=None,
+            )
+
+        events = await lifecycle_events(
+            wa.address,
+            mint,
+            batch_start,
+            batch_end,
+        )
+        if not isinstance(events, list):
+            raise RuntimeError("Solana token-account lifecycle response is invalid")
+        events.sort(
+            key=lambda item: (
+                item.get("block_number", -1) if isinstance(item, dict) else -1,
+                item.get("event_index", -1) if isinstance(item, dict) else -1,
+            )
+        )
+        for event in events:
+            if not isinstance(event, dict):
+                raise RuntimeError("Solana token-account lifecycle event is invalid")
+            slot = event.get("block_number")
+            token_account = event.get("token_account")
+            action = event.get("action")
+            if (
+                event.get("owner") != wa.address
+                or event.get("mint") != mint
+                or event.get("program_id") != _SOLANA_TOKEN_PROGRAM_ID
+                or type(slot) is not int
+                or not batch_start <= slot <= batch_end
+                or not isinstance(token_account, str)
+                or validate_address(token_account) != token_account
+                or action not in {"open", "close"}
+            ):
+                raise RuntimeError("Solana token-account lifecycle identity is invalid")
+            await self._upsert_solana_token_account(
+                session,
+                wa,
+                token,
+                token_account=token_account,
+                owner=wa.address,
+                mint=mint,
+                token_program_id=event["program_id"],
+                slot=slot,
+                action=action,
+            )
+
+        account_query = select(SolanaTokenAccountObservation).where(
+            SolanaTokenAccountObservation.wallet_address_id == wa.id,
+            SolanaTokenAccountObservation.token_id == token.id,
+            or_(
+                SolanaTokenAccountObservation.closed_slot.is_(None),
+                SolanaTokenAccountObservation.closed_slot >= batch_start,
+                SolanaTokenAccountObservation.token_account_address.in_(current_accounts),
+            ),
+        )
+        observations = list(await session.scalars(account_query))
+        transfers: list[dict] = []
+        for observation in observations:
+            if (
+                observation.owner_address != wa.address
+                or observation.mint_address != mint
+                or observation.token_program_id != _SOLANA_TOKEN_PROGRAM_ID
+            ):
+                raise RuntimeError("Persisted Solana token-account ownership is inconsistent")
+            transfers.extend(
+                await transfers_for_account(
+                    wa.address,
+                    mint,
+                    observation.token_account_address,
+                    batch_start,
+                    batch_end,
+                )
+            )
+        return transfers
+
+    @staticmethod
+    async def _upsert_solana_token_account(
+        session: AsyncSession,
+        wa: WalletAddress,
+        token: SupportedToken,
+        *,
+        token_account: str,
+        owner: str,
+        mint: str,
+        token_program_id: str,
+        slot: int,
+        action: str | None,
+    ) -> None:
+        if (
+            owner != wa.address
+            or mint != token.contract_address
+            or type(slot) is not int
+            or slot < 0
+        ):
+            raise RuntimeError("Solana token-account observation is invalid")
+        await session.execute(
+            postgresql_insert(SolanaTokenAccountObservation)
+            .values(
+                network_id=wa.network_id,
+                token_id=token.id,
+                wallet_address_id=wa.id,
+                token_account_address=token_account,
+                owner_address=owner,
+                mint_address=mint,
+                token_program_id=token_program_id,
+                first_observed_slot=slot,
+                last_observed_slot=slot,
+                closed_slot=slot if action == "close" else None,
+            )
+            .on_conflict_do_nothing(constraint="uq_solana_token_observation_network_account")
+        )
+        observation = await session.scalar(
+            select(SolanaTokenAccountObservation)
+            .where(
+                SolanaTokenAccountObservation.network_id == wa.network_id,
+                SolanaTokenAccountObservation.token_account_address == token_account,
+            )
+            .with_for_update()
+        )
+        if observation is None:
+            raise RuntimeError("Solana token-account observation was not persisted")
+        if (
+            observation.wallet_address_id != wa.id
+            or observation.token_id != token.id
+            or observation.owner_address != owner
+            or observation.mint_address != mint
+            or observation.token_program_id != token_program_id
+        ):
+            raise RuntimeError("Solana token account is already bound to another wallet or asset")
+        observation.last_observed_slot = max(observation.last_observed_slot, slot)
+        if action == "open" and (
+            observation.closed_slot is None or slot >= observation.closed_slot
+        ):
+            observation.closed_slot = None
+        elif action == "close":
+            observation.closed_slot = max(observation.closed_slot or slot, slot)
 
     @staticmethod
     def _validate_scan_event(
@@ -577,8 +822,8 @@ class WatcherService:
         ):
             raise RuntimeError("Deposit scanner omitted a valid canonical block hash")
 
+    @staticmethod
     async def _record_deposit(
-        self,
         session: AsyncSession,
         wa: WalletAddress,
         *,
@@ -591,6 +836,9 @@ class WatcherService:
         block_hash: str | None,
         event_index: int,
         contract_address: str | None,
+        token_account_address: str | None = None,
+        ledger_state: str = "pending",
+        credit_error_code: str | None = None,
     ) -> None:
         repository = TransactionRepository(session)
         if block_hash is None:
@@ -629,6 +877,9 @@ class WatcherService:
                 transaction_id=tx.id,
                 notified=False,
                 contract_address=contract_address,
+                token_account_address=token_account_address,
+                ledger_state=ledger_state,
+                credit_error_code=credit_error_code,
             )
         )
         logger.info("deposit_detected", tx_hash=tx_hash, symbol=symbol, amount=str(amount))
@@ -653,6 +904,14 @@ class WatcherService:
                                     TxDirection.DEPOSIT,
                                     TxDirection.WITHDRAWAL,
                                 )
+                            ),
+                        ),
+                        and_(
+                            SupportedNetwork.key == "solana_mainnet",
+                            SupportedNetwork.network_family == "solana",
+                            SupportedNetwork.is_testnet.is_(False),
+                            Transaction.direction.in_(
+                                (TxDirection.DEPOSIT, TxDirection.WITHDRAWAL)
                             ),
                         ),
                     ),
@@ -762,8 +1021,36 @@ class WatcherService:
                 ):
                     tx.confirmations = 0
                     tx.status = TxStatus.CONFIRMING
+                    tx.error_message = "EVM Mainnet deposit did not pass receipt verification"
+                    continue
+                tx.error_message = None
+            elif (
+                is_solana_mainnet_network(network)
+                and tx.direction == TxDirection.DEPOSIT
+                and info.status == "success"
+            ):
+                deposit = await session.scalar(
+                    select(Deposit).where(Deposit.transaction_id == tx.id)
+                )
+                token = (
+                    await session.get(SupportedToken, tx.token_id)
+                    if tx.token_id is not None
+                    else None
+                )
+                if deposit is None or token is None:
+                    raise RuntimeError(
+                        "Solana Mainnet deposit is missing its persisted asset identity"
+                    )
+                if not await self._verify_solana_mainnet_deposit(
+                    adapter,
+                    tx,
+                    deposit,
+                    token,
+                ):
+                    tx.confirmations = 0
+                    tx.status = TxStatus.CONFIRMING
                     tx.error_message = (
-                        "EVM Mainnet deposit did not pass receipt verification"
+                        "Solana Mainnet deposit did not pass finalized event verification"
                     )
                     continue
                 tx.error_message = None
@@ -984,6 +1271,63 @@ class WatcherService:
             token,
         )
 
+    @staticmethod
+    async def _verify_solana_mainnet_deposit(
+        adapter: object,
+        transaction: Transaction,
+        deposit: Deposit,
+        token: SupportedToken,
+    ) -> bool:
+        amount = Decimal(transaction.amount)
+        if (
+            not transaction.tx_hash
+            or not transaction.to_address
+            or transaction.block_number is None
+            or transaction.block_hash is None
+            or transaction.event_index < 0
+            or not amount.is_finite()
+            or amount <= 0
+            or not 0 <= token.decimals <= 18
+        ):
+            raise ValueError("Persisted Solana Mainnet deposit identity is invalid")
+        amount_base_units = amount.scaleb(token.decimals)
+        if amount_base_units != amount_base_units.to_integral_value():
+            raise ValueError("Persisted Solana Mainnet deposit exceeds asset precision")
+        if token.kind == AssetKind.NATIVE:
+            if deposit.contract_address is not None or token.symbol.upper() != "SOL":
+                return False
+            verify_event = getattr(adapter, "verify_native_transfer_event", None)
+            if not callable(verify_event):
+                raise RuntimeError("Solana Mainnet adapter cannot verify native deposits")
+            return await verify_event(
+                transaction_hash=transaction.tx_hash,
+                recipient=transaction.to_address,
+                amount_base_units=int(amount_base_units),
+                event_index=transaction.event_index,
+                block_number=transaction.block_number,
+                expected_block_hash=transaction.block_hash,
+            )
+        if (
+            token.kind != AssetKind.SPL
+            or not token.contract_address
+            or deposit.contract_address != token.contract_address
+        ):
+            return False
+        verify_event = getattr(adapter, "verify_spl_transfer_event", None)
+        if not callable(verify_event):
+            raise RuntimeError("Solana Mainnet adapter cannot verify SPL deposits")
+        return await verify_event(
+            transaction_hash=transaction.tx_hash,
+            recipient=transaction.to_address,
+            mint=token.contract_address,
+            decimals=token.decimals,
+            amount_base_units=int(amount_base_units),
+            event_index=transaction.event_index,
+            block_number=transaction.block_number,
+            expected_block_hash=transaction.block_hash,
+            token_account_address=deposit.token_account_address,
+        )
+
     async def _check_deposit_reorgs(self, session: AsyncSession) -> None:
         rows = await session.execute(
             select(Deposit, Transaction)
@@ -993,12 +1337,14 @@ class WatcherService:
                 or_(
                     SupportedNetwork.is_testnet.is_(True),
                     and_(
-                        SupportedNetwork.key.in_(
-                            tuple(EVM_MAINNET_NETWORKS.keys())
-                        ),
-                        Deposit.ledger_state.in_(
-                            ("pending", "credited", "review_required")
-                        ),
+                        SupportedNetwork.key.in_(tuple(EVM_MAINNET_NETWORKS.keys())),
+                        Deposit.ledger_state.in_(("pending", "credited", "review_required")),
+                    ),
+                    and_(
+                        SupportedNetwork.key == "solana_mainnet",
+                        SupportedNetwork.network_family == "solana",
+                        SupportedNetwork.is_testnet.is_(False),
+                        Deposit.ledger_state.in_(("pending", "credited", "review_required")),
                     ),
                 ),
                 Transaction.direction == TxDirection.DEPOSIT,
@@ -1048,11 +1394,32 @@ class WatcherService:
                 except FinancialLedgerConflict as exc:
                     deposit.ledger_state = "review_required"
                     deposit.credit_error_code = "reorg_reversal_requires_review"
-                    transaction.error_message = (
-                        "EVM Mainnet deposit reorg requires ledger review"
-                    )
+                    transaction.error_message = "EVM Mainnet deposit reorg requires ledger review"
                     logger.warning(
                         "evm_mainnet_deposit_reversal_requires_review",
+                        deposit_id=deposit.id,
+                        error=str(exc),
+                    )
+                    continue
+            elif is_solana_mainnet_network(network) and deposit.ledger_state in {
+                "credited",
+                "review_required",
+            }:
+                ledger = FinancialLedgerService(session)
+                try:
+                    await ledger.reverse_solana_mainnet_deposit(
+                        deposit.id,
+                        old_block_hash=old_hash,
+                        canonical_block_hash=canonical_hash,
+                    )
+                except FinancialLedgerConflict as exc:
+                    deposit.ledger_state = "review_required"
+                    deposit.credit_error_code = "reorg_reversal_requires_review"
+                    transaction.error_message = (
+                        "Solana Mainnet deposit reorg requires ledger review"
+                    )
+                    logger.warning(
+                        "solana_mainnet_deposit_reversal_requires_review",
                         deposit_id=deposit.id,
                         error=str(exc),
                     )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -29,6 +29,7 @@ from app.database.models import (
 from app.database.repositories import NetworkRepository
 from app.services.balance_service import BalanceService
 from app.services.check_password import hash_check_password, verify_check_password
+from app.services.customer_asset_policy import is_supported_customer_usdt
 from app.services.financial_ledger_service import (
     FinancialLedgerConflict,
     FinancialLedgerService,
@@ -190,7 +191,7 @@ class CheckService:
             .with_for_update()
         )
         ledger = FinancialLedgerService(self.session)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for claim, operation, quote in rows:
             transaction = await self.session.scalar(
                 select(Transaction)
@@ -247,7 +248,7 @@ class CheckService:
             )
         )
         total = Decimal("0")
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for r in rows:
             if r.expires_at is not None and r.expires_at <= now:
                 continue
@@ -282,6 +283,8 @@ class CheckService:
         token = await self.networks.get_token(network.id, symbol)
         if token is None:
             raise ValueError("Актив не найден")
+        if not is_supported_customer_usdt(network, token, self.settings):
+            raise ValueError("Доступны только настроенные маршруты USDT")
         try:
             self.wallets.validate_financial_wallet(wallet, user_id=user.id)
             self.wallets.validate_wallet_route(
@@ -527,7 +530,7 @@ class CheckService:
         return check
 
     async def expire_due(self, *, limit: int = 100) -> int:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         rows = await self.session.scalars(
             select(PaymentCheck)
             .where(
@@ -565,7 +568,7 @@ class CheckService:
         claimer: User,
         password: str | None = None,
     ) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if check.status != CheckStatus.ACTIVE:
             raise ValueError("Чек уже использован или отменён")
         if check.expires_at is not None and check.expires_at <= now:

@@ -26,6 +26,7 @@ from app.core.tron_mainnet import (
 from app.database.enums import AssetKind, UserStatus, WalletMode
 from app.database.models import SupportedNetwork, SupportedToken, User, Wallet, WalletAddress
 from app.database.repositories import AuditRepository, NetworkRepository, WalletRepository
+from app.services.customer_asset_policy import is_supported_customer_usdt
 from app.services.mainnet_asset_registry import (
     asset_route_for,
     asset_route_identity_matches,
@@ -115,7 +116,7 @@ def available_wallet_routes(
         ):
             continue
         for token in network.tokens:
-            if not token.is_active or token.decimals <= 0:
+            if not is_supported_customer_usdt(network, token, settings):
                 continue
             if token.kind == AssetKind.NATIVE:
                 if (

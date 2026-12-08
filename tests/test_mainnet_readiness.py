@@ -24,7 +24,7 @@ def test_readiness_report_covers_all_networks_without_exposing_provider_urls() -
         "bsc",
         "polygon",
         "tron_mainnet",
-        "solana",
+        "solana_mainnet",
     }
     assert not report.execution_enabled
     assert networks["ethereum"].configured_rpc_provider_count == 2
@@ -87,3 +87,40 @@ def test_secondary_without_primary_is_reported_as_invalid_configuration() -> Non
     assert not bsc.rpc_configuration_valid
     assert bsc.configured_rpc_provider_count == 0
     assert "Mainnet RPC provider configuration is invalid" in bsc.blockers
+
+
+def test_solana_mainnet_readiness_uses_solana_rpc_identity_without_enabling_execution() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+        SOLANA_MAINNET_RPC_URL="https://solana-primary.example/rpc",
+    )
+    health = MainnetRpcHealth(
+        network_key="solana",
+        providers=(
+            MainnetRpcProviderHealth(
+                provider_id="primary",
+                healthy=True,
+                chain_identity="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                head=100,
+                error_category=None,
+            ),
+        ),
+    )
+
+    report = build_mainnet_readiness_report(
+        settings,
+        rpc_health={"solana": health},
+    )
+    solana = next(
+        network
+        for network in report.networks
+        if network.network_key == "solana_mainnet"
+    )
+
+    assert solana.rpc_status == "healthy"
+    assert solana.rpc_identity_verified
+    assert not report.execution_enabled
+    assert not solana.production_ready
+    assert not solana.execution_permitted
