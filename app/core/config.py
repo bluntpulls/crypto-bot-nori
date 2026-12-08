@@ -12,6 +12,7 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.mainnet_asset_identity import (
+    ETHEREUM_MAINNET_USDT_CONTRACT,
     SOLANA_MAINNET_USDT_DECIMALS,
     SOLANA_MAINNET_USDT_MINT,
 )
@@ -234,7 +235,7 @@ class Settings(BaseSettings):
         alias="MAINNET_RPC_MAX_RETRIES",
     )
     ethereum_mainnet_usdt_contract: str = Field(
-        default="",
+        default=ETHEREUM_MAINNET_USDT_CONTRACT,
         alias="ETHEREUM_MAINNET_USDT_CONTRACT",
     )
     ethereum_mainnet_usdc_contract: str = Field(
@@ -576,6 +577,15 @@ class Settings(BaseSettings):
         if self.network_mode == "mainnet" and self.testnet_financial_execution_enabled:
             raise ValueError(
                 "Testnet financial execution cannot be enabled in Mainnet mode"
+            )
+        if (
+            self.deployment_environment == "production"
+            and self.network_mode == "mainnet"
+            and self.ethereum_mainnet_usdt_contract.lower()
+            != ETHEREUM_MAINNET_USDT_CONTRACT
+        ):
+            raise ValueError(
+                "Production Ethereum Mainnet USDT must use the verified Tether contract"
             )
         if self.testnet_execution_network_set - {
             "ethereum",

@@ -4,6 +4,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.mainnet_asset_identity import (
+    ETHEREUM_MAINNET_USDT_CONTRACT,
     SOLANA_MAINNET_USDT_DECIMALS,
     SOLANA_MAINNET_USDT_MINT,
 )
@@ -47,7 +48,8 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
         if route.network_key == "ethereum"
     }
     assert set(ethereum_tokens) == {"USDT", "USDC"}
-    assert all(route.contract_or_mint is None for route in ethereum_tokens.values())
+    assert ethereum_tokens["USDT"].contract_or_mint == ETHEREUM_MAINNET_USDT_CONTRACT
+    assert ethereum_tokens["USDC"].contract_or_mint is None
     assert all(route.decimals == 6 for route in ethereum_tokens.values())
     assert {
         route.symbol: route.decimals
@@ -78,7 +80,7 @@ def test_ethereum_token_contracts_are_explicit_and_never_auto_enabled() -> None:
     settings = Settings(
         _env_file=None,
         TELEGRAM_BOT_TOKEN="123456789:test",
-        ETHEREUM_MAINNET_USDT_CONTRACT="0x" + "11" * 20,
+        ETHEREUM_MAINNET_USDT_CONTRACT=ETHEREUM_MAINNET_USDT_CONTRACT,
         ETHEREUM_MAINNET_USDC_CONTRACT="0x" + "22" * 20,
     )
 
@@ -87,10 +89,46 @@ def test_ethereum_token_contracts_are_explicit_and_never_auto_enabled() -> None:
         for route in assets_for_network("ethereum", settings)
     }
 
-    assert routes["USDT"].contract_or_mint == "0x" + "11" * 20
+    assert routes["USDT"].contract_or_mint == ETHEREUM_MAINNET_USDT_CONTRACT
     assert routes["USDC"].contract_or_mint == "0x" + "22" * 20
     assert all(route.operational_status == "disabled" for route in routes.values())
     assert all(not route.production_ready for route in routes.values())
+
+
+def test_ethereum_usdt_route_identity_cannot_be_overridden_by_configuration() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDT_CONTRACT="0x" + "11" * 20,
+    )
+    route = next(
+        route
+        for route in assets_for_network("ethereum", settings)
+        if route.symbol == "USDT"
+    )
+
+    assert route.contract_or_mint == ETHEREUM_MAINNET_USDT_CONTRACT
+    assert route.operational_status == "disabled"
+
+
+def test_production_mainnet_rejects_an_unverified_ethereum_usdt_contract() -> None:
+    with pytest.raises(ValueError, match="verified Tether contract"):
+        Settings(
+            _env_file=None,
+            TELEGRAM_BOT_TOKEN="123456789:test",
+            DEPLOYMENT_ENV="production",
+            NETWORK_MODE="mainnet",
+            ETHEREUM_MAINNET_USDT_CONTRACT="0x" + "11" * 20,
+        )
+
+
+def test_ethereum_usdt_contract_defaults_to_the_verified_tether_identity() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+    )
+
+    assert settings.ethereum_mainnet_usdt_contract == ETHEREUM_MAINNET_USDT_CONTRACT
 
 
 def test_ethereum_token_contract_configuration_rejects_non_addresses() -> None:

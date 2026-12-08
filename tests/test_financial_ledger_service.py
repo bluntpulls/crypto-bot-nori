@@ -121,9 +121,9 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0072_testnet_trc20_deposit_guard":
+        if version != "0073_ethereum_mainnet_usdt_identity":
             pytest.fail(
-                "Expected schema 0072_testnet_trc20_deposit_guard, "
+                "Expected schema 0073_ethereum_mainnet_usdt_identity, "
                 f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -2363,6 +2363,7 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0070_solana_token_account_observation",
             "0071_solana_withdrawal_reservations",
             "0072_testnet_trc20_deposit_guard",
+            "0073_ethereum_mainnet_usdt_identity",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"

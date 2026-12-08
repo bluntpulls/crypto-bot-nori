@@ -18,11 +18,12 @@ from app.blockchain.adapters.mainnet_readonly_rpc import (
     MainnetRpcError,
 )
 from app.core.config import Settings
+from app.core.mainnet_asset_identity import ETHEREUM_MAINNET_USDT_CONTRACT
 from app.services.mainnet_asset_registry import assets_for_network
 
 _OWNER = "0x" + "22" * 20
 _RECIPIENT = "0x" + "33" * 20
-_CONTRACT = "0x" + "11" * 20
+_CONTRACT = Web3.to_checksum_address(ETHEREUM_MAINNET_USDT_CONTRACT)
 
 
 def _word(value: int) -> str:
@@ -189,9 +190,9 @@ def test_erc20_symbol_decoder_supports_dynamic_and_bytes32_metadata() -> None:
 
 def test_unconfigured_asset_and_wrong_token_decimals_fail_closed() -> None:
     settings = Settings(_env_file=None, TELEGRAM_BOT_TOKEN="123456789:test")
-    usdt = next(
+    usdc = next(
         asset for asset in assets_for_network("ethereum", settings)
-        if asset.symbol == "USDT"
+        if asset.symbol == "USDC"
     )
     contacted: list[str] = []
 
@@ -209,13 +210,13 @@ def test_unconfigured_asset_and_wrong_token_decimals_fail_closed() -> None:
     provider = _provider(handler)
 
     with pytest.raises(EthereumMainnetDataError, match="not explicitly configured"):
-        asyncio.run(provider.get_asset_balance(_OWNER, usdt))
+        asyncio.run(provider.get_asset_balance(_OWNER, usdc))
     assert contacted == []
 
     configured_usdt = Settings(
         _env_file=None,
         TELEGRAM_BOT_TOKEN="123456789:test",
-        ETHEREUM_MAINNET_USDT_CONTRACT=_CONTRACT,
+        ETHEREUM_MAINNET_USDT_CONTRACT=ETHEREUM_MAINNET_USDT_CONTRACT,
     )
     route = next(
         asset for asset in assets_for_network("ethereum", configured_usdt)

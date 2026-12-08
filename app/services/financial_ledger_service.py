@@ -115,33 +115,29 @@ def _validate_tron_deposit_asset(
 ) -> int:
     try:
         if token.symbol == "USDT":
-            validate_mainnet_usdt_identity(
+            validate_mainnet_usdt_asset_identity(
                 network_key=network.key,
                 network_family=network.network_family,
                 chain_id=network.chain_id,
                 is_testnet=network.is_testnet,
-                network_active=network.is_active,
                 token_symbol=token.symbol,
                 token_kind=token.kind.value,
                 token_contract_address=token.contract_address or "",
                 token_decimals=token.decimals,
-                token_active=token.is_active,
             )
             expected_contract = TRON_MAINNET_USDT_CONTRACT
             expected_topic = TRC20_TRANSFER_TOPIC
             expected_decimals = TRON_MAINNET_USDT_DECIMALS
         elif token.symbol == "TRX":
-            validate_mainnet_trx_identity(
+            validate_mainnet_trx_asset_identity(
                 network_key=network.key,
                 network_family=network.network_family,
                 chain_id=network.chain_id,
                 is_testnet=network.is_testnet,
-                network_active=network.is_active,
                 token_symbol=token.symbol,
                 token_kind=token.kind.value,
                 token_contract_address=token.contract_address,
                 token_decimals=token.decimals,
-                token_active=token.is_active,
             )
             expected_contract = TRON_MAINNET_NATIVE_CONTRACT_MARKER
             expected_topic = TRON_MAINNET_NATIVE_EVENT_MARKER

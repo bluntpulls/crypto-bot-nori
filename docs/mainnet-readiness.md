@@ -17,7 +17,8 @@ endpoint. Configure them through the secret manager or environment using:
 - `SOLANA_MAINNET_USDT_MINT` and `SOLANA_MAINNET_USDT_DECIMALS`
 - Optional `SOLANA_MAINNET_USDC_MINT` and `SOLANA_MAINNET_USDC_DECIMALS`
 - `MAINNET_RPC_TIMEOUT_SECONDS` and `MAINNET_RPC_MAX_RETRIES`
-- `ETHEREUM_MAINNET_USDT_CONTRACT` and `ETHEREUM_MAINNET_USDC_CONTRACT`
+- `ETHEREUM_MAINNET_USDT_CONTRACT` (fixed to the verified Tether contract
+  `0xdac17f958d2ee523a2206206994597c13d831ec7`) and `ETHEREUM_MAINNET_USDC_CONTRACT`
 
 RPC URL settings are `SecretStr` values. Endpoints must use HTTPS. The optional secondary must
 use a different hostname. Each request checks the configured Mainnet identity before forwarding
@@ -28,13 +29,15 @@ bodies are not included in raised error messages.
 
 The Ethereum provider exposes chain identity and health checks, ETH/ERC-20 balances, transaction,
 receipt, and block lookups, gas estimation, and EIP-1559 fee estimates with legacy gas-price
-fallback. Token balances and transfer-fee estimates require an explicitly configured Ethereum
-USDT or USDC contract, non-empty on-chain code, and the expected six decimals. Contract addresses
-are not supplied by defaults and are never inferred from another network. These read-only
-operations do not enable deposit credits or withdrawals.
+fallback. Token balances and transfer-fee estimates require the verified Ethereum USDT contract
+or an explicitly configured USDC contract, non-empty on-chain code, and the expected six decimals.
+The Ethereum USDT identity is fixed to the verified Tether contract and is not inferred from
+another network. These read-only operations do not enable deposit credits or withdrawals.
 
 Migration `0063_ethereum_mainnet` seeds an inactive Ethereum Mainnet network and inactive ETH,
-USDT, and USDC asset records; token contracts and confirmation policy remain unset. The existing
+USDT, and USDC asset records. Migration `0073_ethereum_mainnet_usdt_identity` sets the verified
+USDT contract while preserving the inactive network and asset flags. Confirmation policy remains
+unset. The existing
 deposit watcher now recognizes only the `ethereum_mainnet` / chain ID `1` identity, persists
 detected native and explicitly configured ERC-20 events, and rechecks successful receipts against
 the exact recipient, amount, token contract, event index, and canonical block before confirming.

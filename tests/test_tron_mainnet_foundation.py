@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from tronpy.keys import to_base58check_address
 
@@ -14,10 +16,14 @@ from app.core.tron_mainnet import (
     validate_mainnet_usdt_identity,
 )
 from app.core.tron_trc20 import (
+    TRC20_TRANSFER_TOPIC,
     TronTransferValidationError,
     encode_trc20_transfer_calldata,
     parse_mainnet_usdt_transfer_event,
 )
+from app.database.enums import AssetKind
+from app.services.financial_ledger_service import _validate_tron_deposit_asset
+from app.services.tron_deposit_observer import TronDepositObserver
 
 
 def _address(index: int) -> str:
@@ -68,6 +74,61 @@ def test_mainnet_usdt_identity_requires_exact_disabled_configuration() -> None:
     for validate in invalid_identities:
         with pytest.raises(TronMainnetIdentityError):
             validate()
+
+
+def test_tron_deposit_observer_accepts_active_route_identity() -> None:
+    network = SimpleNamespace(
+        key=TRON_MAINNET_NETWORK_KEY,
+        network_family="tron",
+        chain_id=None,
+        is_testnet=False,
+        is_active=True,
+        confirmations=19,
+    )
+    tokens = {
+        "USDT": SimpleNamespace(
+            kind=AssetKind.TRC20,
+            contract_address=TRON_MAINNET_USDT_CONTRACT,
+            decimals=TRON_MAINNET_USDT_DECIMALS,
+            is_active=True,
+        ),
+        "TRX": SimpleNamespace(
+            kind=AssetKind.NATIVE,
+            contract_address=None,
+            decimals=6,
+            is_active=True,
+        ),
+    }
+
+    TronDepositObserver._validate_identity(
+        SimpleNamespace(address=_address(11)),
+        network,
+        tokens,
+    )
+
+
+def test_tron_ledger_asset_validation_is_independent_of_route_activation() -> None:
+    network = SimpleNamespace(
+        key=TRON_MAINNET_NETWORK_KEY,
+        network_family="tron",
+        chain_id=None,
+        is_testnet=False,
+        is_active=True,
+    )
+    token = SimpleNamespace(
+        symbol="USDT",
+        kind=AssetKind.TRC20,
+        contract_address=TRON_MAINNET_USDT_CONTRACT,
+        decimals=TRON_MAINNET_USDT_DECIMALS,
+        is_active=True,
+    )
+    observation = SimpleNamespace(
+        token_contract_address=TRON_MAINNET_USDT_CONTRACT,
+        event_topic=TRC20_TRANSFER_TOPIC,
+        token_decimals=TRON_MAINNET_USDT_DECIMALS,
+    )
+
+    assert _validate_tron_deposit_asset(network, token, observation) == 6
 
 
 def test_mainnet_identity_has_read_only_runtime_adapter_only_in_mainnet_mode() -> None:

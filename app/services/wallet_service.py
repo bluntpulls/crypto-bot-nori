@@ -185,7 +185,12 @@ def available_wallet_routes(
                     token.symbol,
                     settings,
                 )
-                if not asset_route_identity_matches(
+                route_matches = (
+                    asset_route_matches
+                    if mainnet_identity[0] == "ethereum"
+                    else asset_route_identity_matches
+                )
+                if not route_matches(
                     asset_route,
                     kind=token.kind,
                     contract_address=token.contract_address,
@@ -198,7 +203,7 @@ def available_wallet_routes(
                     token.symbol,
                     settings,
                 )
-                if not asset_route_identity_matches(
+                if not asset_route_matches(
                     asset_route,
                     kind=token.kind,
                     contract_address=token.contract_address,

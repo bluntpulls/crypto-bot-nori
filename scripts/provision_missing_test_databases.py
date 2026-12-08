@@ -25,7 +25,7 @@ class TestDatabaseTarget:
 
 
 BASELINE_REVISION = base.TARGET_REVISION
-LATEST_REVISION = "0072_testnet_trc20_deposit_guard"
+LATEST_REVISION = "0073_ethereum_mainnet_usdt_identity"
 WITHDRAWAL_TEST_REVISION = "0067_tron_native_deposits"
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
 OPERATIONS_TEST_REVISION = "0067_tron_native_deposits"

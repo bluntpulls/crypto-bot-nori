@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from app.core.mainnet_asset_identity import (
+    ETHEREUM_MAINNET_USDT_CONTRACT,
     SOLANA_MAINNET_USDT_DECIMALS,
     SOLANA_MAINNET_USDT_MINT,
 )
@@ -101,7 +102,7 @@ MAINNET_ASSET_REGISTRY = (
         network_key="ethereum",
         symbol="USDT",
         kind="token",
-        contract_or_mint=None,
+        contract_or_mint=ETHEREUM_MAINNET_USDT_CONTRACT,
         decimals=6,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
@@ -258,7 +259,6 @@ def assets_for_network(
 
     contract_fields = {
         "ethereum": {
-            "USDT": "ethereum_mainnet_usdt_contract",
             "USDC": "ethereum_mainnet_usdc_contract",
         },
         "bsc": {
@@ -332,6 +332,12 @@ def asset_route_identity_matches(
         route is None
         or type(decimals) is not int
         or decimals != route.decimals
+    ):
+        return False
+    if (
+        route.network_key == "ethereum"
+        and route.symbol.upper() == "USDT"
+        and route.contract_or_mint != ETHEREUM_MAINNET_USDT_CONTRACT
     ):
         return False
     if route.kind == "native":

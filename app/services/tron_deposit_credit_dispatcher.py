@@ -20,8 +20,8 @@ from app.core.tron_mainnet import (
     TRON_MAINNET_TRX_DECIMALS,
     TRON_MAINNET_USDT_CONTRACT,
     TRON_MAINNET_USDT_DECIMALS,
-    validate_mainnet_trx_identity,
-    validate_mainnet_usdt_identity,
+    validate_mainnet_trx_asset_identity,
+    validate_mainnet_usdt_asset_identity,
 )
 from app.core.tron_trc20 import TRC20_TRANSFER_TOPIC
 from app.database.enums import UserStatus
@@ -301,13 +301,13 @@ class TronDepositCreditDispatcher:
             expected_contract = TRON_MAINNET_USDT_CONTRACT
             expected_topic = TRC20_TRANSFER_TOPIC
             expected_decimals = TRON_MAINNET_USDT_DECIMALS
-            identity_validator = validate_mainnet_usdt_identity
+            identity_validator = validate_mainnet_usdt_asset_identity
             contract_address = token.contract_address or ""
         elif token.symbol == "TRX":
             expected_contract = TRON_MAINNET_NATIVE_CONTRACT_MARKER
             expected_topic = TRON_MAINNET_NATIVE_EVENT_MARKER
             expected_decimals = TRON_MAINNET_TRX_DECIMALS
-            identity_validator = validate_mainnet_trx_identity
+            identity_validator = validate_mainnet_trx_asset_identity
             contract_address = token.contract_address
         else:
             raise TronDepositCreditRejected("deposit_asset_unsupported")
@@ -317,12 +317,10 @@ class TronDepositCreditDispatcher:
                 network_family=network.network_family,
                 chain_id=network.chain_id,
                 is_testnet=network.is_testnet,
-                network_active=network.is_active,
                 token_symbol=token.symbol,
                 token_kind=token.kind.value,
                 token_contract_address=contract_address,
                 token_decimals=token.decimals,
-                token_active=token.is_active,
             )
         except ValueError as exc:
             raise TronDepositCreditRejected("deposit_network_or_token_invalid") from exc

@@ -264,7 +264,7 @@ def test_mainnet_wallet_routes_use_mainnet_rpc_and_configured_asset_identity(
     adapters.get.assert_called_once_with(network_key, chain_id, native_symbol)
 
 
-def test_tron_mainnet_wallet_routes_require_exact_mainnet_assets_and_both_rpcs() -> None:
+def test_tron_mainnet_wallet_routes_remain_hidden_until_registry_ready() -> None:
     network = SimpleNamespace(
         id=91,
         key="tron_mainnet",
@@ -308,14 +308,13 @@ def test_tron_mainnet_wallet_routes_require_exact_mainnet_assets_and_both_rpcs()
 
     routes = available_wallet_routes([network], settings, adapters)
 
-    assert [(route.key, token.symbol) for route, token in routes] == [
-        ("tron_mainnet", "TRX"),
-        ("tron_mainnet", "USDT"),
-    ]
+    assert routes == []
     adapters.get.assert_called_once_with("tron_mainnet", None, "TRX")
 
     settings.tron_mainnet_secondary_rpc_url = ""
+    adapters.get.reset_mock()
     assert available_wallet_routes([network], settings, adapters) == []
+    adapters.get.assert_not_called()
 
 
 def test_wallet_routes_include_shasta_native_trx_but_not_tron_mainnet() -> None:

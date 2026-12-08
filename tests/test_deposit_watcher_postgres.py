@@ -65,9 +65,9 @@ async def watcher_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
             )
             if owner != "norix_test_runner":
                 pytest.fail("Stage22 test database owner is not norix_test_runner")
-            if revision != "0072_testnet_trc20_deposit_guard":
+            if revision != "0073_ethereum_mainnet_usdt_identity":
                 pytest.fail(
-                    "Expected PostgreSQL at revision 0072_testnet_trc20_deposit_guard, "
+                    "Expected PostgreSQL at revision 0073_ethereum_mainnet_usdt_identity, "
                     f"found {revision!r}"
                 )
         yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

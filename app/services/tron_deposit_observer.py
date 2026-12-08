@@ -524,13 +524,12 @@ class TronDepositObserver:
             or network.network_family != "tron"
             or network.chain_id is not None
             or network.is_testnet
-            or network.is_active
             or network.confirmations < 1
             or set(tokens) != {"TRX", "USDT"}
         ):
             raise TronDepositConflict(
-                "Only inactive, explicitly configured TRON Mainnet assets with a finality "
-                "policy are allowed"
+                "Only explicitly configured TRON Mainnet assets with a finality policy "
+                "are allowed"
             )
         usdt = tokens["USDT"]
         trx = tokens["TRX"]
@@ -538,14 +537,12 @@ class TronDepositObserver:
             usdt.kind != AssetKind.TRC20
             or usdt.contract_address != TRON_MAINNET_USDT_CONTRACT
             or usdt.decimals != TRON_MAINNET_USDT_DECIMALS
-            or usdt.is_active
             or trx.kind != AssetKind.NATIVE
             or trx.contract_address is not None
             or trx.decimals != TRON_MAINNET_TRX_DECIMALS
-            or trx.is_active
         ):
             raise TronDepositConflict(
-                "TRON Mainnet token identity is not explicitly configured and inactive"
+                "TRON Mainnet token identity is not explicitly configured"
             )
         try:
             canonical_address = validate_tron_address(address.address)

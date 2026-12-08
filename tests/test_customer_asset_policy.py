@@ -11,6 +11,7 @@ from app.core.mainnet_asset_identity import (
     ETHEREUM_MAINNET_USDT_CONTRACT,
     SOLANA_MAINNET_USDT_MINT,
 )
+from app.core.tron_mainnet import TRON_MAINNET_USDT_CONTRACT
 from app.database.enums import AssetKind, UserStatus
 from app.services.check_service import CheckService
 from app.services.customer_asset_policy import (
@@ -185,6 +186,76 @@ def test_wallet_selection_hides_mainnet_routes_until_production_ready() -> None:
             return Adapter()
 
     assert available_wallet_routes([network], settings, Adapters()) == []
+
+
+def test_wallet_selection_does_not_expose_configured_ethereum_or_tron_routes() -> None:
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        NETWORK_MODE="mainnet",
+        ETHEREUM_MAINNET_RPC_URL="https://ethereum-primary.example",
+        TRON_MAINNET_RPC_URL="https://api.trongrid.io",
+        TRON_MAINNET_SECONDARY_RPC_URL="https://tron-secondary.example",
+    )
+
+    class Adapter:
+        @staticmethod
+        def validate_address(address: str) -> str:
+            return address
+
+        async def get_balance(self, _address: str) -> int:
+            return 0
+
+        async def get_token_balance(self, _address: str, _contract: str) -> int:
+            return 0
+
+        async def estimate_fee(self, **_kwargs: object) -> object:
+            return object()
+
+        async def send_transaction(self, **_kwargs: object) -> object:
+            return object()
+
+    class Adapters:
+        @staticmethod
+        def get(*_args: object) -> Adapter:
+            return Adapter()
+
+    ethereum = _network(
+        network_id=11,
+        key="ethereum_mainnet",
+        testnet=False,
+        chain_id=1,
+    )
+    ethereum.name = "Ethereum Mainnet"
+    ethereum.native_symbol = "ETH"
+    ethereum.tokens = [
+        _token(
+            "USDT",
+            AssetKind.ERC20,
+            contract=ETHEREUM_MAINNET_USDT_CONTRACT,
+            network_id=ethereum.id,
+        ),
+    ]
+
+    tron = _network(
+        network_id=12,
+        family="tron",
+        key="tron_mainnet",
+        testnet=False,
+        chain_id=None,
+    )
+    tron.name = "TRON Mainnet"
+    tron.native_symbol = "TRX"
+    tron.tokens = [
+        _token(
+            "USDT",
+            AssetKind.TRC20,
+            contract=TRON_MAINNET_USDT_CONTRACT,
+            network_id=tron.id,
+        ),
+    ]
+
+    assert available_wallet_routes([ethereum, tron], settings, Adapters()) == []
 
 
 def test_telegram_check_choices_include_only_the_approved_usdt_route() -> None:
