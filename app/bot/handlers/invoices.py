@@ -16,6 +16,7 @@ from app.bot.keyboards.menus import (
     back_kb,
     collect_symbols,
     confirm_invoice_kb,
+    customer_picker_symbols,
     invoice_pay_kb,
     invoices_hub_kb,
     networks_for_asset_kb,
@@ -66,7 +67,7 @@ async def invoice_create(
         return
     await state.set_state(InvoiceStates.choosing_asset)
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    symbols = collect_symbols(networks)
+    symbols = customer_picker_symbols(collect_symbols(networks))
     await _safe_edit(
         callback,
         f"{marks(settings).exchange} <b>Создать счёт</b>\n\nВыбери актив:",
@@ -79,7 +80,10 @@ async def invoice_create(
 async def invoice_symbol(
     callback: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings
 ) -> None:
-    symbol = callback.data.split(":")[-1]  # type: ignore[union-attr]
+    symbol = callback.data.split(":")[-1].upper()  # type: ignore[union-attr]
+    if symbol not in {"USDT", "USDC"}:
+        await callback.answer("Выберите USDT или USDC.", show_alert=True)
+        return
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
     matched = networks_with_symbol(networks, symbol)
     if not matched:

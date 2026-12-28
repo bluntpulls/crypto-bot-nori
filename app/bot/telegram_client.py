@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 
 from app.core.config import Settings
@@ -38,4 +39,5 @@ def create_bot(settings: Settings) -> Bot:
     return Bot(
         token=token,
         session=AiohttpSession(timeout=TELEGRAM_API_TIMEOUT_SECONDS),
+        default=DefaultBotProperties(parse_mode="HTML"),
     )

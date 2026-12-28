@@ -294,7 +294,11 @@ async def check_create_start(
         if network.id not in seen:
             networks.append(network)
             seen.add(network.id)
-    pairs = collect_check_assets(networks, supported_route_ids=supported)
+    pairs = [
+        pair
+        for pair in collect_check_assets(networks, supported_route_ids=supported)
+        if pair[0].upper() in {"USDT", "USDC"}
+    ]
     await _safe_edit(
         callback,
         f"{marks(settings).checks} <b>Создать чек</b>\n\nВыберите актив",
@@ -312,6 +316,9 @@ async def check_pick_symbol(
     wallet_service: WalletService,
 ) -> None:
     symbol = (callback.data or "").rsplit(":", 1)[-1].upper()
+    if symbol not in {"USDT", "USDC"}:
+        await callback.answer("Выберите USDT или USDC.", show_alert=True)
+        return
     routes = await _check_routes(session, settings, wallet_service)
     matched = sort_networks_for_symbol(
         list(

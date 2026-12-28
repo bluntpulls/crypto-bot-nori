@@ -89,7 +89,7 @@ def test_network_registry_hides_technical_test_network_names() -> None:
         "ethereum",
         "Ethereum Sepolia",
         is_testnet=False,
-    ) == "Ethereum · тестовая среда"
+    ) == "Ethereum"
     assert network_display_name("ethereum", "Ethereum", is_testnet=False) == "Ethereum"
 
 

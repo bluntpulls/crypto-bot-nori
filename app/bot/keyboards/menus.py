@@ -104,12 +104,20 @@ def _active_tokens(network) -> list:
     return tokens
 
 
+CUSTOMER_PICKER_SYMBOLS = ("USDT", "USDC")
+
+
+def customer_picker_symbols(symbols: list[str] | set[str]) -> list[str]:
+    found = {symbol.upper() for symbol in symbols}
+    return [symbol for symbol in CUSTOMER_PICKER_SYMBOLS if symbol in found]
+
+
 def collect_symbols(networks: list) -> list[str]:
     found: dict[str, str] = {}
     for network in networks:
         for token in _active_tokens(network):
             found[token.symbol.upper()] = token.symbol
-    return sorted(found.values(), key=lambda s: (asset_priority(s), s.upper()))
+    return customer_picker_symbols(found)
 
 
 def sort_networks_for_symbol(networks: list, symbol: str | None = None) -> list:

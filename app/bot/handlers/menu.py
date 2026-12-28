@@ -22,14 +22,15 @@ from app.bot.branding import custom_emoji_id, marks
 from app.bot.keyboards.menus import (
     assets_pick_kb,
     back_kb,
+    customer_picker_symbols,
     history_kb,
     more_kb,
     networks_for_asset_kb,
     networks_with_symbol,
-    sort_networks_for_symbol,
     receive_actions_kb,
     receive_wallet_picker_kb,
     settings_kb,
+    sort_networks_for_symbol,
     wallet_addresses_kb,
     wallet_create_assets_kb,
     wallet_create_networks_kb,
@@ -150,7 +151,7 @@ async def _show_receive_assets(
         wallet_service.adapters,
     )
     if wallet is None:
-        symbols = sorted({token.symbol for _, token in routes})
+        symbols = customer_picker_symbols({token.symbol for _, token in routes})
     elif wallet.network_id is not None:
         selected_route = next(
             (
@@ -515,7 +516,7 @@ async def _prompt_wallet_create_asset(
 ) -> None:
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
     routes = available_wallet_routes(networks, settings, wallet_service.adapters)
-    symbols = sorted({token.symbol for _, token in routes})
+    symbols = customer_picker_symbols({token.symbol for _, token in routes})
     data = await state.get_data()
     return_target = "receive:start" if data.get("return_to_receive") else "menu:wallets"
     await state.set_state(WalletCreateStates.choosing_asset)
@@ -523,6 +524,7 @@ async def _prompt_wallet_create_asset(
     m = marks(settings)
     await callback.message.answer(
         f"{m.wallet} <b>Новый кошелёк</b>\n\nВыберите актив",
+        parse_mode="HTML",
         reply_markup=wallet_create_assets_kb(
             settings,
             symbols,
@@ -547,6 +549,9 @@ async def wallet_create_asset(
         await callback.answer("Сессия создания кошелька устарела.", show_alert=True)
         return
     symbol = (callback.data or "").rsplit(":", 1)[-1].upper()
+    if symbol not in {"USDT", "USDC"}:
+        await callback.answer("Выберите USDT или USDC.", show_alert=True)
+        return
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
     routes = available_wallet_routes(networks, settings, wallet_service.adapters)
     supported_networks = {
@@ -567,6 +572,7 @@ async def wallet_create_asset(
     await callback.message.answer(
         f"{marks(settings).network} <b>{escape(symbol)}</b>\n\n"
         f"Выберите сеть.{network_note}",
+        parse_mode="HTML",
         reply_markup=wallet_create_networks_kb(
             settings,
             sort_networks_for_symbol(list(supported_networks.values()), symbol),
@@ -692,6 +698,7 @@ async def wallet_create_back_to_network(
     await callback.message.answer(
         f"{marks(settings).network} <b>{escape(data['asset_symbol'])}</b>\n\n"
         "Выберите сеть",
+        parse_mode="HTML",
         reply_markup=wallet_create_networks_kb(
             settings,
             sort_networks_for_symbol(
@@ -789,6 +796,7 @@ async def wallet_create_name(
         f"Актив: <b>{escape(token.symbol)}</b>\n"
         f"Сеть: <b>{escape(_display_network(network))}</b>\n"
         f"Название: <b>{escape(name)}</b>",
+        parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [
@@ -903,6 +911,7 @@ async def wallet_create_confirm(
         f"{escape(data['wallet_name'])}\n"
         f"{escape(data['asset_symbol'])} · {escape(_display_network(network))}\n\n"
         f"Адрес:\n<code>{escape(address)}</code>",
+        parse_mode="HTML",
         reply_markup=receive_actions_kb(
             settings,
             network_key=network.key,
@@ -1096,6 +1105,7 @@ async def wallet_rename_name(
     await state.clear()
     await message.answer(
         f"Имя кошелька обновлено: «{escape(wallet.label)}».",
+        parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="Кошельки", callback_data="menu:wallets")]
@@ -1574,6 +1584,9 @@ async def receive_symbol(
     wallet_service: WalletService,
 ) -> None:
     symbol = callback.data.split(":")[-1].upper()  # type: ignore[union-attr]
+    if symbol not in {"USDT", "USDC"}:
+        await callback.answer("Выберите USDT или USDC.", show_alert=True)
+        return
     await _show_receive_networks(
         callback,
         session,

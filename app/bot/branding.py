@@ -176,7 +176,11 @@ def network_label(
     *,
     is_testnet: bool | None = None,
 ) -> str:
-    label = network_display_name(key, name, is_testnet=is_testnet)
+    label = network_display_name(
+        key,
+        name,
+        is_testnet=settings.is_testnet if is_testnet is None else is_testnet,
+    )
     return f"{network_mark(settings, key)} {escape(label)}"
 
 

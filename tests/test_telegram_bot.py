@@ -137,7 +137,7 @@ def test_transfer_picker_hides_unconfigured_assets_and_tron_testnet() -> None:
         ),
     ]
 
-    assert set(collect_transfer_symbols(networks)) == {"ETH", "SOL"}
+    assert collect_transfer_symbols(networks) == []
     assert transfer_networks_with_symbol(networks, "TRX") == []
 
 

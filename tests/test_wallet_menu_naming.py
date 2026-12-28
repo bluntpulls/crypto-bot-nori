@@ -67,8 +67,8 @@ async def test_wallet_create_starts_with_supported_assets(
         menu,
         "available_wallet_routes",
         lambda *_: [
-            (solana, SimpleNamespace(symbol="SOL")),
-            (eth, SimpleNamespace(symbol="ETH")),
+            (solana, SimpleNamespace(symbol="USDC")),
+            (eth, SimpleNamespace(symbol="USDT")),
         ],
     )
 
@@ -85,8 +85,11 @@ async def test_wallet_create_starts_with_supported_assets(
         for button in row
         if button.callback_data
     ]
-    assert "wallet:create:asset:sol" in callbacks
-    assert "wallet:create:asset:eth" in callbacks
+    assert "wallet:create:asset:usdc" in callbacks
+    assert "wallet:create:asset:usdt" in callbacks
+    assert "wallet:create:asset:sol" not in callbacks
+    assert "wallet:create:asset:eth" not in callbacks
+    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
     assert not any(item.startswith("wallet:create:network:") for item in callbacks)
     assert "receive:start" in callbacks
     assert "wallet:create:cancel" in callbacks
@@ -98,7 +101,7 @@ async def test_wallet_asset_selection_shows_only_supported_networks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     callback = MagicMock(
-        data="wallet:create:asset:eth",
+        data="wallet:create:asset:usdt",
         message=MagicMock(),
     )
     callback.message.answer = AsyncMock()
@@ -123,7 +126,7 @@ async def test_wallet_asset_selection_shows_only_supported_networks(
 
     await menu.wallet_create_asset(callback, session, settings, MagicMock(), state)
 
-    state.update_data.assert_awaited_once_with(asset_symbol="ETH", network_key=None)
+    state.update_data.assert_awaited_once_with(asset_symbol="USDT", network_key=None)
     state.set_state.assert_awaited_once_with(menu.WalletCreateStates.choosing_network)
     assert "Выберите сеть" in callback.message.answer.await_args.args[0]
     callbacks = [
@@ -160,7 +163,7 @@ async def test_wallet_create_back_returns_to_asset_picker(
     monkeypatch.setattr(
         menu,
         "available_wallet_routes",
-        lambda *_: [(SimpleNamespace(key="solana"), SimpleNamespace(symbol="SOL"))],
+        lambda *_: [(SimpleNamespace(key="solana"), SimpleNamespace(symbol="USDC"))],
     )
 
     await menu.wallet_create_back_to_assets(
@@ -181,7 +184,7 @@ async def test_wallet_create_back_returns_to_asset_picker(
         for button in row
         if button.callback_data
     ]
-    assert "wallet:create:asset:sol" in callbacks
+    assert "wallet:create:asset:usdc" in callbacks
     callback.answer.assert_awaited_once()
 
 
@@ -228,6 +231,7 @@ async def test_wallet_name_requires_explicit_creation_confirmation(
     state.set_state.assert_awaited_once_with(menu.WalletCreateStates.confirming)
     assert "Создание кошелька" in message.answer.await_args.args[0]
     assert "Personal ETH" in message.answer.await_args.args[0]
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
     callbacks = [
         button.callback_data
         for row in message.answer.await_args.kwargs["reply_markup"].inline_keyboard
@@ -928,7 +932,7 @@ async def test_send_asset_selection_requires_an_explicit_network(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     callback = MagicMock(
-        data="send:sym:ETH",
+        data="send:sym:USDT",
         from_user=SimpleNamespace(id=123),
     )
     callback.answer = AsyncMock()
@@ -941,10 +945,10 @@ async def test_send_asset_selection_requires_an_explicit_network(
         network_family="evm",
         tokens=[
             SimpleNamespace(
-                symbol="ETH",
-                kind=AssetKind.NATIVE,
+                symbol="USDT",
+                kind=AssetKind.ERC20,
                 is_active=True,
-                contract_address=None,
+                contract_address="0x" + "1" * 40,
             )
         ],
     )
@@ -976,4 +980,4 @@ async def test_send_asset_selection_requires_an_explicit_network(
         for button in row
         if button.callback_data
     ]
-    assert "send:asset:ethereum:ETH" in callbacks
+    assert "send:asset:ethereum:USDT" in callbacks

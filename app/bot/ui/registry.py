@@ -537,6 +537,8 @@ def network_display_name(
         if not name or name.casefold() in {"network", "chain"}:
             name = "Сеть"
 
+    if is_testnet is False:
+        return name
     inferred_testnet = key == "tron_shasta" or any(
         marker in raw.casefold() for marker in NETWORK_TEST_MARKERS
     )

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bot.branding import marks
 from app.bot.keyboards.menus import (
     assets_pick_kb,
+    customer_picker_symbols,
     networks_for_asset_kb,
     send_cancel_kb,
     send_recipient_kb,
@@ -119,7 +120,7 @@ async def _show_send_assets(
     from app.bot.ui.photos import _STATIC_FILE_IDS, show_static_card
 
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    symbols = sorted(
+    symbols = customer_picker_symbols(
         {
             token.symbol
             for _, token in available_wallet_routes(
@@ -522,6 +523,9 @@ async def send_symbol(
     wallet_service: WalletService,
 ) -> None:
     symbol = callback.data.split(":")[-1].upper()  # type: ignore[union-attr]
+    if symbol not in {"USDT", "USDC"}:
+        await callback.answer("Выберите USDT или USDC.", show_alert=True)
+        return
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
     matched = sort_networks_for_symbol(
         list(
