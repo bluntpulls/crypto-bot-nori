@@ -51,6 +51,56 @@ class TronBroadcastUncertain(TronBroadcastError):
     """A signed transaction may have reached a provider; never rebroadcast blindly."""
 
 
+class LocalTronMainnetBroadcastClient:
+    """Broadcast a durably signed customer withdrawal through the configured Mainnet RPC."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    async def broadcast_transaction(
+        self,
+        *,
+        signed_transaction_hex: str,
+        network_key: str,
+        transaction_id: str,
+        idempotency_key: str,
+        request_fingerprint: str,
+    ) -> TronBroadcastResult:
+        del idempotency_key, request_fingerprint
+        financial_execution.assert_mainnet_broadcast_allowed(
+            "TRON Mainnet customer broadcast"
+        )
+        if network_key != TRON_MAINNET_NETWORK_KEY:
+            raise TronBroadcastError("Local TRON broadcast is limited to Mainnet")
+        import httpx
+
+        endpoint = self.settings.tron_mainnet_rpc_url.rstrip("/") + "/wallet/broadcasthex"
+        headers = {}
+        api_key = self.settings.tron_mainnet_api_key.get_secret_value().strip()
+        if api_key:
+            headers["TRON-PRO-API-KEY"] = api_key
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.post(
+                    endpoint,
+                    headers=headers,
+                    json={"transaction": signed_transaction_hex},
+                )
+        except httpx.RequestError as exc:
+            raise TronBroadcastUncertain(
+                "TRON Mainnet broadcast outcome is uncertain"
+            ) from exc
+        payload = response.json() if response.content else {}
+        accepted = bool(payload.get("result") is True)
+        returned_id = payload.get("txid") or transaction_id
+        return TronBroadcastResult(
+            accepted=accepted,
+            transaction_id=str(returned_id) if returned_id else None,
+            response_evidence=response.text[:500],
+            outcome="accepted" if accepted else "rejected",
+        )
+
+
 class UnavailableTronBroadcastClient:
     async def broadcast_transaction(
         self,
@@ -97,6 +147,12 @@ class TronWithdrawalBroadcaster:
                     settings,
                     HttpProductionBroadcasterTransport(settings),
                 )
+            elif (
+                getattr(settings, "custodial_enabled", False)
+                and getattr(settings, "mainnet_broadcast_enabled", False)
+                and str(getattr(settings, "tron_mainnet_rpc_url", "")).strip()
+            ):
+                client = LocalTronMainnetBroadcastClient(settings)
             else:
                 client = UnavailableTronBroadcastClient()
         self.client = client

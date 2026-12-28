@@ -7,6 +7,7 @@ from typing import Protocol
 from uuid import UUID
 
 import httpx
+from eth_account import Account
 
 from app.core.config import Settings
 
@@ -29,6 +30,32 @@ class EthereumSigningProvider(Protocol):
     ) -> SignedEthereumTransaction: ...
 
 
+class LocalCustodialSigningProvider:
+    """Sign with the encrypted custodial wallet key for a private deployment."""
+
+    def __init__(self, private_key: str) -> None:
+        if not private_key:
+            raise ValueError("Custodial signing key is missing")
+        self._private_key = private_key
+
+    async def sign_transaction(
+        self,
+        *,
+        operation_id: UUID,
+        sender: str,
+        transaction: Mapping[str, object],
+    ) -> SignedEthereumTransaction:
+        del operation_id
+        signed = Account.sign_transaction(dict(transaction), self._private_key)
+        recovered = Account.recover_transaction(signed.raw_transaction)
+        if recovered.lower() != sender.lower():
+            raise RuntimeError("Custodial signature does not match the wallet address")
+        return SignedEthereumTransaction(
+            raw_transaction=bytes(signed.raw_transaction),
+            signer_id="custodial-local",
+        )
+
+
 class RemoteEthereumSigningProvider:
     """Request transaction signatures from an isolated KMS/HSM-backed signer."""
 
@@ -42,7 +69,7 @@ class RemoteEthereumSigningProvider:
     ) -> None:
         if not service_url.startswith("https://") or not bearer_token.strip():
             raise ValueError("External EVM signing service is not configured")
-        if network_key not in {"ethereum", "bsc", "polygon"}:
+        if network_key not in {"ethereum", "bsc", "polygon", "arbitrum", "base"}:
             raise ValueError("External EVM signing service network is unsupported")
         self.service_url = service_url.rstrip("/")
         self._bearer_token = bearer_token

@@ -158,18 +158,26 @@ def main_menu_kb(settings: Settings, *, hide_balance: bool = False) -> InlineKey
         ),
         _button(
             settings,
+            text_key="checks",
+            title="Чеки",
+            callback_data="menu:checks",
+        ),
+    )
+    builder.row(
+        _button(
+            settings,
             text_key="user",
             title="Мой кабинет",
             callback_data="menu:cabinet",
         ),
-    )
-    builder.row(
         _button(
             settings,
             text_key="settings",
             title="Настройки",
             callback_data="menu:settings",
         ),
+    )
+    builder.row(
         _button(
             settings,
             text_key="help",

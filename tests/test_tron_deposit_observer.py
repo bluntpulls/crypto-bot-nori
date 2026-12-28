@@ -77,9 +77,9 @@ async def deposit_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage33 test database owner is not norix_test_runner")
-        if revision != "0080_ledger_status_nonce_lock":
+        if revision != "0081_mainnet_wallet_networks":
             pytest.fail(
-                "Expected schema 0080_ledger_status_nonce_lock, "
+                "Expected schema 0081_mainnet_wallet_networks, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -433,7 +433,7 @@ async def test_pending_deposit_resumes_confirms_and_credits_exactly_once(
     async with deposit_sessions() as session:
         assert await session.scalar(
             text("SELECT version_num FROM alembic_version")
-        ) == "0080_ledger_status_nonce_lock"
+        ) == "0081_mainnet_wallet_networks"
 
 
 @pytest.mark.asyncio

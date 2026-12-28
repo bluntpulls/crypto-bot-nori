@@ -100,9 +100,9 @@ async def quote_session():
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0080_ledger_status_nonce_lock":
+        if version != "0081_mainnet_wallet_networks":
             pytest.fail(
-                "Expected Stage 28 schema 0080_ledger_status_nonce_lock, "
+                "Expected Stage 28 schema 0081_mainnet_wallet_networks, "
                 f"found {version!r}"
             )
 
@@ -3085,7 +3085,7 @@ async def test_process_restart_marks_signed_missing_withdrawal_uncertain_without
         )
         transaction = await restarted_session.get(Transaction, tx_id)
         assert operation is not None and operation.status == "uncertain"
-        assert transaction is not None and transaction.status == TxStatus.PENDING
+        assert transaction is not None and transaction.status == TxStatus.SIGNED
         assert transaction.error_message == (
             "Broadcast status could not be verified; do not resubmit"
         )

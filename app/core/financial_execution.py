@@ -2,14 +2,33 @@
 
 from __future__ import annotations
 
-from typing import Final, NoReturn, Protocol
+import os
+from typing import Protocol
 
 from app.core.rpc_policy import TESTNET_CHAIN_IDS
 
-FINANCIAL_EXECUTION_ENABLED: Final = False
-TESTNET_EXECUTION_NETWORKS: Final = frozenset(
+TESTNET_EXECUTION_NETWORKS: frozenset[str] = frozenset(
     {"ethereum", "bsc", "polygon", "arbitrum", "base", "solana", "tron_shasta"}
 )
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def financial_execution_enabled() -> bool:
+    return _env_flag("FINANCIAL_EXECUTION_ENABLED", True)
+
+
+def mainnet_broadcast_enabled() -> bool:
+    return _env_flag("MAINNET_BROADCAST_ENABLED", True)
+
+
+# Snapshot used by monitoring and tests. Call financial_execution_enabled() for live checks.
+FINANCIAL_EXECUTION_ENABLED: bool = financial_execution_enabled()
 
 
 class TestnetExecutionSettings(Protocol):
@@ -26,11 +45,20 @@ class FinancialExecutionDisabledError(RuntimeError):
     """Raised when an execution path is reached while execution is disabled."""
 
 
-def assert_financial_execution_allowed(operation: str) -> NoReturn:
+def assert_financial_execution_allowed(operation: str) -> None:
     del operation
-    raise FinancialExecutionDisabledError(
-        "Financial execution is disabled by the application policy"
-    )
+    if not financial_execution_enabled():
+        raise FinancialExecutionDisabledError(
+            "Financial execution is disabled by the application policy"
+        )
+
+
+def assert_mainnet_broadcast_allowed(operation: str) -> None:
+    assert_financial_execution_allowed(operation)
+    if not mainnet_broadcast_enabled():
+        raise FinancialExecutionDisabledError(
+            "Mainnet broadcasting is disabled by the application policy"
+        )
 
 
 def assert_testnet_execution_enabled(settings: TestnetExecutionSettings) -> None:

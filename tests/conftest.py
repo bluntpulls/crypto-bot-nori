@@ -5,6 +5,8 @@ import pytest
 # Ensure settings can load during unit tests without a full .env
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123456789:TEST")
 os.environ.setdefault("NETWORK_MODE", "testnet")
+os.environ.setdefault("FINANCIAL_EXECUTION_ENABLED", "false")
+os.environ.setdefault("MAINNET_BROADCAST_ENABLED", "false")
 os.environ.setdefault("CUSTODIAL_ENABLED", "true")
 os.environ.setdefault("ENCRYPTION_KEY", "aiAyYpkEyHCmMEpktHgQ289AAq6jyClZGqEY2sb7VmE=")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://wallet:wallet@localhost:5432/wallet_bot")

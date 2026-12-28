@@ -78,10 +78,11 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0078_tron_pin_authorized_withdrawals",
         "0079_tron_deposit_activation",
         "0080_ledger_status_nonce_lock",
+        "0081_mainnet_wallet_networks",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0080_ledger_status_nonce_lock"
+    "0044_worker_instance_monitoring through 0081_mainnet_wallet_networks"
 )
 ALERT_TYPES = frozenset(
     {

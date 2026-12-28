@@ -189,7 +189,11 @@ def test_erc20_symbol_decoder_supports_dynamic_and_bytes32_metadata() -> None:
 
 
 def test_unconfigured_asset_and_wrong_token_decimals_fail_closed() -> None:
-    settings = Settings(_env_file=None, TELEGRAM_BOT_TOKEN="123456789:test")
+    settings = Settings(
+        _env_file=None,
+        TELEGRAM_BOT_TOKEN="123456789:test",
+        ETHEREUM_MAINNET_USDC_CONTRACT="",
+    )
     usdc = next(
         asset for asset in assets_for_network("ethereum", settings)
         if asset.symbol == "USDC"
@@ -207,7 +211,7 @@ def test_unconfigured_asset_and_wrong_token_decimals_fail_closed() -> None:
             return _rpc_response(request, _word(18))
         raise AssertionError(f"Unexpected RPC method: {payload['method']}")
 
-    provider = _provider(handler)
+    provider = _provider(handler, settings)
 
     with pytest.raises(EthereumMainnetDataError, match="not explicitly configured"):
         asyncio.run(provider.get_asset_balance(_OWNER, usdc))

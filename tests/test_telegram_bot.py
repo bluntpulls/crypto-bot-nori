@@ -58,6 +58,7 @@ def test_main_menu_exposes_primary_wallet_sections() -> None:
         "menu:history",
         "menu:balances",
         "menu:cabinet",
+        "menu:checks",
         "menu:settings",
         "menu:help",
     } == callbacks

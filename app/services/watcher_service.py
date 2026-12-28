@@ -1167,7 +1167,7 @@ class WatcherService:
                     select(Transaction)
                     .where(
                         Transaction.direction == TxDirection.WITHDRAWAL,
-                        Transaction.status == TxStatus.PENDING,
+                        Transaction.status.in_((TxStatus.CREATED, TxStatus.PENDING)),
                         Transaction.tx_hash.is_(None),
                         Transaction.transfer_quote_id.is_not(None),
                         Transaction.created_at <= unsigned_cutoff,

@@ -1178,7 +1178,11 @@ async def miniapp_transfer(
             previous_tx = await session.get(Transaction, operation.transaction_id)
             if previous_tx is None:
                 raise RuntimeError("Withdrawal operation transaction is missing")
-            if previous_tx.status == TxStatus.PENDING:
+            if previous_tx.status in {
+                TxStatus.CREATED,
+                TxStatus.PENDING,
+                TxStatus.SIGNED,
+            }:
                 return await _operation_response(session, operation)
             if previous_tx.status in {TxStatus.FAILED, TxStatus.CANCELLED}:
                 operation.status = "failed"
@@ -1213,7 +1217,11 @@ async def miniapp_transfer(
             )
             if existing_tx is not None:
                 operation.transaction_id = existing_tx.id
-                if existing_tx.status == TxStatus.PENDING:
+                if existing_tx.status in {
+                    TxStatus.CREATED,
+                    TxStatus.PENDING,
+                    TxStatus.SIGNED,
+                }:
                     await session.commit()
                     return await _operation_response(session, operation)
                 if existing_tx.status in {TxStatus.FAILED, TxStatus.CANCELLED}:
@@ -1356,7 +1364,11 @@ async def miniapp_transfer(
                 idempotency_key=body.idempotency_key,
                 block_other_pending_withdrawals=True,
             )
-            if tx.status == TxStatus.PENDING:
+            if tx.status in {
+                TxStatus.CREATED,
+                TxStatus.PENDING,
+                TxStatus.SIGNED,
+            }:
                 operation.transaction_id = tx.id
                 operation.status = "pending"
                 await session.commit()

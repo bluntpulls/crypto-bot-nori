@@ -245,6 +245,20 @@ class CheckService:
             claim.terminal_reason = terminal_reason
             claim.terminal_at = now
 
+    async def _journal_available(
+        self,
+        wallet_id: int,
+        network_key: str,
+        symbol: str,
+    ) -> Decimal:
+        balances = await FinancialLedgerService(self.session).wallet_account_balances(
+            wallet_id
+        )
+        for balance_network, balance_symbol, amount in balances:
+            if balance_network == network_key and balance_symbol.upper() == symbol.upper():
+                return Decimal(str(amount))
+        return Decimal("0")
+
     async def reserved_amount(self, user_id: int, network_id: int, symbol: str) -> Decimal:
         rows = await self.session.scalars(
             select(PaymentCheck).where(
@@ -306,20 +320,12 @@ class CheckService:
         except PermissionError as exc:
             raise ValueError(str(exc)) from exc
 
-        lines = await self.balances.get_wallet_balances(wallet)
-        available = Decimal("0")
-        for line in lines:
-            if line.network_key == network_key and line.symbol == symbol:
-                available = line.amount
-                break
-
-        # Factor ledger net into free balance
-        from app.services.ledger_service import LedgerService
-
-        ledger = LedgerService(self.session)
-        ledger_net = await ledger.net_balance(user.id, network.id, symbol)
+        await self.session.scalar(
+            select(User).where(User.id == user.id).with_for_update()
+        )
+        available = await self._journal_available(wallet.id, network_key, symbol)
         reserved = await self.reserved_amount(user.id, network.id, symbol)
-        free = available + ledger_net - reserved
+        free = available - reserved
         need = amount * max_activations
         if free < need:
             raise ValueError(
@@ -453,22 +459,18 @@ class CheckService:
         except PermissionError as exc:
             raise ValueError(str(exc)) from exc
 
-        lines = await self.balances.get_wallet_balances(wallet)
-        available = Decimal("0")
-        for line in lines:
-            if line.network_key == network.key and line.symbol == check.asset_symbol:
-                available = line.amount
-                break
-        from app.services.ledger_service import LedgerService
-
-        ledger_net = await LedgerService(self.session).net_balance(
-            user.id, network.id, check.asset_symbol
+        await self.session.scalar(
+            select(User).where(User.id == user.id).with_for_update()
         )
-        # Reserved excluding this check's current hold
+        available = await self._journal_available(
+            wallet.id,
+            network.key,
+            check.asset_symbol,
+        )
         reserved_all = await self.reserved_amount(user.id, network.id, check.asset_symbol)
         current_hold = Decimal(str(check.amount)) * rem
         reserved_others = reserved_all - current_hold
-        free = available + ledger_net - reserved_others
+        free = available - reserved_others
         need = amount * rem
         if free < need:
             raise ValueError(f"Недостаточно средств. Нужно: {need}, доступно: {free}")

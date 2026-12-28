@@ -8,6 +8,8 @@ EVM_MAINNET_NETWORKS: Final = MappingProxyType(
         "ethereum_mainnet": ("ethereum", 1, "ETH"),
         "bsc_mainnet": ("bsc", 56, "BNB"),
         "polygon_mainnet": ("polygon", 137, "POL"),
+        "arbitrum_mainnet": ("arbitrum", 42161, "ETH"),
+        "base_mainnet": ("base", 8453, "ETH"),
     }
 )
 

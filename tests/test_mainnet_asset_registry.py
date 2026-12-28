@@ -24,6 +24,8 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
         "ethereum",
         "bsc",
         "polygon",
+        "arbitrum",
+        "base",
         "tron_mainnet",
         "solana_mainnet",
     }
@@ -35,7 +37,7 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
     assert all(route.confirmation_threshold is None for route in MAINNET_ASSET_REGISTRY)
 
     token_routes = [route for route in MAINNET_ASSET_REGISTRY if route.kind == "token"]
-    assert len(token_routes) == 8
+    assert len(token_routes) == 12
     tron_usdt = next(
         route for route in token_routes if route.network_key == "tron_mainnet"
     )
@@ -49,7 +51,7 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
     }
     assert set(ethereum_tokens) == {"USDT", "USDC"}
     assert ethereum_tokens["USDT"].contract_or_mint == ETHEREUM_MAINNET_USDT_CONTRACT
-    assert ethereum_tokens["USDC"].contract_or_mint is None
+    assert ethereum_tokens["USDC"].contract_or_mint == "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
     assert all(route.decimals == 6 for route in ethereum_tokens.values())
     assert {
         route.symbol: route.decimals
@@ -61,19 +63,27 @@ def test_mainnet_registry_contains_only_disabled_routes_without_invented_tokens(
         for route in token_routes
         if route.network_key == "polygon"
     } == {"USDT": 6, "USDC": 6}
-    assert all(
-        route.contract_or_mint is None
+    assert {
+        route.symbol: route.contract_or_mint
         for route in token_routes
-        if route.network_key in {"bsc", "polygon"}
-    )
-    solana_usdt = next(
-        route
+        if route.network_key == "bsc"
+    }["USDT"] == "0x55d398326f99059fF775485246999027B3197955"
+    assert {
+        route.symbol: route.contract_or_mint
+        for route in token_routes
+        if route.network_key == "polygon"
+    } == {
+        "USDT": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+        "USDC": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+    }
+    solana_tokens = {
+        route.symbol: route
         for route in token_routes
         if route.network_key == "solana_mainnet"
-    )
-    assert solana_usdt.symbol == "USDT"
-    assert solana_usdt.contract_or_mint == SOLANA_MAINNET_USDT_MINT
-    assert solana_usdt.decimals == SOLANA_MAINNET_USDT_DECIMALS
+    }
+    assert set(solana_tokens) == {"USDT", "USDC"}
+    assert solana_tokens["USDT"].contract_or_mint == SOLANA_MAINNET_USDT_MINT
+    assert solana_tokens["USDT"].decimals == SOLANA_MAINNET_USDT_DECIMALS
 
 
 def test_ethereum_token_contracts_are_explicit_and_never_auto_enabled() -> None:

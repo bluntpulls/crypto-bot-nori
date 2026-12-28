@@ -217,6 +217,24 @@ class EthereumMainnetWithdrawalBroadcaster:
             operation_id=operation.id,
             quote_id=quote.id,
         )
+        if adapter.signing_provider is None:
+            if (
+                not self.settings.custodial_enabled
+                or not self.settings.mainnet_broadcast_enabled
+            ):
+                raise FinancialLedgerConflict(
+                    "EVM Mainnet signing requires a configured signer or custodial broadcast"
+                )
+            from app.services.ethereum_signing_provider import (
+                LocalCustodialSigningProvider,
+            )
+
+            adapter.signing_provider = LocalCustodialSigningProvider(
+                self.wallets.unlock_private_key(wallet)
+            )
+        financial_execution.assert_mainnet_broadcast_allowed(
+            "EVM Mainnet reviewed withdrawal"
+        )
         await adapter.verify_network_identity()
         locked_network = await self.session.scalar(
             select(SupportedNetwork)

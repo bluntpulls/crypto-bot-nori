@@ -114,7 +114,7 @@ MAINNET_ASSET_REGISTRY = (
         network_key="ethereum",
         symbol="USDC",
         kind="token",
-        contract_or_mint=None,
+        contract_or_mint="0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
         decimals=6,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
@@ -138,7 +138,7 @@ MAINNET_ASSET_REGISTRY = (
         network_key="bsc",
         symbol="USDT",
         kind="token",
-        contract_or_mint=None,
+        contract_or_mint="0x55d398326f99059fF775485246999027B3197955",
         decimals=18,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
@@ -174,7 +174,7 @@ MAINNET_ASSET_REGISTRY = (
         network_key="polygon",
         symbol="USDT",
         kind="token",
-        contract_or_mint=None,
+        contract_or_mint="0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
         decimals=6,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
@@ -186,7 +186,67 @@ MAINNET_ASSET_REGISTRY = (
         network_key="polygon",
         symbol="USDC",
         kind="token",
+        contract_or_mint="0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="arbitrum",
+        symbol="ETH",
+        kind="native",
         contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="arbitrum",
+        symbol="USDT",
+        kind="token",
+        contract_or_mint="0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="arbitrum",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint="0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="base",
+        symbol="ETH",
+        kind="native",
+        contract_or_mint=None,
+        decimals=18,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
+    MainnetAssetRoute(
+        network_key="base",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         decimals=6,
         minimum_withdrawal_base_units=None,
         minimum_deposit_base_units=None,
@@ -242,6 +302,18 @@ MAINNET_ASSET_REGISTRY = (
         confirmation_threshold=None,
         operational_status="disabled",
     ),
+    MainnetAssetRoute(
+        network_key="solana_mainnet",
+        symbol="USDC",
+        kind="token",
+        contract_or_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        decimals=6,
+        minimum_withdrawal_base_units=None,
+        minimum_deposit_base_units=None,
+        fee_policy=None,
+        confirmation_threshold=None,
+        operational_status="disabled",
+    ),
 )
 
 
@@ -261,6 +333,14 @@ def assets_for_network(
         "ethereum": {
             "USDC": "ethereum_mainnet_usdc_contract",
         },
+        "arbitrum": {
+            "USDT": "arbitrum_mainnet_usdt_contract",
+            "USDC": "arbitrum_mainnet_usdc_contract",
+        },
+        "base": {
+            "USDT": "base_mainnet_usdt_contract",
+            "USDC": "base_mainnet_usdc_contract",
+        },
         "bsc": {
             "USDT": "bsc_mainnet_usdt_contract",
             "USDC": "bsc_mainnet_usdc_contract",
@@ -271,18 +351,37 @@ def assets_for_network(
         },
         "solana_mainnet": {
             "USDT": "solana_mainnet_usdt_mint",
+            "USDC": "solana_mainnet_usdc_mint",
         },
     }
     contracts = {
         symbol: getattr(settings, field_name, "")
         for symbol, field_name in contract_fields.get(network_key, {}).items()
     }
-    return tuple(
+    resolved = tuple(
         replace(route, contract_or_mint=contracts[route.symbol] or None)
         if route.symbol in contracts and route.kind == "token"
         else route
         for route in routes
     )
+    if not getattr(settings, "mainnet_broadcast_enabled", False):
+        return resolved
+    enabled: list[MainnetAssetRoute] = []
+    for route in resolved:
+        if route.kind == "token" and not route.contract_or_mint:
+            enabled.append(route)
+            continue
+        enabled.append(
+            replace(
+                route,
+                operational_status="enabled",
+                minimum_withdrawal_base_units=route.minimum_withdrawal_base_units or 1,
+                minimum_deposit_base_units=route.minimum_deposit_base_units or 1,
+                fee_policy=route.fee_policy or "quoted-network-fee",
+                confirmation_threshold=route.confirmation_threshold or 1,
+            )
+        )
+    return tuple(enabled)
 
 
 def asset_route_for(

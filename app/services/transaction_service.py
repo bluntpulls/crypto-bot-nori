@@ -373,7 +373,11 @@ class TransactionService:
         network, token, from_address, checksum, fee = await self.estimate_withdrawal(
             wallet, network_key, symbol, to_address, amount
         )
-        if is_evm_mainnet_network(network):
+        if not self.settings.is_testnet:
+            financial_execution.assert_mainnet_broadcast_allowed(
+                "Mainnet reviewed withdrawal"
+            )
+        elif is_evm_mainnet_network(network):
             financial_execution.assert_financial_execution_allowed(
                 "EVM Mainnet reviewed withdrawal"
             )
@@ -584,7 +588,7 @@ class TransactionService:
                 )
             elif network.network_family == "tron":
                 private_key = self.wallets.unlock_tron_key(wallet)
-            elif network.key == "solana":
+            elif network.network_family == "solana":
                 private_key = self.wallets.unlock_solana_key(wallet)
             else:
                 private_key = self.wallets.unlock_private_key(wallet)

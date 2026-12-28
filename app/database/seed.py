@@ -235,25 +235,189 @@ TESTNET_NETWORKS = [
 ]
 
 
+def _mainnet_token(
+    symbol: str,
+    name: str,
+    kind: AssetKind,
+    decimals: int,
+    coingecko_id: str,
+    contract_address: str | None = None,
+) -> dict:
+    token = {
+        "symbol": symbol,
+        "name": name,
+        "kind": kind,
+        "decimals": decimals,
+        "coingecko_id": coingecko_id,
+        "is_active": kind == AssetKind.NATIVE or bool(contract_address),
+    }
+    if contract_address:
+        token["contract_address"] = contract_address
+    return token
+
+
 MAINNET_NETWORKS = [
+    {
+        "key": "ethereum_mainnet",
+        "network_family": "evm",
+        "name": "Ethereum",
+        "chain_id": 1,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "ETH",
+        "explorer_url": "https://etherscan.io",
+        "tokens": [
+            _mainnet_token("ETH", "Ethereum", AssetKind.NATIVE, 18, "ethereum"),
+            _mainnet_token(
+                "USDT",
+                "Tether USD",
+                AssetKind.ERC20,
+                6,
+                "tether",
+                "0xdac17f958d2ee523a2206206994597c13d831ec7",
+            ),
+            _mainnet_token(
+                "USDC",
+                "USD Coin",
+                AssetKind.ERC20,
+                6,
+                "usd-coin",
+                "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+            ),
+        ],
+    },
+    {
+        "key": "arbitrum_mainnet",
+        "network_family": "evm",
+        "name": "Arbitrum One",
+        "chain_id": 42161,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "ETH",
+        "explorer_url": "https://arbiscan.io",
+        "tokens": [
+            _mainnet_token("ETH", "Ethereum", AssetKind.NATIVE, 18, "ethereum"),
+            _mainnet_token(
+                "USDT",
+                "Tether USD",
+                AssetKind.ERC20,
+                6,
+                "tether",
+                "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+            ),
+            _mainnet_token(
+                "USDC",
+                "USD Coin",
+                AssetKind.ERC20,
+                6,
+                "usd-coin",
+                "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            ),
+        ],
+    },
+    {
+        "key": "base_mainnet",
+        "network_family": "evm",
+        "name": "Base",
+        "chain_id": 8453,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "ETH",
+        "explorer_url": "https://basescan.org",
+        "tokens": [
+            _mainnet_token("ETH", "Ethereum", AssetKind.NATIVE, 18, "ethereum"),
+            _mainnet_token(
+                "USDC",
+                "USD Coin",
+                AssetKind.ERC20,
+                6,
+                "usd-coin",
+                "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            ),
+        ],
+    },
+    {
+        "key": "bsc_mainnet",
+        "network_family": "evm",
+        "name": "BNB Smart Chain",
+        "chain_id": 56,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "BNB",
+        "explorer_url": "https://bscscan.com",
+        "tokens": [
+            _mainnet_token("BNB", "BNB", AssetKind.NATIVE, 18, "binancecoin"),
+            _mainnet_token(
+                "USDT",
+                "Tether USD",
+                AssetKind.ERC20,
+                18,
+                "tether",
+                "0x55d398326f99059fF775485246999027B3197955",
+            ),
+        ],
+    },
+    {
+        "key": "polygon_mainnet",
+        "network_family": "evm",
+        "name": "Polygon PoS",
+        "chain_id": 137,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "POL",
+        "explorer_url": "https://polygonscan.com",
+        "tokens": [
+            _mainnet_token("POL", "POL", AssetKind.NATIVE, 18, "polygon-ecosystem-token"),
+            _mainnet_token(
+                "USDT",
+                "Tether USD",
+                AssetKind.ERC20,
+                6,
+                "tether",
+                "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+            ),
+            _mainnet_token(
+                "USDC",
+                "USD Coin",
+                AssetKind.ERC20,
+                6,
+                "usd-coin",
+                "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+            ),
+        ],
+    },
     {
         "key": SOLANA_MAINNET_NETWORK_KEY,
         "network_family": "solana",
-        "name": "Solana Mainnet",
+        "name": "Solana",
         "chain_id": SOLANA_MAINNET_CHAIN_ID,
         "is_testnet": False,
-        "is_active": False,
+        "is_active": True,
         "native_symbol": "SOL",
         "explorer_url": "https://solscan.io",
         "tokens": [
-            {
-                "symbol": "SOL",
-                "name": "Solana",
-                "kind": AssetKind.NATIVE,
-                "decimals": 9,
-                "coingecko_id": "solana",
-                "is_active": False,
-            },
+            _mainnet_token("SOL", "Solana", AssetKind.NATIVE, 9, "solana"),
+        ],
+    },
+    {
+        "key": "tron_mainnet",
+        "network_family": "tron",
+        "name": "TRON",
+        "chain_id": None,
+        "is_testnet": False,
+        "is_active": True,
+        "native_symbol": "TRX",
+        "explorer_url": "https://tronscan.org",
+        "tokens": [
+            _mainnet_token("TRX", "TRON", AssetKind.NATIVE, 6, "tron"),
+            _mainnet_token(
+                "USDT",
+                "Tether USD",
+                AssetKind.TRC20,
+                6,
+                "tether",
+                "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+            ),
         ],
     },
 ]
@@ -317,14 +481,57 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                     tokens.append(
                         {
                             "symbol": symbol,
-                            "name": "Configured Solana SPL token",
+                            "name": "Tether USD" if symbol == "USDT" else "USD Coin",
                             "kind": AssetKind.SPL,
                             "contract_address": mint,
                             "decimals": decimals,
                             "coingecko_id": "tether" if symbol == "USDT" else "usd-coin",
-                            "is_active": False,
+                            "is_active": True,
                         }
                     )
+        mainnet_contract_overrides = {
+            "ethereum_mainnet": {
+                "USDC": settings.ethereum_mainnet_usdc_contract,
+            },
+            "bsc_mainnet": {
+                "USDT": settings.bsc_mainnet_usdt_contract,
+                "USDC": settings.bsc_mainnet_usdc_contract,
+            },
+            "polygon_mainnet": {
+                "USDT": settings.polygon_mainnet_usdt_contract,
+                "USDC": settings.polygon_mainnet_usdc_contract,
+            },
+            "arbitrum_mainnet": {
+                "USDT": settings.arbitrum_mainnet_usdt_contract,
+                "USDC": settings.arbitrum_mainnet_usdc_contract,
+            },
+            "base_mainnet": {
+                "USDT": settings.base_mainnet_usdt_contract,
+                "USDC": settings.base_mainnet_usdc_contract,
+            },
+        }
+        for symbol, contract in mainnet_contract_overrides.get(item["key"], {}).items():
+            contract = (contract or "").strip()
+            if not contract:
+                tokens = [token for token in tokens if token["symbol"] != symbol]
+                continue
+            found_token = False
+            for token in tokens:
+                if token["symbol"] == symbol:
+                    token["contract_address"] = contract
+                    token["is_active"] = True
+                    found_token = True
+            if not found_token:
+                tokens.append(
+                    _mainnet_token(
+                        symbol,
+                        "Tether USD" if symbol == "USDT" else "USD Coin",
+                        AssetKind.ERC20,
+                        18 if item["key"] == "bsc_mainnet" else 6,
+                        "tether" if symbol == "USDT" else "usd-coin",
+                        contract,
+                    )
+                )
         existing = await session.scalar(
             select(SupportedNetwork).where(SupportedNetwork.key == item["key"])
         )
@@ -349,8 +556,8 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
             network.chain_id = item["chain_id"]
             network.is_testnet = item.get("is_testnet", settings.is_testnet)
             network.explorer_url = item["explorer_url"]
-            if "is_active" in item:
-                network.is_active = item["is_active"]
+            if not settings.is_testnet:
+                network.is_active = item.get("is_active", True)
 
         if not settings.is_testnet:
             existing_tokens = list(
@@ -360,8 +567,10 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                     )
                 )
             )
+            configured = {token["symbol"] for token in tokens}
             for existing_token in existing_tokens:
-                existing_token.is_active = False
+                if existing_token.symbol not in configured:
+                    existing_token.is_active = False
 
         for token in tokens:
             found = await session.scalar(
@@ -391,6 +600,8 @@ async def seed_networks(session: AsyncSession, settings: Settings) -> None:
                 found.kind = token["kind"]
                 if token.get("coingecko_id") is not None:
                     found.coingecko_id = token["coingecko_id"]
-                if "is_active" in token:
+                if "is_active" in token and (
+                    not settings.is_testnet or found.contract_address
+                ):
                     found.is_active = token["is_active"]
     await session.commit()

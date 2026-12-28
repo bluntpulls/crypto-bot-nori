@@ -47,8 +47,16 @@ class Settings(BaseSettings):
     wallet_create_rate_limit: int = Field(default=5, alias="WALLET_CREATE_RATE_LIMIT")
     max_wallet_creations_per_day: int = Field(default=20, alias="MAX_WALLET_CREATIONS_PER_DAY")
 
-    network_mode: Literal["testnet", "mainnet"] = Field(default="testnet", alias="NETWORK_MODE")
-    custodial_enabled: bool = Field(default=False, alias="CUSTODIAL_ENABLED")
+    network_mode: Literal["testnet", "mainnet"] = Field(default="mainnet", alias="NETWORK_MODE")
+    custodial_enabled: bool = Field(default=True, alias="CUSTODIAL_ENABLED")
+    financial_execution_enabled: bool = Field(
+        default=True,
+        alias="FINANCIAL_EXECUTION_ENABLED",
+    )
+    mainnet_broadcast_enabled: bool = Field(
+        default=True,
+        alias="MAINNET_BROADCAST_ENABLED",
+    )
     testnet_financial_execution_enabled: bool = Field(
         default=False,
         alias="TESTNET_FINANCIAL_EXECUTION_ENABLED",
@@ -218,6 +226,22 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         alias="POLYGON_MAINNET_SECONDARY_RPC_URL",
     )
+    arbitrum_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="ARBITRUM_MAINNET_RPC_URL",
+    )
+    arbitrum_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="ARBITRUM_MAINNET_SECONDARY_RPC_URL",
+    )
+    base_mainnet_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="BASE_MAINNET_RPC_URL",
+    )
+    base_mainnet_secondary_rpc_url: SecretStr = Field(
+        default=SecretStr(""),
+        alias="BASE_MAINNET_SECONDARY_RPC_URL",
+    )
     solana_mainnet_rpc_url: SecretStr = Field(
         default=SecretStr(""),
         alias="SOLANA_MAINNET_RPC_URL",
@@ -227,21 +251,21 @@ class Settings(BaseSettings):
         alias="SOLANA_MAINNET_SECONDARY_RPC_URL",
     )
     solana_mainnet_usdt_mint: str = Field(
-        default="",
+        default="Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
         alias="SOLANA_MAINNET_USDT_MINT",
     )
     solana_mainnet_usdt_decimals: int | None = Field(
-        default=None,
+        default=6,
         ge=0,
         le=18,
         alias="SOLANA_MAINNET_USDT_DECIMALS",
     )
     solana_mainnet_usdc_mint: str = Field(
-        default="",
+        default="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         alias="SOLANA_MAINNET_USDC_MINT",
     )
     solana_mainnet_usdc_decimals: int | None = Field(
-        default=None,
+        default=6,
         ge=0,
         le=18,
         alias="SOLANA_MAINNET_USDC_DECIMALS",
@@ -263,11 +287,11 @@ class Settings(BaseSettings):
         alias="ETHEREUM_MAINNET_USDT_CONTRACT",
     )
     ethereum_mainnet_usdc_contract: str = Field(
-        default="",
+        default="0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
         alias="ETHEREUM_MAINNET_USDC_CONTRACT",
     )
     bsc_mainnet_usdt_contract: str = Field(
-        default="",
+        default="0x55d398326f99059fF775485246999027B3197955",
         alias="BSC_MAINNET_USDT_CONTRACT",
     )
     bsc_mainnet_usdc_contract: str = Field(
@@ -275,12 +299,28 @@ class Settings(BaseSettings):
         alias="BSC_MAINNET_USDC_CONTRACT",
     )
     polygon_mainnet_usdt_contract: str = Field(
-        default="",
+        default="0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
         alias="POLYGON_MAINNET_USDT_CONTRACT",
     )
     polygon_mainnet_usdc_contract: str = Field(
-        default="",
+        default="0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
         alias="POLYGON_MAINNET_USDC_CONTRACT",
+    )
+    arbitrum_mainnet_usdt_contract: str = Field(
+        default="0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+        alias="ARBITRUM_MAINNET_USDT_CONTRACT",
+    )
+    arbitrum_mainnet_usdc_contract: str = Field(
+        default="0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        alias="ARBITRUM_MAINNET_USDC_CONTRACT",
+    )
+    base_mainnet_usdt_contract: str = Field(
+        default="",
+        alias="BASE_MAINNET_USDT_CONTRACT",
+    )
+    base_mainnet_usdc_contract: str = Field(
+        default="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        alias="BASE_MAINNET_USDC_CONTRACT",
     )
     treasury_tron_mainnet_address: str = Field(
         default="",
@@ -915,6 +955,10 @@ class Settings(BaseSettings):
         "bsc_mainnet_usdc_contract",
         "polygon_mainnet_usdt_contract",
         "polygon_mainnet_usdc_contract",
+        "arbitrum_mainnet_usdt_contract",
+        "arbitrum_mainnet_usdc_contract",
+        "base_mainnet_usdt_contract",
+        "base_mainnet_usdc_contract",
         mode="before",
     )
     @classmethod
@@ -1007,6 +1051,14 @@ class Settings(BaseSettings):
             "polygon": (
                 self.polygon_mainnet_rpc_url,
                 self.polygon_mainnet_secondary_rpc_url,
+            ),
+            "arbitrum": (
+                self.arbitrum_mainnet_rpc_url,
+                self.arbitrum_mainnet_secondary_rpc_url,
+            ),
+            "base": (
+                self.base_mainnet_rpc_url,
+                self.base_mainnet_secondary_rpc_url,
             ),
             "solana": (
                 self.solana_mainnet_rpc_url,

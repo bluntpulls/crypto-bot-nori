@@ -12,10 +12,13 @@
 1. Copy `.env.example` to `.env` and fill secrets. Never commit `.env`.
 2. Generate `ENCRYPTION_KEY` with Fernet.
 3. Set `ADMIN_IDS` to the trusted Telegram IDs.
-4. Keep:
-   - `NETWORK_MODE=testnet`
-   - `TESTNET_FINANCIAL_EXECUTION_ENABLED=false` until you are ready to send testnet funds
-   - all `TRON_MAINNET_*` activation flags `false`
+4. Set Mainnet mode and the required secrets:
+   - `NETWORK_MODE=mainnet`
+   - `FINANCIAL_EXECUTION_ENABLED=true`
+   - `MAINNET_BROADCAST_ENABLED=true`
+   - `TELEGRAM_BOT_TOKEN`, `ADMIN_IDS`, `ENCRYPTION_KEY`
+   - `DATABASE_URL`, `REDIS_URL`
+   - Mainnet RPC URLs for Ethereum, Arbitrum, Base, BSC, Polygon, Solana, and TRON
 5. Start infrastructure and migrate:
 
 ```bash
@@ -59,7 +62,7 @@ WantedBy=multi-user.target
 
 - API: `curl -fsS http://127.0.0.1:8000/health`
 - Bot: Compose healthcheck `python -m app.bot.main --healthcheck`
-- Confirm Alembic head is `0080_ledger_status_nonce_lock`
+- Confirm Alembic head is `0081_mainnet_wallet_networks`
 
 ## Logs
 
@@ -80,4 +83,15 @@ Do not log `.env`, PIN codes, or private keys.
 2. Pull the new revision.
 3. `docker compose run --rm api python -m alembic upgrade head`
 4. Recreate `api`, `bot`, and workers.
-5. Recheck `/health` and a testnet receive address.
+5. Recheck `/health` and a Mainnet receive address.
+
+## Mainnet micro-amount smoke test
+
+1. Confirm `.env` has `NETWORK_MODE=mainnet`, bot token, admin IDs, encryption key, database, Redis, and Mainnet RPC URLs.
+2. Start the stack and open `/start`. Approve the user if access control is on.
+3. Create a PIN, then create one wallet. Confirm the network list shows only Mainnet networks.
+4. Open **Получить**, copy the address, and show the QR for one native asset.
+5. Check **Балансы**. An RPC failure must show an error, not a fake zero success.
+6. Send a dust amount to an address you control. Confirm with the PIN and verify the hash on the explorer.
+7. Create a small Check, claim it from a second approved user, and confirm the password message is deleted from chat.
+8. Keep the first live amounts tiny until deposit credit and withdrawal confirmation both appear in **История**.

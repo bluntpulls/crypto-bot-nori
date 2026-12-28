@@ -62,9 +62,9 @@ async def testnet_ledger_sessions() -> AsyncIterator[async_sessionmaker[AsyncSes
             )
             if owner != "norix_test_runner":
                 pytest.fail("Stage22 test database owner is not norix_test_runner")
-            if revision != "0080_ledger_status_nonce_lock":
+            if revision != "0081_mainnet_wallet_networks":
                 pytest.fail(
-                    "Expected PostgreSQL at revision 0080_ledger_status_nonce_lock, "
+                    "Expected PostgreSQL at revision 0081_mainnet_wallet_networks, "
                     f"found {revision!r}"
                 )
         yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

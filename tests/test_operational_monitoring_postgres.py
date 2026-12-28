@@ -811,7 +811,7 @@ async def test_database_outage_is_reported_without_leaking_error_text() -> None:
         "0078_tron_pin_authorized_withdrawals",
         "0079_tron_deposit_activation",
         "0080_ledger_status_nonce_lock",
-        "0080_ledger_status_nonce_lock",
+        "0081_mainnet_wallet_networks",
     ],
 )
 async def test_supported_migration_revisions_are_healthy(

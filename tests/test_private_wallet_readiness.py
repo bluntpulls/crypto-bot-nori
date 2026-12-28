@@ -41,6 +41,7 @@ def test_main_menu_matches_private_wallet_sections() -> None:
         "menu:receive",
         "menu:send",
         "menu:history",
+        "menu:checks",
         "menu:cabinet",
         "menu:settings",
         "menu:help",

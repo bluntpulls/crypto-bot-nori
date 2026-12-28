@@ -106,7 +106,11 @@ async def render_home(
                 sign, state_label = "·", "подтверждается"
             elif status == TxStatus.CONFIRMED:
                 sign, state_label = "·", "подтверждено · ожидает зачисления"
-            elif status == TxStatus.PENDING:
+            elif status in {
+                TxStatus.PENDING,
+                TxStatus.SIGNED,
+                TxStatus.BROADCASTED,
+            }:
                 sign, state_label = "·", "ожидает подтверждений"
             else:
                 sign, state_label = "·", "не зачислено"

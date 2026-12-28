@@ -425,6 +425,10 @@ async def check_password_entered(message: Message, state: FSMContext, settings: 
         await state.update_data(password=None, password_changed=True)
     else:
         await state.update_data(password=raw[:64], password_changed=True)
+    try:
+        await message.delete()
+    except Exception:
+        pass
     await _show_restrictions_hub(target=message, state=state, settings=settings)
 
 
@@ -1200,6 +1204,10 @@ async def check_claim_password(
     data = await state.get_data()
     code = data.get("claim_code")
     pwd = (message.text or "").strip()
+    try:
+        await message.delete()
+    except Exception:
+        pass
     await state.clear()
     if not code:
         await message.answer("Сессия устарела. Открой чек снова.")

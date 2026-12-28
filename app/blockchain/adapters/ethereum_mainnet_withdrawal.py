@@ -361,7 +361,7 @@ class EthereumMainnetWithdrawalAdapter(EvmAdapter):
         on_broadcast_attempt: Callable[[int], Awaitable[None]] | None = None,
         execution_settings: Settings | None = None,
     ) -> BroadcastResult:
-        financial_execution.assert_financial_execution_allowed(
+        financial_execution.assert_mainnet_broadcast_allowed(
             "EVM Mainnet withdrawal broadcast"
         )
         if (

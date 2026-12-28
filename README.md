@@ -8,22 +8,22 @@ This is not a public exchange and not a public custodial platform.
 
 - Approve a short whitelist of users
 - Create, import, rename, archive, and restore multiple wallets
-- Receive on testnets with address copy and QR
-- Quote and confirm sends with a personal 4-digit PIN
+- Receive on Mainnet with address copy and QR
+- Quote and confirm sends and Checks with a personal 4-digit PIN
 - Show balances from RPC and history per user or wallet
-- Keep mainnet broadcasting disabled
+- Broadcast Mainnet sends when `FINANCIAL_EXECUTION_ENABLED` and `MAINNET_BROADCAST_ENABLED` are true
 
-Supported first-stage networks:
+Supported Mainnet networks:
 
-- Ethereum Sepolia
-- Arbitrum Sepolia
-- Base Sepolia
-- BNB Smart Chain testnet
-- Polygon Amoy
-- Solana Devnet
-- TRON Shasta
+- Ethereum
+- Arbitrum One
+- Base
+- BNB Smart Chain
+- Polygon PoS
+- Solana
+- TRON (TRX and official TRC-20 USDT)
 
-Mainnet adapters remain in the tree for later use. First launch stays on testnet.
+Testnet modules remain available when `NETWORK_MODE=testnet`. User menus follow the active mode, so Mainnet mode hides testnets.
 
 ## Quick start
 
@@ -37,15 +37,16 @@ docker compose up -d api bot worker
 
 Open the bot, send `/start`, approve the user from an admin account, create a PIN under **Настройки → Безопасность**, then create a wallet.
 
-To enable testnet send/receive crediting in development only:
+Mainnet defaults:
 
 ```bash
-TESTNET_FINANCIAL_EXECUTION_ENABLED=true
-TESTNET_EXECUTION_NETWORKS=ethereum,bsc,polygon,arbitrum,base,solana,tron_shasta
-DEPLOYMENT_ENV=development
-NETWORK_MODE=testnet
+NETWORK_MODE=mainnet
 CUSTODIAL_ENABLED=true
+FINANCIAL_EXECUTION_ENABLED=true
+MAINNET_BROADCAST_ENABLED=true
 ```
+
+Set the Mainnet RPC URLs from `.env.example` before starting the bot.
 
 ## Security defaults
 
@@ -53,7 +54,8 @@ CUSTODIAL_ENABLED=true
 - PIN hashed with PBKDF2
 - API bound to localhost in Compose
 - Production OpenAPI docs disabled
-- Mainnet broadcast disabled
+- Mainnet broadcast is controlled by `FINANCIAL_EXECUTION_ENABLED` and `MAINNET_BROADCAST_ENABLED`
+- Sends and Checks require the 4-digit PIN
 
 See `SECURITY_AUDIT.md`, `DEPLOYMENT.md`, and `BACKUP_RESTORE.md`.
 
@@ -67,4 +69,4 @@ PostgreSQL integration tests need the isolated databases described in `docs/isol
 
 ## Upgrade
 
-Migrate to head, then restart `api`, `bot`, and workers. Current head: `0080_ledger_status_nonce_lock`.
+Migrate to head, then restart `api`, `bot`, and workers. Current head: `0081_mainnet_wallet_networks`.

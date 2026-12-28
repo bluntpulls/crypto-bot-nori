@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from decimal import Decimal
 from typing import Any
 
@@ -9,6 +10,9 @@ from solders.compute_budget import (
     set_compute_unit_price,
 )
 from solders.hash import Hash
+from solders.message import Message
+from solders.pubkey import Pubkey
+from solders.transaction import Transaction
 from spl.token.constants import ASSOCIATED_TOKEN_PROGRAM_ID
 from spl.token.instructions import get_associated_token_address
 
@@ -358,12 +362,64 @@ class SolanaMainnetAdapter(SolanaAdapter):
         except (TypeError, ValueError) as exc:
             raise RuntimeError("Solana Mainnet latest blockhash is invalid") from exc
 
-    async def send_transaction(self, **kwargs: Any) -> BroadcastResult:
-        del kwargs
-        financial_execution.assert_financial_execution_allowed("Solana Mainnet broadcast")
-        raise financial_execution.FinancialExecutionDisabledError(
-            "Solana Mainnet broadcast is disabled"
+    async def send_transaction(
+        self,
+        *,
+        private_key: str = "",
+        to_address: str = "",
+        value: Decimal | None = None,
+        token_contract: str | None = None,
+        token_decimals: int = 9,
+        maximum_fee_native: Decimal | None = None,
+        on_signed=None,
+        execution_settings: Settings | None = None,
+    ) -> BroadcastResult:
+        financial_execution.assert_mainnet_broadcast_allowed("Solana Mainnet broadcast")
+        if not financial_execution.mainnet_broadcast_enabled():
+            raise financial_execution.FinancialExecutionDisabledError(
+                "Solana Mainnet broadcast is disabled"
+            )
+        if execution_settings is not None and execution_settings.is_testnet:
+            raise financial_execution.FinancialExecutionDisabledError(
+                "Solana Mainnet broadcast requires Mainnet mode"
+            )
+        if not private_key or not to_address or value is None:
+            raise financial_execution.FinancialExecutionDisabledError(
+                "Solana Mainnet broadcast is disabled"
+            )
+        await self._verify_cluster()
+        keypair = self._keypair(private_key)
+        destination = Pubkey.from_string(self.validate_address(to_address))
+        blockhash = await self._latest_blockhash()
+        instructions = await self._transfer_instructions(
+            owner=keypair.pubkey(),
+            destination=destination,
+            value=value,
+            token_contract=token_contract,
+            token_decimals=token_decimals,
         )
+        message = Message.new_with_blockhash(
+            instructions,
+            keypair.pubkey(),
+            blockhash,
+        )
+        fee_lamports = await self._estimate_message_fee(message)
+        estimated_fee = Decimal(fee_lamports) / Decimal(10**9)
+        if maximum_fee_native is not None and estimated_fee > maximum_fee_native:
+            raise ValueError("Current network fee exceeds the approved quote maximum")
+        tx = Transaction.new_unsigned(message)
+        tx.sign([keypair], blockhash)
+        signed_hash = str(tx.signatures[0])
+        if on_signed is not None:
+            await on_signed(signed_hash, None)
+        raw = base64.b64encode(bytes(tx)).decode()
+        txid = await self._rpc(
+            "sendTransaction",
+            [raw, {"encoding": "base64", "preflightCommitment": "confirmed"}],
+        )
+        if str(txid) != signed_hash:
+            raise RuntimeError("Broadcast transaction hash did not match signed transaction")
+        return BroadcastResult(tx_hash=signed_hash)
 
     async def get_latest_block(self) -> int:
         await self._verify_cluster()

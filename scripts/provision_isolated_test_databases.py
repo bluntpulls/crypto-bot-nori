@@ -20,9 +20,9 @@ RUNNER_ROLE = "norix_test_runner"
 DEFAULT_POSTGRES_PORT = 55433
 TARGET_REVISION = "0059_wallet_scan_bootstrap"
 DATABASE_REVISIONS = {
-    "STAGE23_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
-    "STAGE22_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
-    "STAGE_3_3_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
+    "STAGE23_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
+    "STAGE22_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
+    "STAGE_3_3_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
 }
 ENV_FILE = PROJECT_ROOT / ".env.test.local"
 ADMIN_CONFIG_FILE = PROJECT_ROOT / ".env.test.admin.local"

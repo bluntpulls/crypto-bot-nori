@@ -24,9 +24,9 @@ def test_provisioning_targets_are_the_three_requested_databases() -> None:
         "stage33_test_nori_r2",
     )
     assert DATABASE_REVISIONS == {
-        "STAGE23_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
-        "STAGE22_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
-        "STAGE_3_3_TEST_DATABASE_URL": "0080_ledger_status_nonce_lock",
+        "STAGE23_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
+        "STAGE22_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
+        "STAGE_3_3_TEST_DATABASE_URL": "0081_mainnet_wallet_networks",
     }
 
 

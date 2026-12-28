@@ -41,7 +41,7 @@ def test_shasta_usdt_contract_stays_unconfigured_by_default() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mainnet_seed_keeps_solana_assets_inactive() -> None:
+async def test_mainnet_seed_activates_supported_mainnet_assets() -> None:
     settings = Settings(
         _env_file=None,
         TELEGRAM_BOT_TOKEN="123456789:test",
@@ -69,18 +69,25 @@ async def test_mainnet_seed_keeps_solana_assets_inactive() -> None:
 
     await seed_networks(SeedSession(), settings)
 
-    network = next(
-        item for item in added if isinstance(item, SupportedNetwork)
+    networks = [item for item in added if isinstance(item, SupportedNetwork)]
+    tokens = [item for item in added if isinstance(item, SupportedToken)]
+    assert {item["key"] for item in MAINNET_NETWORKS} == {
+        "ethereum_mainnet",
+        "arbitrum_mainnet",
+        "base_mainnet",
+        "bsc_mainnet",
+        "polygon_mainnet",
+        "solana_mainnet",
+        "tron_mainnet",
+    }
+    assert all(network.is_testnet is False and network.is_active for network in networks)
+    assert any(
+        token.symbol == "USDT"
+        and token.contract_address == "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+        and token.is_active
+        for token in tokens
     )
-    native_asset = next(
-        item for item in added if isinstance(item, SupportedToken)
-    )
-    assert {item["key"] for item in MAINNET_NETWORKS} == {"solana_mainnet"}
-    assert network.key == "solana_mainnet"
-    assert network.is_testnet is False
-    assert network.is_active is False
-    assert native_asset.kind == AssetKind.NATIVE
-    assert native_asset.is_active is False
+    assert any(token.kind == AssetKind.NATIVE and token.is_active for token in tokens)
 
 
 @pytest.mark.asyncio

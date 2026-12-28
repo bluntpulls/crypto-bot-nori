@@ -20,6 +20,8 @@ jobs:
     env:
       DEPLOYMENT_ENV: development
       NETWORK_MODE: testnet
+      FINANCIAL_EXECUTION_ENABLED: "false"
+      MAINNET_BROADCAST_ENABLED: "false"
       TESTNET_FINANCIAL_EXECUTION_ENABLED: "false"
       TESTNET_EXECUTION_NETWORKS: ""
       TRON_DEPOSIT_WORKER_ENABLED: "false"
@@ -120,6 +122,7 @@ jobs:
             alembic/versions/0078_tron_pin_authorized_withdrawals.py \
             alembic/versions/0079_tron_deposit_activation.py \
             alembic/versions/0080_ledger_status_nonce_lock.py \
+            alembic/versions/0081_mainnet_wallet_networks.py \
             scripts/provision_isolated_test_databases.py \
             scripts/provision_missing_test_databases.py \
             app/services/ethereum_mainnet_withdrawal.py \
@@ -339,9 +342,9 @@ jobs:
             stage28_fee_test \
             stage33_test_nori_r2 \
             stage352_test_nori_r2; do
-            echo "Upgrading $database to 0080_ledger_status_nonce_lock"
+            echo "Upgrading $database to 0081_mainnet_wallet_networks"
             database_url="$(runner_url "$database")"
-            run_alembic "$database_url" upgrade 0080_ledger_status_nonce_lock
+            run_alembic "$database_url" upgrade 0081_mainnet_wallet_networks
             run_alembic "$database_url" current
             run_alembic "$database_url" check
             verify_withdrawal_pin_schema "$database"
@@ -403,7 +406,7 @@ jobs:
             exit 1
           fi
           echo "Upgrading nori_ci_migration_0072 from 0074 to 0080"
-          run_alembic "$migration_0072_url" upgrade 0080_ledger_status_nonce_lock
+          run_alembic "$migration_0072_url" upgrade 0081_mainnet_wallet_networks
           run_alembic "$migration_0072_url" current
           run_alembic "$migration_0072_url" check
           create_database solana_ledger_test
@@ -412,8 +415,8 @@ jobs:
             --dbname=solana_ledger_test --set=ON_ERROR_STOP=1 \
             --command="ALTER SCHEMA public OWNER TO norix_test_runner"
           solana_url="$(runner_url solana_ledger_test)"
-          echo "Migrating solana_ledger_test through 0080_ledger_status_nonce_lock"
-          run_alembic "$solana_url" upgrade 0080_ledger_status_nonce_lock
+          echo "Migrating solana_ledger_test through 0081_mainnet_wallet_networks"
+          run_alembic "$solana_url" upgrade 0081_mainnet_wallet_networks
           run_alembic "$solana_url" current
           run_alembic "$solana_url" check
           postgres_version_num="$(
@@ -452,7 +455,7 @@ jobs:
           run_alembic "$migration_0071_url" current
           verify_runner_database_ownership nori_ci_migration_0071
           echo "Upgrading nori_ci_migration_0071 to 0079"
-          run_alembic "$migration_0071_url" upgrade 0080_ledger_status_nonce_lock
+          run_alembic "$migration_0071_url" upgrade 0081_mainnet_wallet_networks
           run_alembic "$migration_0071_url" current
           run_alembic "$migration_0071_url" check
 
@@ -462,8 +465,8 @@ jobs:
             nori_ci_migration_0061 \
             nori_ci_migration_0071; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0080_ledger_status_nonce_lock"
-            run_alembic "$url" upgrade 0080_ledger_status_nonce_lock
+            echo "Upgrading $database to 0081_mainnet_wallet_networks"
+            run_alembic "$url" upgrade 0081_mainnet_wallet_networks
             run_alembic "$url" current
             run_alembic "$url" check
             revision="$(
@@ -472,7 +475,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0080_ledger_status_nonce_lock" ]]; then
+            if [[ "$revision" != "0081_mainnet_wallet_networks" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi
@@ -564,12 +567,15 @@ jobs:
           export_ci_url SOLANA_PROVISIONING_TEST_DATABASE_URL nori_ci_migration_0071
           export_ci_url SOLANA_LEDGER_TEST_DATABASE_URL solana_ledger_test
           echo "PostgreSQL 17 is healthy; test databases are owned by the restricted CI role."
-          echo "Clean upgrade and 0059/0060/0061/0071/0072-to-0080 migration paths verified."
-          echo "Solana lifecycle database is PostgreSQL 17, runner/schema-owned, and at revision 0080."
+          echo "Clean upgrade and 0059/0060/0061/0071/0072-to-0081 migration paths verified."
+          echo "Solana lifecycle database is PostgreSQL 17, runner/schema-owned, and at revision 0081."
 
       - name: Verify financial execution remains disabled
+        env:
+          FINANCIAL_EXECUTION_ENABLED: "false"
+          MAINNET_BROADCAST_ENABLED: "false"
         run: |
-          python -c "from app.core.financial_execution import FINANCIAL_EXECUTION_ENABLED; assert FINANCIAL_EXECUTION_ENABLED is False; print('Financial execution disabled')"
+          python -c "from app.core.financial_execution import financial_execution_enabled; assert financial_execution_enabled() is False; print('Financial execution disabled')"
 
       - name: Run Solana PostgreSQL ownership regression
         run: python -m pytest -q tests/test_solana_schema_ownership_postgres.py

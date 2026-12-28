@@ -72,7 +72,7 @@ Snapshot regressions that were **not** imported:
 2. Testnet RPC URLs must be reachable; a failed RPC must not be treated as a zero balance.
 3. Testnet broadcasting stays off until the operator explicitly enables the development execution flags.
 4. Mainnet broadcast remains disabled. Do not set mainnet withdrawal flags for first launch.
-5. PostgreSQL must be migrated to `0080_ledger_status_nonce_lock`.
+5. PostgreSQL must be migrated to `0081_mainnet_wallet_networks`.
 
 ## Fixes applied in this branch
 
