@@ -125,7 +125,7 @@ async def test_wallet_asset_selection_shows_only_supported_networks(
 
     state.update_data.assert_awaited_once_with(asset_symbol="ETH", network_key=None)
     state.set_state.assert_awaited_once_with(menu.WalletCreateStates.choosing_network)
-    assert "Выберите сеть для ETH" in callback.message.answer.await_args.args[0]
+    assert "Выберите сеть" in callback.message.answer.await_args.args[0]
     callbacks = [
         button.callback_data
         for row in callback.message.answer.await_args.kwargs[

@@ -18,6 +18,7 @@ from app.bot.keyboards.menus import (
     send_cancel_kb,
     send_recipient_kb,
     send_wallet_picker_kb,
+    sort_networks_for_symbol,
     transfer_quote_review_kb,
 )
 from app.bot.states.forms import SendStates
@@ -141,7 +142,7 @@ async def _show_send_assets(
             settings,
             symbols,
             "send",
-            include_tron_preview=True,
+            include_tron_preview=False,
         ),
         filename="norix_send_pick.png",
     )
@@ -522,15 +523,20 @@ async def send_symbol(
 ) -> None:
     symbol = callback.data.split(":")[-1].upper()  # type: ignore[union-attr]
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    matched = [
-        network
-        for network, token in available_wallet_routes(
-            networks,
-            settings,
-            wallet_service.adapters,
-        )
-        if token.symbol.upper() == symbol
-    ]
+    matched = sort_networks_for_symbol(
+        list(
+            {
+                network.key: network
+                for network, token in available_wallet_routes(
+                    networks,
+                    settings,
+                    wallet_service.adapters,
+                )
+                if token.symbol.upper() == symbol
+            }.values()
+        ),
+        symbol,
+    )
     if not matched:
         await callback.answer("Нет сетей для этого актива", show_alert=True)
         return

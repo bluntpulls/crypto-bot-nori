@@ -77,12 +77,11 @@ def test_main_menu_exposes_primary_wallet_sections() -> None:
     } <= more_callbacks
 
 
-def test_receive_asset_menu_exposes_mainnet_unavailable_notice() -> None:
+def test_receive_asset_menu_hides_dead_tron_preview_by_default() -> None:
     keyboard = assets_pick_kb(
         _settings(),
-        [],
+        ["USDT"],
         "receive",
-        include_tron_preview=True,
     )
     callbacks = {
         button.callback_data
@@ -91,7 +90,8 @@ def test_receive_asset_menu_exposes_mainnet_unavailable_notice() -> None:
         if button.callback_data
     }
 
-    assert "receive:tron:preview" in callbacks
+    assert "receive:tron:preview" not in callbacks
+    assert "receive:sym:USDT" in callbacks
 
 
 def test_send_recipient_picker_includes_saved_and_manual_recipient_options() -> None:

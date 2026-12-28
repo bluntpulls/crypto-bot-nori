@@ -43,7 +43,7 @@ class Settings(BaseSettings):
         alias="TELEGRAM_INIT_DATA_MAX_AGE_SECONDS",
     )
     max_wallets_per_user: int = Field(default=20, alias="MAX_WALLETS_PER_USER")
-    wallet_create_cooldown_seconds: int = Field(default=60, alias="WALLET_CREATE_COOLDOWN_SECONDS")
+    wallet_create_cooldown_seconds: int = Field(default=0, alias="WALLET_CREATE_COOLDOWN_SECONDS")
     wallet_create_rate_limit: int = Field(default=5, alias="WALLET_CREATE_RATE_LIMIT")
     max_wallet_creations_per_day: int = Field(default=20, alias="MAX_WALLET_CREATIONS_PER_DAY")
 

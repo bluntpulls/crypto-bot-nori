@@ -66,6 +66,7 @@ class BalanceLine:
     token_id: int | None
     contract: str | None
     decimals: int
+    wallet_label: str | None = None
 
 
 class BalanceService:

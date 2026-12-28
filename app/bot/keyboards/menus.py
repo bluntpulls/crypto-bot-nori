@@ -15,6 +15,7 @@ from app.bot.branding import (
     network_emoji_id,
 )
 from app.bot.ui.registry import (
+    USDT_NETWORK_ORDER,
     asset_display_name,
     asset_emoji_key,
     asset_priority,
@@ -111,13 +112,24 @@ def collect_symbols(networks: list) -> list[str]:
     return sorted(found.values(), key=lambda s: (asset_priority(s), s.upper()))
 
 
+def sort_networks_for_symbol(networks: list, symbol: str | None = None) -> list:
+    del symbol
+    return sorted(
+        networks,
+        key=lambda network: (
+            USDT_NETWORK_ORDER.get(getattr(network, "key", ""), 50),
+            getattr(network, "key", ""),
+        ),
+    )
+
+
 def networks_with_symbol(networks: list, symbol: str) -> list:
     sym = symbol.upper()
     matched = []
     for network in networks:
         if any(t.symbol.upper() == sym for t in _active_tokens(network)):
             matched.append(network)
-    return sorted(matched, key=lambda n: 0 if n.key == "solana" else 1)
+    return sort_networks_for_symbol(matched, symbol)
 
 
 def transfer_networks_with_symbol(networks: list, symbol: str) -> list:
@@ -125,15 +137,23 @@ def transfer_networks_with_symbol(networks: list, symbol: str) -> list:
     matched = [
         network
         for network in networks
-        if network.network_family != "tron"
+        if (
+            network.network_family != "tron"
+            or getattr(network, "key", "") == "tron_mainnet"
+        )
         and any(token.symbol.upper() == sym for token in _active_tokens(network))
     ]
-    return sorted(matched, key=lambda n: 0 if n.key == "solana" else 1)
+    return sort_networks_for_symbol(matched, symbol)
 
 
 def collect_transfer_symbols(networks: list) -> list[str]:
     return collect_symbols(
-        [network for network in networks if network.network_family != "tron"]
+        [
+            network
+            for network in networks
+            if network.network_family != "tron"
+            or getattr(network, "key", "") == "tron_mainnet"
+        ]
     )
 
 
@@ -618,13 +638,13 @@ def collect_check_assets(
     *,
     supported_route_ids: set[tuple[int, int]] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """One entry per symbol with preferred network (CryptoBot-style: no extra network step).
+    """One entry per symbol with preferred network.
 
     Returns list of (symbol, network_key, network_name).
-    Preference: solana for stables / SOL; else native-ish order.
+    USDT prefers TRON TRC-20 when that route is present.
     """
     preferred_net = {
-        "USDT": "solana",
+        "USDT": "tron_mainnet",
         "USDC": "solana",
         "SOL": "solana",
         "ETH": "ethereum",
@@ -654,13 +674,12 @@ def collect_check_assets(
                     chosen = n
                     break
         if chosen is None:
-            # prefer solana if present, else first
             for n in nets:
-                if n.key == "solana":
+                if n.key in {"tron_mainnet", "solana_mainnet", "solana"}:
                     chosen = n
                     break
             if chosen is None:
-                chosen = nets[0]
+                chosen = sort_networks_for_symbol(nets)[0]
         out.append((sym, chosen.key, chosen.name))
     return out
 
@@ -669,7 +688,7 @@ def check_assets_kb(settings: Settings, pairs: list[tuple[str, str, str]]) -> In
     """Single-tap asset pick for checks — label is just the coin (USDT, SOL)."""
     builder = InlineKeyboardBuilder()
     row: list[InlineKeyboardButton] = []
-    for symbol, network_key, _name in pairs:
+    for symbol, _network_key, _name in pairs:
         emoji_id = asset_emoji_id(settings, symbol)
         label = asset_display_name(symbol)
         text = (
@@ -677,7 +696,7 @@ def check_assets_kb(settings: Settings, pairs: list[tuple[str, str, str]]) -> In
             if emoji_id
             else f"{emoji_unicode(asset_emoji_key(symbol))} {label}"
         )
-        kwargs: dict = {"text": text, "callback_data": f"check:pick:{network_key}:{symbol}"}
+        kwargs: dict = {"text": text, "callback_data": f"check:sym:{symbol}"}
         if emoji_id:
             kwargs["icon_custom_emoji_id"] = emoji_id
         row.append(InlineKeyboardButton(**kwargs))
@@ -1008,6 +1027,24 @@ def receive_wallet_picker_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def check_wallet_picker_kb(settings: Settings, wallets: list) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"{emoji_unicode('success')} " if wallet.is_selected else ""
+                ) + wallet.label[:55],
+                callback_data=f"check:wallet:{wallet.id}",
+            )
+        ]
+        for wallet in wallets
+    ]
+    rows.append(
+        [_button(settings, text_key="back", title="Назад", callback_data="check:create")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def send_wallet_picker_kb(settings: Settings, wallets: list) -> InlineKeyboardMarkup:
     rows = [
         [
@@ -1068,11 +1105,14 @@ def networks_for_asset_kb(
                 is_testnet=getattr(network, "is_testnet", None),
             )
         )
-    back = (
-        f"receive:wallet:{wallet_id}:start"
-        if prefix == "receive" and wallet_id is not None
-        else f"{prefix}:start"
-    )
+    if prefix == "receive" and wallet_id is not None:
+        back = f"receive:wallet:{wallet_id}:start"
+    elif prefix == "check":
+        back = "check:create"
+    elif prefix == "wallet-create":
+        back = "wallet:create:back:assets"
+    else:
+        back = f"{prefix}:start"
     builder.row(_button(settings, text_key="back", title="Назад", callback_data=back))
     return builder.as_markup()
 
@@ -1080,7 +1120,7 @@ def networks_for_asset_kb(
 def networks_kb(settings: Settings, networks: list, prefix: str) -> InlineKeyboardMarkup:
     """Legacy network-first keyboard (kept for addresses / rare paths)."""
     builder = InlineKeyboardBuilder()
-    ordered = sorted(networks, key=lambda n: 0 if n.key == "solana" else 1)
+    ordered = sort_networks_for_symbol(networks)
     for network in ordered:
         builder.row(
             _network_button(

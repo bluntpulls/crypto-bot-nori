@@ -45,6 +45,7 @@ class ReceiveStates(StatesGroup):
 class CheckStates(StatesGroup):
     choosing_asset = State()
     choosing_network = State()
+    choosing_wallet = State()
     entering_amount = State()
     restrictions = State()
     entering_password = State()

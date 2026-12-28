@@ -18,7 +18,7 @@ from aiogram.types import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bot.branding import marks
+from app.bot.branding import custom_emoji_id, marks
 from app.bot.keyboards.menus import (
     assets_pick_kb,
     back_kb,
@@ -26,6 +26,7 @@ from app.bot.keyboards.menus import (
     more_kb,
     networks_for_asset_kb,
     networks_with_symbol,
+    sort_networks_for_symbol,
     receive_actions_kb,
     receive_wallet_picker_kb,
     settings_kb,
@@ -190,7 +191,7 @@ async def _show_receive_assets(
             settings,
             symbols,
             "receive",
-            include_tron_preview=True,
+            include_tron_preview=False,
             include_tron_shasta=settings.is_testnet,
             wallet_id=wallet_id,
         ),
@@ -278,16 +279,19 @@ async def _show_receive_networks(
     symbol: str,
 ) -> None:
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    matched = list(
-        {
-            network.key: network
-            for network, token in available_wallet_routes(
-                networks,
-                settings,
-                wallet_service.adapters,
-            )
-            if token.symbol.upper() == symbol.upper()
-        }.values()
+    matched = sort_networks_for_symbol(
+        list(
+            {
+                network.key: network
+                for network, token in available_wallet_routes(
+                    networks,
+                    settings,
+                    wallet_service.adapters,
+                )
+                if token.symbol.upper() == symbol.upper()
+            }.values()
+        ),
+        symbol,
     )
     if not matched:
         await callback.answer("Нет доступных сетей для этого актива.", show_alert=True)
@@ -336,7 +340,28 @@ async def menu_more(callback: CallbackQuery, settings: Settings) -> None:
     await callback.answer()
 
 
-def _wallets_keyboard(wallets: list) -> InlineKeyboardMarkup:
+def _kb_button(
+    settings: Settings | None,
+    *,
+    text: str,
+    callback_data: str,
+    emoji_key: str | None = None,
+) -> InlineKeyboardButton:
+    kwargs: dict = {"text": text, "callback_data": callback_data}
+    if settings is not None and emoji_key:
+        emoji_id = custom_emoji_id(settings, emoji_key)
+        if emoji_id:
+            kwargs["icon_custom_emoji_id"] = emoji_id
+            kwargs["text"] = text
+        else:
+            kwargs["text"] = f"{emoji_unicode(emoji_key)} {text}"
+    return InlineKeyboardButton(**kwargs)
+
+
+def _wallets_keyboard(
+    wallets: list,
+    settings: Settings | None = None,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for wallet in wallets:
         mark = f"{emoji_unicode('success')} " if wallet.is_selected else ""
@@ -345,49 +370,42 @@ def _wallets_keyboard(wallets: list) -> InlineKeyboardMarkup:
                 text=f"{mark}{wallet.label[:55]}",
                 callback_data=f"wallet:select:{wallet.id}",
             ),
-            InlineKeyboardButton(
-                text=f"{emoji_unicode('edit')} Переименовать",
+            _kb_button(
+                settings,
+                text="Переименовать",
                 callback_data=f"wallet:rename:{wallet.id}",
+                emoji_key="edit",
             ),
         ])
         if wallet.status == "active":
             rows.append([
-                InlineKeyboardButton(
-                    text=f"{emoji_unicode('archive')} Архивировать",
-                    callback_data=f"wallet:archive:{wallet.id}",
-                ),
-                InlineKeyboardButton(
+                _kb_button(
+                    settings,
                     text="История",
                     callback_data=f"wallet:history:{wallet.id}",
+                    emoji_key="history",
                 ),
             ])
-        elif wallet.status == "archived":
-            rows.append([
-                InlineKeyboardButton(
-                    text="Восстановить",
-                    callback_data=f"wallet:unarchive:{wallet.id}",
-                )
-            ])
     rows.append([
-        InlineKeyboardButton(
-            text=f"{emoji_unicode('wallet')} Создать кошелёк",
+        _kb_button(
+            settings,
+            text="Создать кошелёк",
             callback_data="wallet:create",
+            emoji_key="wallet",
         ),
-        InlineKeyboardButton(
+        _kb_button(
+            settings,
             text="Импорт",
             callback_data="wallet:import",
+            emoji_key="add",
         ),
     ])
     rows.append([
-        InlineKeyboardButton(
-            text="Архив",
-            callback_data="menu:wallet_archive",
-        ),
-    ])
-    rows.append([
-        InlineKeyboardButton(
-            text=f"{emoji_unicode('back')} В меню",
+        _kb_button(
+            settings,
+            text="В меню",
             callback_data="menu:home",
+            emoji_key="back",
         ),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -403,9 +421,9 @@ async def _render_wallets(
     wallets = await wallet_service.list_wallets(user_id)
     if wallets:
         m = marks(settings)
-        lines = [f"{m.wallet} <b>Мои кошельки</b>"]
+        lines = [f"{m.wallet} <b>Кошельки</b>"]
         for wallet in wallets:
-            selected = f"{emoji_unicode('success')} " if wallet.is_selected else ""
+            selected = f"{m.ok} " if wallet.is_selected else ""
             lines.append(f"\n{selected}<b>{escape(wallet.label)}</b>")
             wallet_network = (
                 await NetworkRepository(session).get_by_id(wallet.network_id)
@@ -446,7 +464,7 @@ async def _render_wallets(
         text = "\n".join(lines)
     else:
         text = "У вас пока нет кошельков. Создайте первый — пополнение не требуется."
-    await _safe_edit(callback, text, _wallets_keyboard(wallets))
+    await _safe_edit(callback, text, _wallets_keyboard(wallets, settings))
 
 
 @router.callback_query(F.data == "menu:wallets")
@@ -502,8 +520,9 @@ async def _prompt_wallet_create_asset(
     return_target = "receive:start" if data.get("return_to_receive") else "menu:wallets"
     await state.set_state(WalletCreateStates.choosing_asset)
     await state.update_data(asset_symbol=None, network_key=None, asset_token_id=None)
+    m = marks(settings)
     await callback.message.answer(
-        "Выберите актив для нового кошелька.",
+        f"{m.wallet} <b>Новый кошелёк</b>\n\nВыберите актив",
         reply_markup=wallet_create_assets_kb(
             settings,
             symbols,
@@ -540,12 +559,17 @@ async def wallet_create_asset(
         return
     await state.update_data(asset_symbol=symbol, network_key=None)
     await state.set_state(WalletCreateStates.choosing_network)
+    network_note = (
+        " Тестовые сети только для проверки."
+        if settings.is_testnet
+        else ""
+    )
     await callback.message.answer(
-        f"Выберите сеть для {escape(symbol)}. "
-        "Тестовые сети предназначены только для проверки.",
+        f"{marks(settings).network} <b>{escape(symbol)}</b>\n\n"
+        f"Выберите сеть.{network_note}",
         reply_markup=wallet_create_networks_kb(
             settings,
-            list(supported_networks.values()),
+            sort_networks_for_symbol(list(supported_networks.values()), symbol),
             back_callback="wallet:create:back:assets",
         ),
     )
@@ -666,10 +690,14 @@ async def wallet_create_back_to_network(
     }
     await state.set_state(WalletCreateStates.choosing_network)
     await callback.message.answer(
-        f"Выберите сеть для {escape(data['asset_symbol'])}.",
+        f"{marks(settings).network} <b>{escape(data['asset_symbol'])}</b>\n\n"
+        "Выберите сеть",
         reply_markup=wallet_create_networks_kb(
             settings,
-            list(supported.values()),
+            sort_networks_for_symbol(
+                list(supported.values()),
+                data["asset_symbol"],
+            ),
             back_callback="wallet:create:back:assets",
         ),
     )
@@ -1088,25 +1116,38 @@ async def menu_balances(
     if user is None:
         await callback.answer("Сначала откройте бота.", show_alert=True)
         return
-    wallet = await _selected_wallet(user.id, wallet_service)
-    if wallet is None:
+    wallets = await wallet_service.list_wallets(user.id)
+    if not wallets:
         await _render_wallets(callback, session, settings, wallet_service, user.id)
-        await callback.answer("Выберите кошелёк для просмотра баланса.")
+        await callback.answer("Сначала создайте кошелёк.")
         return
     try:
-        lines = await balance_service.get_wallet_balances(wallet)
-        _, total = (
-            await balance_service.get_wallet_accounting_balances(wallet.id)
-        )
+        lines = []
+        total = Decimal("0")
+        for wallet in wallets:
+            wallet_lines = await balance_service.get_wallet_balances(wallet)
+            for line in wallet_lines:
+                line.wallet_label = wallet.label
+                lines.append(line)
+            _, wallet_total = await balance_service.get_wallet_accounting_balances(
+                wallet.id
+            )
+            total += wallet_total
     except Exception:
         await callback.answer(
             "Не удалось получить баланс: сеть или RPC недоступны. Повторите позже.",
             show_alert=True,
         )
         return
+    selected = next((wallet for wallet in wallets if wallet.is_selected), None)
     await _safe_edit(
         callback,
-        texts.balances_text(settings, total, lines, wallet_name=wallet.label),
+        texts.balances_text(
+            settings,
+            total,
+            lines,
+            wallet_name=selected.label if selected and len(wallets) == 1 else None,
+        ),
         back_kb(settings),
     )
     await callback.answer()
@@ -1206,16 +1247,19 @@ async def receive_network_back(
         await callback.answer()
         return
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    matched = list(
-        {
-            network.key: network
-            for network, token in available_wallet_routes(
-                networks,
-                settings,
-                wallet_service.adapters,
-            )
-            if token.symbol.upper() == symbol.upper()
-        }.values()
+    matched = sort_networks_for_symbol(
+        list(
+            {
+                network.key: network
+                for network, token in available_wallet_routes(
+                    networks,
+                    settings,
+                    wallet_service.adapters,
+                )
+                if token.symbol.upper() == symbol.upper()
+            }.values()
+        ),
+        symbol,
     )
     await state.set_state(ReceiveStates.choosing_network)
     await _safe_edit(
@@ -2254,19 +2298,14 @@ async def menu_cabinet(
         await callback.answer("Сначала откройте бота.", show_alert=True)
         return
     wallets = await wallet_service.list_wallets(user.id)
-    archived = [
-        wallet
-        for wallet in await wallet_service.list_wallets(user.id, include_archived=True)
-        if wallet.status == "archived"
-    ]
     pin_state = "задан" if user.withdrawal_pin_hash else "не задан"
+    m = marks(settings)
     text = (
-        "<b>Мой кабинет</b>\n\n"
-        f"Telegram ID · <code>{user.telegram_id}</code>\n"
-        f"Активных кошельков · <b>{len(wallets)}</b>\n"
-        f"В архиве · <b>{len(archived)}</b>\n"
+        f"{m.user} <b>Кабинет</b>\n\n"
+        f"ID · <code>{user.telegram_id}</code>\n"
+        f"Кошельки · <b>{len(wallets)}</b>\n"
         f"PIN · <b>{pin_state}</b>\n"
-        f"Режим · <b>{'тестовая среда' if settings.is_testnet else 'основная сеть'}</b>"
+        f"Сеть · <b>{'тестовая' if settings.is_testnet else 'основная'}</b>"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -2292,16 +2331,21 @@ async def wallet_import_start(
         await callback.answer("Нет доступных сетей.", show_alert=True)
         return
     rows = [
-        [InlineKeyboardButton(text=network.name, callback_data=f"wallet:importnet:{network.key}")]
+        [
+            InlineKeyboardButton(
+                text=_display_network(network),
+                callback_data=f"wallet:importnet:{network.key}",
+            )
+        ]
         for network in networks
+        if network.is_testnet == settings.is_testnet
     ]
     rows.append([InlineKeyboardButton(text="Отмена", callback_data="menu:wallets")])
     await state.set_state(WalletImportStates.choosing_network)
     await _safe_edit(
         callback,
-        "Импорт кошелька\n"
-        "Выберите сеть. Приватный ключ будет удалён из чата "
-        "и сохранён только в зашифрованном виде.",
+        f"{marks(settings).wallet} <b>Импорт</b>\n\n"
+        "Выберите сеть. Ключ удалится из чата и сохранится в зашифрованном виде.",
         InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await callback.answer()

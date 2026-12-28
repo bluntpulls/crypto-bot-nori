@@ -122,7 +122,7 @@ def test_network_and_asset_buttons_use_registry_labels_without_changing_callback
     assert network_buttons[0].callback_data == "receive:asset:ethereum:USDT"
     assert "Sepolia" not in network_buttons[0].text
     assert check_buttons[0].text == "💵 USDT"
-    assert check_buttons[0].callback_data == "check:pick:solana:USDT"
+    assert check_buttons[0].callback_data == "check:sym:USDT"
 
 
 def test_main_menu_callbacks_and_wallet_labels_are_clean() -> None:
@@ -188,8 +188,16 @@ def test_main_menu_callbacks_and_wallet_labels_are_clean() -> None:
         status="active",
     )
     manage_buttons = _buttons(_wallets_keyboard([wallet]))
+    manage_callbacks = {button.callback_data for button in manage_buttons}
+    manage_labels = " ".join(button.text for button in manage_buttons)
     assert manage_buttons[0].text == "✅ Personal"
     assert "42" not in manage_buttons[0].text
+    assert "wallet:import" in manage_callbacks
+    assert "wallet:create" in manage_callbacks
+    assert "wallet:archive:42" not in manage_callbacks
+    assert "menu:wallet_archive" not in manage_callbacks
+    assert "Архив" not in manage_labels
+    assert "Архивировать" not in manage_labels
 
 
 def test_tron_preview_label_is_clear_and_never_says_mainnet() -> None:

@@ -33,9 +33,12 @@ from app.bot.keyboards.menus import (
     check_receive_kb,
     check_restrictions_kb,
     check_share_kb,
+    check_wallet_picker_kb,
     checks_hub_kb,
     collect_check_assets,
     my_checks_kb,
+    networks_for_asset_kb,
+    sort_networks_for_symbol,
 )
 from app.bot.states.forms import CheckStates
 from app.bot.ui import texts
@@ -50,7 +53,7 @@ from app.database.enums import CheckStatus
 from app.database.models import Wallet
 from app.database.repositories import NetworkRepository, UserRepository
 from app.services.check_service import CheckService
-from app.services.wallet_service import WalletService
+from app.services.wallet_service import WalletService, available_wallet_routes
 
 router = Router(name="checks")
 
@@ -212,36 +215,44 @@ async def checks_hub(callback: CallbackQuery, settings: Settings, state: FSMCont
     )
 
 
-@router.callback_query(F.data.in_({"check:create", "check:start"}))
-async def check_create_start(
-    callback: CallbackQuery,
-    state: FSMContext,
+async def _check_routes(
     session: AsyncSession,
     settings: Settings,
-) -> None:
-    if not settings.custodial_enabled:
-        await callback.answer("Чеки требуют CUSTODIAL_ENABLED=true", show_alert=True)
-        return
-    await state.clear()
-    await state.set_state(CheckStates.choosing_asset)
+    wallet_service: WalletService,
+) -> list:
     networks = await NetworkRepository(session).list_active(settings.is_testnet)
-    pairs = collect_check_assets(networks)
-    await _safe_edit(
-        callback,
-        f"{marks(settings).checks} <b>Создать чек</b>\n\nВыбери монету:",
-        check_assets_kb(settings, pairs),
-    )
-    await callback.answer()
+    return available_wallet_routes(networks, settings, wallet_service.adapters)
 
 
-@router.callback_query(F.data.startswith("check:pick:"))
-async def check_pick_asset(
-    callback: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings
+async def _matching_check_wallets(
+    wallet_service: WalletService,
+    user_id: int,
+    *,
+    network_id: int,
+    asset_token_id: int,
+) -> list[Wallet]:
+    wallets = await wallet_service.list_wallets(user_id)
+    return [
+        wallet
+        for wallet in wallets
+        if (
+            wallet.network_id == network_id
+            and wallet.asset_token_id == asset_token_id
+            if wallet.network_id is not None
+            else any(address.network_id == network_id for address in wallet.addresses)
+        )
+    ]
+
+
+async def _prompt_check_amount(
+    callback: CallbackQuery,
+    state: FSMContext,
+    settings: Settings,
+    *,
+    network_key: str,
+    network_name: str,
+    symbol: str,
 ) -> None:
-    """One tap: asset implies preferred network (no separate network step)."""
-    _, _, network_key, symbol = callback.data.split(":", 3)  # type: ignore[union-attr]
-    network = await NetworkRepository(session).get_by_key(network_key)
-    network_name = network.name if network else network_key.title()
     await state.update_data(
         network_key=network_key,
         network_name=network_name,
@@ -259,7 +270,225 @@ async def check_pick_asset(
         ),
         check_amount_kb(settings, symbol=symbol),
     )
+
+
+@router.callback_query(F.data.in_({"check:create", "check:start"}))
+async def check_create_start(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    if not settings.custodial_enabled:
+        await callback.answer("Чеки требуют CUSTODIAL_ENABLED=true", show_alert=True)
+        return
+    await state.clear()
+    await state.set_state(CheckStates.choosing_asset)
+    routes = await _check_routes(session, settings, wallet_service)
+    networks = []
+    seen: set[int] = set()
+    supported: set[tuple[int, int]] = set()
+    for network, token in routes:
+        supported.add((network.id, token.id))
+        if network.id not in seen:
+            networks.append(network)
+            seen.add(network.id)
+    pairs = collect_check_assets(networks, supported_route_ids=supported)
+    await _safe_edit(
+        callback,
+        f"{marks(settings).checks} <b>Создать чек</b>\n\nВыберите актив",
+        check_assets_kb(settings, pairs),
+    )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("check:sym:"))
+async def check_pick_symbol(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    symbol = (callback.data or "").rsplit(":", 1)[-1].upper()
+    routes = await _check_routes(session, settings, wallet_service)
+    matched = sort_networks_for_symbol(
+        list(
+            {
+                network.key: network
+                for network, token in routes
+                if token.symbol.upper() == symbol
+            }.values()
+        ),
+        symbol,
+    )
+    if not matched:
+        await callback.answer("Нет доступных сетей для этого актива.", show_alert=True)
+        return
+    await state.update_data(symbol=symbol)
+    if len(matched) == 1:
+        network = matched[0]
+        await _continue_check_network(
+            callback,
+            state,
+            session,
+            settings,
+            wallet_service,
+            network.key,
+            symbol,
+        )
+        return
+    await state.set_state(CheckStates.choosing_network)
+    await _safe_edit(
+        callback,
+        texts.pick_network_prompt(settings, action="check", symbol=symbol),
+        networks_for_asset_kb(settings, matched, "check", symbol),
+    )
+    await callback.answer()
+
+
+async def _continue_check_network(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+    network_key: str,
+    symbol: str,
+) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    network = await NetworkRepository(session).get_by_key(network_key)
+    token = (
+        await NetworkRepository(session).get_token(network.id, symbol)
+        if network is not None
+        else None
+    )
+    if network is None or token is None:
+        await callback.answer("Сеть или актив недоступны.", show_alert=True)
+        return
+    wallets = await _matching_check_wallets(
+        wallet_service,
+        user.id,
+        network_id=network.id,
+        asset_token_id=token.id,
+    )
+    if not wallets:
+        await callback.answer(
+            "Сначала создайте кошелёк для этой сети и актива.",
+            show_alert=True,
+        )
+        return
+    await state.update_data(
+        network_key=network.key,
+        network_name=network.name,
+        symbol=symbol,
+    )
+    if len(wallets) == 1:
+        await wallet_service.select_wallet(wallets[0].id, user.id)
+        await _prompt_check_amount(
+            callback,
+            state,
+            settings,
+            network_key=network.key,
+            network_name=network.name,
+            symbol=symbol,
+        )
+        await callback.answer()
+        return
+    await state.set_state(CheckStates.choosing_wallet)
+    await _safe_edit(
+        callback,
+        f"{marks(settings).wallet} <b>Кошелёк для чека</b>\n\n"
+        f"{escape(symbol)} · "
+        f"{escape(network_display_name(network.key, network.name, is_testnet=network.is_testnet))}",
+        check_wallet_picker_kb(settings, wallets),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("check:asset:"))
+async def check_pick_network(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    _, _, network_key, symbol = (callback.data or "").split(":", 3)
+    await _continue_check_network(
+        callback,
+        state,
+        session,
+        settings,
+        wallet_service,
+        network_key,
+        symbol,
+    )
+
+
+@router.callback_query(F.data.startswith("check:wallet:"))
+async def check_pick_wallet(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    try:
+        wallet_id = int((callback.data or "").rsplit(":", 1)[-1])
+    except ValueError:
+        await callback.answer("Некорректный кошелёк.", show_alert=True)
+        return
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    data = await state.get_data()
+    network_key = data.get("network_key")
+    symbol = data.get("symbol")
+    if not isinstance(network_key, str) or not isinstance(symbol, str):
+        await callback.answer("Сессия чека устарела.", show_alert=True)
+        return
+    wallet = await wallet_service.get_wallet(wallet_id, user.id)
+    if wallet is None:
+        await callback.answer("Кошелёк не найден.", show_alert=True)
+        return
+    await wallet_service.select_wallet(wallet.id, user.id)
+    network = await NetworkRepository(session).get_by_key(network_key)
+    await _prompt_check_amount(
+        callback,
+        state,
+        settings,
+        network_key=network_key,
+        network_name=network.name if network is not None else network_key,
+        symbol=symbol,
+    )
+    await callback.answer("Кошелёк выбран")
+
+
+@router.callback_query(F.data.startswith("check:pick:"))
+async def check_pick_asset(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    """Legacy one-tap asset+network callback kept for older messages."""
+    _, _, network_key, symbol = callback.data.split(":", 3)  # type: ignore[union-attr]
+    await _continue_check_network(
+        callback,
+        state,
+        session,
+        settings,
+        wallet_service,
+        network_key,
+        symbol,
+    )
 
 
 async def _show_restrictions_hub(

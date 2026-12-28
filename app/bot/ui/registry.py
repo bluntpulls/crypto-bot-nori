@@ -180,13 +180,36 @@ ASSET_UI_REGISTRY: dict[str, AssetPresentation] = {
 
 NETWORK_UI_REGISTRY = {
     "ethereum": NetworkPresentation("Ethereum", "net_ethereum"),
+    "ethereum_mainnet": NetworkPresentation("Ethereum", "net_ethereum"),
     "bsc": NetworkPresentation("BNB Smart Chain", "net_bsc"),
+    "bsc_mainnet": NetworkPresentation("BNB Smart Chain", "net_bsc"),
     "polygon": NetworkPresentation("Polygon", "net_polygon"),
+    "polygon_mainnet": NetworkPresentation("Polygon", "net_polygon"),
     "arbitrum": NetworkPresentation("Arbitrum", "net_arbitrum"),
+    "arbitrum_mainnet": NetworkPresentation("Arbitrum", "net_arbitrum"),
     "base": NetworkPresentation("Base", "net_base"),
+    "base_mainnet": NetworkPresentation("Base", "net_base"),
     "solana": NetworkPresentation("Solana", "net_solana"),
+    "solana_mainnet": NetworkPresentation("Solana", "net_solana"),
     "tron_shasta": NetworkPresentation("TRON", EmojiKey.TRON),
     "tron_mainnet": NetworkPresentation("TRON", EmojiKey.TRON),
+}
+
+USDT_NETWORK_ORDER = {
+    "tron_mainnet": 0,
+    "tron_shasta": 0,
+    "ethereum_mainnet": 1,
+    "ethereum": 1,
+    "arbitrum_mainnet": 2,
+    "arbitrum": 2,
+    "bsc_mainnet": 3,
+    "bsc": 3,
+    "polygon_mainnet": 4,
+    "polygon": 4,
+    "solana_mainnet": 5,
+    "solana": 5,
+    "base_mainnet": 6,
+    "base": 6,
 }
 
 NETWORK_EMOJI_KEYS = {
