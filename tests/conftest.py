@@ -29,6 +29,11 @@ def allow_financial_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         financial_execution,
+        "assert_mainnet_broadcast_allowed",
+        lambda _operation: None,
+    )
+    monkeypatch.setattr(
+        financial_execution,
         "assert_testnet_execution_enabled",
         lambda _settings: None,
     )

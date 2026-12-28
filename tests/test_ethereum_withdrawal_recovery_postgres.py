@@ -383,6 +383,11 @@ def _allow_isolated_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
         allow_execution,
     )
     monkeypatch.setattr(
+        financial_execution,
+        "assert_mainnet_broadcast_allowed",
+        allow_execution,
+    )
+    monkeypatch.setattr(
         withdrawal_module,
         "asset_route_matches",
         allow_test_route,

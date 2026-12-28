@@ -217,7 +217,10 @@ class EthereumMainnetWithdrawalBroadcaster:
             operation_id=operation.id,
             quote_id=quote.id,
         )
-        if adapter.signing_provider is None:
+        if (
+            hasattr(adapter, "signing_provider")
+            and adapter.signing_provider is None
+        ):
             if (
                 not self.settings.custodial_enabled
                 or not self.settings.mainnet_broadcast_enabled
