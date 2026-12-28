@@ -102,7 +102,7 @@ def test_solana_mainnet_readiness_uses_solana_rpc_identity_without_enabling_exec
             MainnetRpcProviderHealth(
                 provider_id="primary",
                 healthy=True,
-                chain_identity="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                chain_identity="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
                 head=100,
                 error_category=None,
             ),

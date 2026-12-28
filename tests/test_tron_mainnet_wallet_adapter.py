@@ -69,7 +69,7 @@ def _provider(
                 200,
                 json={"address": _OWNER, "balance": balance_sun},
             )
-        if path == "/walletsolidity/getcontract":
+        if path == "/wallet/getcontract":
             return httpx.Response(
                 200,
                 json={

@@ -117,7 +117,7 @@ class TronMainnetWalletAdapter:
         owner: str,
     ) -> int:
         contract_result = await provider.resource_rpc(
-            "walletsolidity/getcontract",
+            "wallet/getcontract",
             {"value": TRON_MAINNET_USDT_CONTRACT, "visible": True},
         )
         bytecode = contract_result.get("bytecode")

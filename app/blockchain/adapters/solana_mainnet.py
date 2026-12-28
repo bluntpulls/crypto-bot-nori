@@ -140,10 +140,17 @@ class SolanaMainnetAdapter(SolanaAdapter):
         owner = self.validate_address(address)
         mint = self.validate_address(mint_address)
         verified_decimals = await self.validate_token_mint(mint, decimals)
-        result = await self._rpc(
-            "getTokenAccountsByOwner",
-            [owner, {"mint": mint}, {"encoding": "jsonParsed"}],
-        )
+        try:
+            result = await self._rpc(
+                "getTokenAccountsByOwner",
+                [owner, {"mint": mint}, {"encoding": "jsonParsed"}],
+            )
+        except MainnetRpcError as exc:
+            # Some public RPC providers reject indexed owner lookups (HTTP 403).
+            # Fall back to the owner's associated token account, read via getAccountInfo.
+            if exc.category not in {"http_rejected", "all_providers_failed"}:
+                raise
+            return await self._associated_token_account(owner, mint, verified_decimals)
         accounts = result.get("value") if isinstance(result, dict) else None
         if not isinstance(accounts, list):
             raise RuntimeError("Solana Mainnet token-account response is invalid")
@@ -194,6 +201,59 @@ class SolanaMainnetAdapter(SolanaAdapter):
             )
         return found
 
+    async def _associated_token_account(
+        self,
+        owner: str,
+        mint: str,
+        verified_decimals: int,
+    ) -> list[dict[str, Any]]:
+        ata = str(
+            get_associated_token_address(Pubkey.from_string(owner), Pubkey.from_string(mint))
+        )
+        account_result = await self._rpc(
+            "getAccountInfo",
+            [ata, {"encoding": "jsonParsed"}],
+        )
+        value = account_result.get("value") if isinstance(account_result, dict) else None
+        if value is None:
+            return []
+        data = value.get("data") if isinstance(value, dict) else None
+        parsed = data.get("parsed") if isinstance(data, dict) else None
+        info = parsed.get("info") if isinstance(parsed, dict) else None
+        token_amount = info.get("tokenAmount") if isinstance(info, dict) else None
+        raw_amount = token_amount.get("amount") if isinstance(token_amount, dict) else None
+        account_decimals = (
+            token_amount.get("decimals") if isinstance(token_amount, dict) else None
+        )
+        state = info.get("state") if isinstance(info, dict) else None
+        if (
+            not isinstance(value, dict)
+            or value.get("owner") != TOKEN_PROGRAM_ID
+            or not isinstance(data, dict)
+            or data.get("program") != "spl-token"
+            or not isinstance(parsed, dict)
+            or parsed.get("type") != "account"
+            or not isinstance(info, dict)
+            or info.get("mint") != mint
+            or info.get("owner") != owner
+            or state not in {"initialized", "frozen"}
+            or not isinstance(raw_amount, str)
+            or not raw_amount.isdecimal()
+            or type(account_decimals) is not int
+            or account_decimals != verified_decimals
+        ):
+            raise RuntimeError("Solana Mainnet token account failed validation")
+        return [
+            {
+                "token_account": ata,
+                "owner": owner,
+                "mint": mint,
+                "program_id": TOKEN_PROGRAM_ID,
+                "amount": int(raw_amount),
+                "decimals": verified_decimals,
+            }
+        ]
+
     async def validate_token_mint(
         self,
         mint_address: str,
@@ -228,7 +288,15 @@ class SolanaMainnetAdapter(SolanaAdapter):
         ):
             raise RuntimeError("Solana Mainnet SPL mint failed validation")
 
-        supply_result = await self._rpc("getTokenSupply", [mint, {}])
+        try:
+            supply_result = await self._rpc("getTokenSupply", [mint, {}])
+        except MainnetRpcError as exc:
+            # Public providers may reject the indexed getTokenSupply call (HTTP 403).
+            # The mint account above is already validated, including its decimals.
+            if exc.category not in {"http_rejected", "all_providers_failed"}:
+                raise
+            self._mint_decimals[mint] = decimals
+            return decimals
         supply = supply_result.get("value") if isinstance(supply_result, dict) else None
         supply_decimals = supply.get("decimals") if isinstance(supply, dict) else None
         amount = supply.get("amount") if isinstance(supply, dict) else None

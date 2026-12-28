@@ -20,7 +20,7 @@ EVM_MAINNET_CHAIN_IDS: Final = MappingProxyType(
         "polygon": 137,
     }
 )
-SOLANA_MAINNET_GENESIS_HASH: Final = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+SOLANA_MAINNET_GENESIS_HASH: Final = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
 SOLANA_MAINNET_NETWORK_KEY: Final = "solana_mainnet"
 SOLANA_MAINNET_CHAIN_ID: Final = 101
 

@@ -172,6 +172,7 @@ class TronMainnetReadOnlyProvider:
             "wallet/getchainparameters",
             "walletsolidity/getaccount",
             "walletsolidity/getcontract",
+            "wallet/getcontract",
             "walletsolidity/triggerconstantcontract",
         }:
             raise ValueError("Unsupported read-only TRON resource method")
@@ -537,8 +538,20 @@ class TronMainnetProviderPair:
             self.primary.get_head(solidified=solidified),
             self.secondary.get_head(solidified=solidified),
         )
-        self._require_match(primary, secondary, "head")
-        return primary
+        if primary == secondary:
+            return primary
+        # Independent providers can be a few blocks apart while both are healthy.
+        # Compare the lower common block instead of treating normal head lag as a conflict.
+        lag = abs(primary.number - secondary.number)
+        if primary.number == secondary.number or lag > 32:
+            self._require_match(primary, secondary, "head")
+        common = min(primary.number, secondary.number)
+        primary_common, secondary_common = await asyncio.gather(
+            self.primary.get_block(common, solidified=solidified),
+            self.secondary.get_block(common, solidified=solidified),
+        )
+        self._require_match(primary_common, secondary_common, "head")
+        return primary_common
 
     async def get_block(self, number: int, *, solidified: bool = False) -> TronBlock:
         primary, secondary = await asyncio.gather(
