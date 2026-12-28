@@ -823,12 +823,14 @@ class TransactionService:
     @staticmethod
     def _humanize_error(exc: Exception) -> str:
         text = str(exc).lower()
+        if "insufficient" in text and ("gas" in text or "native" in text):
+            return "Не хватает монеты сети на комиссию"
         if "insufficient funds" in text or "insufficient" in text:
-            return "Insufficient funds for this transaction"
+            return "Недостаточно средств для этой операции"
         if "nonce" in text:
-            return "Nonce conflict. Please try again in a moment"
+            return "Сеть ещё обрабатывает предыдущую отправку. Подождите немного и повторите"
         if "gas" in text:
-            return "Gas estimation failed. Check balance and try again"
+            return "Не удалось рассчитать комиссию сети. Проверьте баланс и повторите"
         if "timeout" in text:
-            return "RPC timeout. Please try again"
-        return "Transaction could not be broadcast. Please try again"
+            return "Сеть не ответила вовремя. Попробуйте ещё раз"
+        return "Не удалось отправить транзакцию. Попробуйте ещё раз"

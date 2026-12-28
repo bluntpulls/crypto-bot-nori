@@ -122,6 +122,13 @@ async def render_home(
             f"{escape(asset_symbol)}{state_part} · {escape(wallet_label)}"
         )
 
+    if getattr(user, "withdrawal_pin_hash", True) is None:
+        tip = (
+            "Сначала задайте PIN из 4 цифр: Настройки → Безопасность. "
+            "Без PIN отправка и чеки недоступны."
+        )
+    elif wallet is None:
+        tip = "Создайте или выберите кошелёк, чтобы получить адрес и смотреть баланс."
     text = texts.wallet_home(
         settings,
         total_usd=total,

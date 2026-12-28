@@ -33,10 +33,19 @@ def onboarding_welcome(settings: Settings) -> str:
     """First screen caption under the wallet welcome card."""
     m = marks(settings)
     bot = (settings.bot_username or "bot").lstrip("@")
+    mode = (
+        "Сейчас включена тестовая среда: средства не имеют реальной стоимости."
+        if settings.is_testnet
+        else "Сейчас включена основная сеть: переводы используют реальные активы."
+    )
     return (
-        f"{m.brand} <b>NORI WALLET</b>\n\n"
-        "Кошелёк в Telegram для баланса, получения и отправки активов.\n"
-        "Начни с пополнения или открой список кошельков.\n\n"
+        f"{m.brand} <b>Кошелёк NØRI</b>\n\n"
+        "Личный кошелёк в Telegram: балансы, получение, отправка и чеки.\n\n"
+        "<b>С чего начать</b>\n"
+        "1. Создайте или выберите кошелёк.\n"
+        "2. Задайте PIN из 4 цифр в разделе «Безопасность».\n"
+        "3. Откройте «Получить», скопируйте адрес и проверьте сеть.\n\n"
+        f"{mode}\n\n"
         f"<i>@{escape(bot)}</i>"
     )
 
@@ -84,7 +93,7 @@ def wallet_home(
     m = marks(settings)
     total_view = "••••••" if hide_balance else f"${format_money(total_usd)}"
     # CryptoBot-like caption: title + asset rows (big $ is on the photo)
-    wallet_title = f"{m.brand} <b>NORI WALLET</b>"
+    wallet_title = f"{m.brand} <b>Кошелёк NØRI</b>"
     if wallet_name:
         wallet_title += f"\n<i>{m.wallet} {escape(wallet_name)}</i>"
     rows = [wallet_title, ""]
@@ -92,7 +101,7 @@ def wallet_home(
         rows.append("<i>Тестовая среда · активы не имеют реальной стоимости</i>")
         rows.append("")
     rows.append(
-        "<i>Активы ниже — on-chain остатки; баланс NORI увеличивается после ledger-зачисления.</i>"
+        "<i>Ниже показаны остатки в сети. В кошелёк NØRI они попадают после зачисления депозита.</i>"
     )
     rows.append("")
     if not with_banner:
@@ -135,7 +144,7 @@ def wallet_home(
     if non_zero == 0 and not hide_balance:
         rows.append("")
         rows.append(
-            f"{m.deposit} On-chain остатки пусты — нажми <b>Получить</b>."
+            f"{m.deposit} В сети пока пусто — нажмите <b>Получить</b> и пополните кошелёк."
         )
 
     if pending_count:
@@ -254,7 +263,7 @@ def pick_network_prompt(settings: Settings, *, action: str, symbol: str) -> str:
     return (
         f"{icon} <b>{titles.get(action, action)}</b>\n\n"
         f"{am} <b>{symbol}</b>\n\n"
-        "Выбери сеть. Пометка «тестовая среда» означает, что средства не имеют реальной стоимости:"
+        "Выберите сеть. Адрес одной сети нельзя использовать в другой:"
     )
 
 
@@ -280,10 +289,11 @@ def send_confirm_text(
     am = asset_mark(settings, symbol)
     destination = escape(dest) if dest.startswith("@") else format_code_lines(dest)
     lines = [
-        f"{emoji_markup(settings, 'confirm')} <b>Проверь перевод</b>\n\n",
+        f"{emoji_markup(settings, 'confirm')} <b>Проверьте перевод</b>\n\n",
+        f"Сеть · <b>{network_label(settings, network_key, network_name)}</b>\n",
+        f"Токен · {am} <b>{escape(symbol)}</b>\n",
+        f"Сумма · <b>{escape(amount)} {escape(symbol)}</b>\n",
         f"Получатель\n{destination}\n",
-        f"Сумма · {am} <b>{escape(amount)} {escape(symbol)}</b>\n",
-        f"Сеть · {network_label(settings, network_key, network_name)}\n",
     ]
     if platform_fee and Decimal(str(platform_fee or 0)) > 0:
         usd = f" (${platform_fee_usd})" if platform_fee_usd else ""
@@ -342,13 +352,13 @@ def balances_text(
     wallet_name: str | None = None,
 ) -> str:
     m = marks(settings)
-    title = f"{m.assets} <b>Активы on-chain</b>"
+    title = f"{m.assets} <b>Балансы в сети</b>"
     if wallet_name:
         title += f" · {escape(wallet_name)}"
     chunks = [
         f"{title}\n",
         f"Зачислено в NORI · <b>${format_money(total)}</b>\n",
-        "<i>On-chain остатки ниже не считаются зачисленными до проведения депозита в ledger.</i>\n",
+        "<i>Остатки в сети ниже ещё не зачислены, пока депозит не проведён.</i>\n",
     ]
     shown = False
     for line in lines:
@@ -362,7 +372,7 @@ def balances_text(
             f"<i>{network_label(settings, line.network_key, line.network_name)}</i>\n"
         )
     if not shown:
-        chunks.append("On-chain остатки пока пусты.")
+        chunks.append("В сети пока пусто. Откройте «Получить», чтобы пополнить кошелёк.")
     return "\n".join(chunks)
 
 
@@ -408,20 +418,98 @@ def settings_text(settings: Settings, *, hide_balance: bool, hide_zero: bool) ->
 def help_text(settings: Settings) -> str:
     m = marks(settings)
     miniapp_line = (
-        f"{m.open_app} Mini App · полный интерфейс\n"
+        f"{m.open_app} Мини-приложение открывает полный интерфейс кошелька.\n"
         if settings.miniapp_url
         else ""
     )
-    return (
-        f"{m.brand} <b>Помощь NORI</b>\n\n"
-        f"{m.deposit} Получить · адрес и QR для выбранной сети\n"
-        f"{m.withdraw} Отправить · обзор суммы и комиссии до подтверждения\n"
-        f"{m.history} История · статусы и хэши операций\n"
-        f"{m.address} Адресная книга · сохранённые получатели\n"
-        f"{m.history} PIN · 4 цифры, подтверждение переводов\n\n"
-        f"{miniapp_line}"
-        "Команды: /wallet · /help"
+    network_note = (
+        "Сейчас бот работает в тестовой среде."
+        if settings.is_testnet
+        else "Сейчас бот работает в основной сети."
     )
+    return (
+        f"{m.brand} <b>Помощь NØRI</b>\n\n"
+        f"{network_note}\n"
+        "Выберите тему ниже или прочитайте короткие ответы.\n\n"
+        f"{m.deposit} <b>Как пополнить</b>\n"
+        "Откройте «Получить», выберите токен и сеть, скопируйте адрес. "
+        "Отправляйте только этот токен в этой сети. Другая сеть может привести к потере средств.\n\n"
+        f"{m.withdraw} <b>Переводы и комиссия сети</b>\n"
+        "Для отправки нужен сам токен и немного монеты сети на комиссию: "
+        "ETH, BNB, POL, SOL или TRX. Если комиссии не хватает, сначала пополните эту монету.\n\n"
+        f"{m.checks} <b>Чеки</b>\n"
+        "Чек резервирует сумму. Друг открывает ссылку и нажимает «Получить». "
+        "Пароль защищает чек. Пока чек активен, его можно отменить — резерв вернётся.\n\n"
+        f"{m.settings} <b>PIN</b>\n"
+        "PIN из 4 цифр подтверждает отправку и чеки. "
+        "После 5 ошибок ввод блокируется на 15 минут. Сообщение с PIN удаляется из чата.\n\n"
+        f"{miniapp_line}"
+        "Команды: /start · /help"
+    )
+
+
+def help_topic_text(settings: Settings, topic: str) -> str:
+    topics = {
+        "deposit": (
+            "<b>Как безопасно пополнить</b>\n\n"
+            "1. Откройте «Получить».\n"
+            "2. Выберите токен и сеть.\n"
+            "3. Скопируйте адрес или покажите QR.\n"
+            "4. В кошельке отправителя выберите ту же сеть.\n\n"
+            "USDT в сети TRON — это TRC-20. USDT в Ethereum, Arbitrum, Base, "
+            "BNB Smart Chain или Polygon — это ERC-20. Solana использует свой адрес.\n"
+            "Если сеть не совпадает, перевод может быть потерян."
+        ),
+        "fees": (
+            "<b>Переводы и комиссия сети</b>\n\n"
+            "Сумма уходит получателю, а комиссию сети платит отправитель.\n"
+            "• Ethereum, Arbitrum и Base — ETH\n"
+            "• BNB Smart Chain — BNB\n"
+            "• Polygon — POL\n"
+            "• Solana — SOL\n"
+            "• TRON — TRX\n\n"
+            "Перед подтверждением бот показывает сеть, токен, сумму, получателя, комиссию и итог. "
+            "Без PIN перевод не отправится."
+        ),
+        "checks": (
+            "<b>Как работают чеки</b>\n\n"
+            "Создайте чек, при желании задайте пароль и отправьте ссылку.\n"
+            "Получатель открывает чек и нажимает «Получить».\n"
+            "Пароль вводится в чат и сразу удаляется.\n"
+            "Пока чек не получен, создатель может его отменить — сумма вернётся на баланс."
+        ),
+        "pin": (
+            "<b>PIN и безопасность</b>\n\n"
+            "PIN состоит ровно из 4 цифр.\n"
+            "Он нужен перед подтверждением отправки и чека.\n"
+            "После 5 неверных попыток ввод блокируется на 15 минут.\n"
+            "Никому не сообщайте PIN, пароль чека и seed-фразу. "
+            "NØRI никогда не просит прислать секретный ключ в чат."
+        ),
+    }
+    body = topics.get(topic)
+    if body is None:
+        return help_text(settings)
+    return f"{marks(settings).brand} {body}"
+
+
+def user_facing_error(exc: Exception | str) -> str:
+    text = str(exc).strip()
+    lowered = text.casefold()
+    if "insufficient" in lowered and ("gas" in lowered or "native" in lowered or "fee" in lowered):
+        return (
+            "Не хватает монеты сети на комиссию. "
+            "Пополните ETH, BNB, POL, SOL или TRX в той же сети и повторите."
+        )
+    if "insufficient" in lowered or "недостаточно" in lowered:
+        return "Недостаточно средств на выбранном кошельке. Проверьте баланс и сумму."
+    if "invalid address" in lowered or "некорректный адрес" in lowered or "address" in lowered and "invalid" in lowered:
+        return "Адрес не подходит для выбранной сети. Проверьте сеть и вставьте адрес ещё раз."
+    if "pin" in lowered and ("lock" in lowered or "блок" in lowered):
+        return "PIN временно заблокирован после нескольких ошибок. Подождите 15 минут."
+    if text and all(ord(char) < 128 for char in text) and any(char.isalpha() for char in text):
+        return "Не получилось выполнить действие. Проверьте данные и попробуйте ещё раз."
+    return text or "Не получилось выполнить действие. Попробуйте ещё раз."
 
 
 def more_text(settings: Settings) -> str:

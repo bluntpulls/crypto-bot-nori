@@ -2182,7 +2182,18 @@ async def invite_menu(callback: CallbackQuery, settings: Settings) -> None:
 
 @router.callback_query(F.data == "menu:help")
 async def help_menu(callback: CallbackQuery, settings: Settings) -> None:
-    await _safe_edit(callback, texts.help_text(settings), back_kb(settings, "menu:home"))
+    from app.bot.keyboards.menus import help_kb
+
+    await _safe_edit(callback, texts.help_text(settings), help_kb(settings))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("help:"))
+async def help_topic(callback: CallbackQuery, settings: Settings) -> None:
+    from app.bot.keyboards.menus import help_kb
+
+    topic = (callback.data or "").split(":", 1)[-1]
+    await _safe_edit(callback, texts.help_topic_text(settings, topic), help_kb(settings))
     await callback.answer()
 
 
@@ -2255,14 +2266,14 @@ async def menu_cabinet(
         f"Активных кошельков · <b>{len(wallets)}</b>\n"
         f"В архиве · <b>{len(archived)}</b>\n"
         f"PIN · <b>{pin_state}</b>\n"
-        f"Режим · <b>{'тестнет' if settings.is_testnet else 'mainnet'}</b>"
+        f"Режим · <b>{'тестовая среда' if settings.is_testnet else 'основная сеть'}</b>"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Кошельки", callback_data="menu:wallets")],
             [InlineKeyboardButton(text="Адресная книга", callback_data="menu:addressbook")],
             [InlineKeyboardButton(text="Безопасность", callback_data="menu:security")],
-            [InlineKeyboardButton(text="В меню", callback_data="menu:home")],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
         ]
     )
     await _safe_edit(callback, text, markup)

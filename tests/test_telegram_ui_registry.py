@@ -149,6 +149,13 @@ def test_main_menu_callbacks_and_wallet_labels_are_clean() -> None:
         "menu:settings",
         "menu:help",
     } <= callbacks
+    help_button = next(
+        button
+        for row in main_keyboard.inline_keyboard
+        for button in row
+        if button.callback_data == "menu:help"
+    )
+    assert "Помощь" in help_button.text
     assert callbacks == {
         "menu:balances",
         "menu:wallets",
@@ -276,7 +283,7 @@ def test_wallet_home_marks_the_test_environment_and_uses_nori_branding() -> None
         hide_zero=True,
     )
 
-    assert "NORI WALLET" in text
+    assert "Кошелёк NØRI" in text
     assert "Тестовая среда · активы не имеют реальной стоимости" in text
     assert "Solana · тестовая среда" in text
     assert "&lt;b&gt;Personal&lt;/b&gt;" in text

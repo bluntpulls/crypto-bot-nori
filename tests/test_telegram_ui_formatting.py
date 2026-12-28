@@ -202,7 +202,7 @@ def test_common_wallet_and_transfer_messages_have_balanced_safe_html() -> None:
             assert address in code_parts
     assert "зачислено в NORI" in wallet_home
     assert sol_address in _validate_telegram_html(wallet_home)
-    assert "Активы on-chain" in balances
+    assert "Балансы в сети" in balances
     assert any("&lt;b&gt;untrusted&lt;/b&gt;" in text for text in messages)
 
 

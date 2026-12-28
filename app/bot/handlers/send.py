@@ -800,8 +800,8 @@ async def send_address(
                 to_address = adapter.validate_address(raw)
         except ValueError:
             await message.answer(
-                "Некорректный адрес.\n"
-                "Введите @username в NORI или адрес кошелька.",
+                "Адрес не подходит для выбранной сети.\n"
+                "Проверьте сеть и вставьте адрес ещё раз или укажите @username.",
                 reply_markup=send_cancel_kb(settings),
             )
             return

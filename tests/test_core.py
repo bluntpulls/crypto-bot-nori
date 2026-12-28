@@ -91,9 +91,15 @@ def test_key_vault_roundtrip() -> None:
 
 
 def test_humanize_errors() -> None:
-    assert "Insufficient" in TransactionService._humanize_error(Exception("insufficient funds"))
-    assert "Nonce" in TransactionService._humanize_error(Exception("nonce too low"))
-    assert "Gas" in TransactionService._humanize_error(Exception("gas required exceeds"))
+    assert "Недостаточно средств" in TransactionService._humanize_error(
+        Exception("insufficient funds")
+    )
+    assert "предыдущую отправку" in TransactionService._humanize_error(
+        Exception("nonce too low")
+    )
+    assert "комиссию сети" in TransactionService._humanize_error(
+        Exception("gas required exceeds")
+    )
 
 
 @pytest.mark.asyncio

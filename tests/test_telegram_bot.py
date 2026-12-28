@@ -439,7 +439,7 @@ async def test_home_does_not_create_a_wallet_implicitly(monkeypatch) -> None:
         prefs=prefs,
     )
 
-    assert "On-chain остатки пусты" in text
+    assert "В сети пока пусто" in text
     query = str(session.execute.await_args.args[0])
     assert "transactions.amount" in query
     assert "transactions.asset_symbol" in query

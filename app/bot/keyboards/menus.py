@@ -181,7 +181,7 @@ def main_menu_kb(settings: Settings, *, hide_balance: bool = False) -> InlineKey
         _button(
             settings,
             text_key="help",
-            title="Помощь",
+            title="❓ Помощь",
             callback_data="menu:help",
         ),
     )
@@ -840,8 +840,23 @@ def check_claim_kb(
 
 
 def back_kb(settings: Settings, target: str = "menu:home") -> InlineKeyboardMarkup:
+    rows = [[_button(settings, text_key="back", title="⬅️ Назад", callback_data=target)]]
+    if target != "menu:home":
+        rows.append(
+            [_button(settings, text_key="wallet", title="🏠 Главное меню", callback_data="menu:home")]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def help_kb(settings: Settings) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[_button(settings, text_key="back", title="Назад", callback_data=target)]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Как пополнить", callback_data="help:deposit")],
+            [InlineKeyboardButton(text="Переводы и комиссия", callback_data="help:fees")],
+            [InlineKeyboardButton(text="Чеки", callback_data="help:checks")],
+            [InlineKeyboardButton(text="PIN и безопасность", callback_data="help:pin")],
+            [_button(settings, text_key="back", title="🏠 Главное меню", callback_data="menu:home")],
+        ]
     )
 
 
@@ -1485,7 +1500,11 @@ def transfer_quote_review_kb(
                 _button(
                     settings,
                     text_key="confirm",
-                    title="Подтвердить тестовый вывод",
+                    title=(
+                        "Подтвердить тестовый вывод"
+                        if settings.is_testnet
+                        else "Подтвердить вывод"
+                    ),
                     callback_data=f"quote:confirm-reviewed:{quote_id}",
                 )
             ]
@@ -1503,7 +1522,7 @@ def transfer_quote_review_kb(
         [
             [
                 InlineKeyboardButton(
-                    text="Показать квоту",
+                    text="Показать расчёт",
                     callback_data=f"quote:review:{quote_id}",
                 )
             ],
@@ -1588,7 +1607,8 @@ def history_kb(settings: Settings, page: int, has_more: bool) -> InlineKeyboardM
 def explorer_kb(settings: Settings, url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_button(settings, text_key="explorer", title="Explorer", url=url)],
-            [_button(settings, text_key="back", title="Назад", callback_data="menu:home")],
+            [_button(settings, text_key="explorer", title="Открыть в обозревателе", url=url)],
+            [_button(settings, text_key="back", title="⬅️ Назад", callback_data="menu:home")],
+            [_button(settings, text_key="wallet", title="🏠 Главное меню", callback_data="menu:home")],
         ]
     )
