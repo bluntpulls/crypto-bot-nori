@@ -788,3 +788,51 @@ async def test_evm_reorg_check_verifies_rpc_identity_before_block_hash() -> None
     await watcher._check_deposit_reorgs(session)
 
     assert events == ["identity", "block_hash"]
+def _solana_mainnet_backfill_address(checkpoint: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=11,
+        address="So11111111111111111111111111111111111111112",
+        network=SimpleNamespace(
+            id=13,
+            key="solana_mainnet",
+            chain_id=101,
+            native_symbol="SOL",
+            network_family="solana",
+            is_active=True,
+            is_testnet=False,
+            confirmations=1,
+        ),
+        last_scanned_block=checkpoint,
+        deposit_scan_state="backfill_required",
+    )
+
+
+@pytest.mark.asyncio
+async def test_new_solana_mainnet_address_starts_watching_from_current_slot() -> None:
+    adapter = SimpleNamespace(
+        verify_network_identity=AsyncMock(),
+        get_latest_block=AsyncMock(return_value=250_000_000),
+    )
+    watcher = WatcherService.__new__(WatcherService)
+    watcher.adapters = MagicMock()
+    watcher.adapters.get.return_value = adapter
+    address = _solana_mainnet_backfill_address(0)
+
+    await watcher._scan_address(SimpleNamespace(), address)
+
+    assert address.last_scanned_block == 250_000_000
+    assert address.deposit_scan_state == "active"
+    adapter.verify_network_identity.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_solana_mainnet_backfill_with_checkpoint_still_requires_operator() -> None:
+    watcher = WatcherService.__new__(WatcherService)
+    watcher.adapters = MagicMock()
+    address = _solana_mainnet_backfill_address(123)
+
+    await watcher._scan_address(SimpleNamespace(), address)
+
+    assert address.last_scanned_block == 123
+    assert address.deposit_scan_state == "backfill_required"
+    watcher.adapters.get.assert_not_called()

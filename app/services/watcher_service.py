@@ -318,6 +318,30 @@ class WatcherService:
         scan_state = getattr(wa, "deposit_scan_state", "legacy")
         checkpoint = wa.last_scanned_block
         if scan_state == "backfill_required":
+            if (
+                is_solana_mainnet
+                and type(checkpoint) is int
+                and checkpoint <= 0
+            ):
+                # Newly created or imported Solana Mainnet addresses start as
+                # backfill_required. Start watching them from the current
+                # finalized slot instead of leaving USDT deposits undetected.
+                adapter = self._adapter_for_network(network)
+                await self._verify_network_identity(network, adapter)
+                latest = await adapter.get_latest_block()
+                if isinstance(latest, bool) or not isinstance(latest, int) or latest < 0:
+                    raise RuntimeError(
+                        "Blockchain adapter returned an invalid latest block"
+                    )
+                wa.last_scanned_block = latest
+                wa.deposit_scan_state = "active"
+                logger.info(
+                    "solana_mainnet_deposit_scan_started_from_head",
+                    address_id=wa.id,
+                    network=network.key,
+                    checkpoint=latest,
+                )
+                return
             logger.warning(
                 "deposit_scan_backfill_requires_operator",
                 address_id=wa.id,
