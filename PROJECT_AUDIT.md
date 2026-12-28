@@ -72,8 +72,8 @@ Snapshot regressions that were **not** imported:
 2. Testnet RPC URLs must be reachable; a failed RPC must not be treated as a zero balance.
 3. Testnet broadcasting stays off until the operator explicitly enables the development execution flags.
 4. Mainnet broadcast remains disabled. Do not set mainnet withdrawal flags for first launch.
-5. PostgreSQL must be migrated to `0079_tron_deposit_activation`.
+5. PostgreSQL must be migrated to `0080_ledger_status_nonce_lock`.
 
 ## Fixes applied in this branch
 
-See `FINAL_REPORT.md`.
+See `FINAL_REPORT.md`. Canonical ledger statuses, EVM nonce reservations, official Circle USDC testnet contracts, and skippable live testnet modules were added after the first audit pass.

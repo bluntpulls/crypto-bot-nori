@@ -44,7 +44,7 @@ TESTNET_NETWORKS = [
                 "name": "USD Coin",
                 "kind": AssetKind.ERC20,
                 "decimals": 6,
-                "contract_address": None,
+                "contract_address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
                 "coingecko_id": "usd-coin",
             },
         ],
@@ -110,7 +110,7 @@ TESTNET_NETWORKS = [
                 "name": "USD Coin",
                 "kind": AssetKind.ERC20,
                 "decimals": 6,
-                "contract_address": None,
+                "contract_address": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
                 "coingecko_id": "usd-coin",
             },
         ],
@@ -143,7 +143,7 @@ TESTNET_NETWORKS = [
                 "name": "USD Coin",
                 "kind": AssetKind.ERC20,
                 "decimals": 6,
-                "contract_address": None,
+                "contract_address": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
                 "coingecko_id": "usd-coin",
             },
         ],
@@ -176,7 +176,7 @@ TESTNET_NETWORKS = [
                 "name": "USD Coin",
                 "kind": AssetKind.ERC20,
                 "decimals": 6,
-                "contract_address": None,
+                "contract_address": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
                 "coingecko_id": "usd-coin",
             },
         ],
@@ -199,10 +199,18 @@ TESTNET_NETWORKS = [
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
-                "kind": AssetKind.ERC20,
+                "kind": AssetKind.SPL,
                 "decimals": 6,
                 "contract_address": None,
                 "coingecko_id": "tether",
+            },
+            {
+                "symbol": "USDC",
+                "name": "USD Coin",
+                "kind": AssetKind.SPL,
+                "decimals": 6,
+                "contract_address": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+                "coingecko_id": "usd-coin",
             },
         ],
     },
@@ -254,7 +262,30 @@ MAINNET_NETWORKS = [
 async def seed_networks(session: AsyncSession, settings: Settings) -> None:
     networks = TESTNET_NETWORKS if settings.is_testnet else MAINNET_NETWORKS
     for item in networks:
-        tokens = list(item["tokens"])
+        tokens = [dict(token) for token in item["tokens"]]
+        usdc_overrides = {
+            "ethereum": settings.sepolia_usdc_contract,
+            "arbitrum": settings.arbitrum_sepolia_usdc_contract,
+            "base": settings.base_sepolia_usdc_contract,
+            "polygon": settings.polygon_amoy_usdc_contract,
+            "solana": settings.solana_devnet_usdc_mint,
+        }
+        usdt_overrides = {
+            "ethereum": settings.sepolia_usdt_contract,
+            "bsc": settings.bsc_testnet_usdt_contract,
+        }
+        if item["key"] in usdc_overrides and usdc_overrides[item["key"]].strip():
+            for token in tokens:
+                if token["symbol"] == "USDC":
+                    token["contract_address"] = usdc_overrides[item["key"]].strip()
+        if item["key"] in usdt_overrides and usdt_overrides[item["key"]].strip():
+            for token in tokens:
+                if token["symbol"] == "USDT":
+                    token["contract_address"] = usdt_overrides[item["key"]].strip()
+        if item["key"] == "bsc" and settings.bsc_testnet_usdc_contract.strip():
+            for token in tokens:
+                if token["symbol"] == "USDC":
+                    token["contract_address"] = settings.bsc_testnet_usdc_contract.strip()
         if (
             item["key"] == "tron_shasta"
             and settings.tron_shasta_usdt_contract.strip()

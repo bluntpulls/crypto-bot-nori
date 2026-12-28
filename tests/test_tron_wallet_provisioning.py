@@ -86,9 +86,9 @@ async def test_sessions(settings: Settings) -> AsyncIterator[async_sessionmaker[
         )
         if owner != "norix_test_runner":
             pytest.fail("Stage23 test database owner is not norix_test_runner")
-        if version != "0079_tron_deposit_activation":
+        if version != "0080_ledger_status_nonce_lock":
             pytest.fail(
-                "Expected migration 0079_tron_deposit_activation, "
+                "Expected migration 0080_ledger_status_nonce_lock, "
                 f"found {version!r}"
             )
 

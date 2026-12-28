@@ -4703,6 +4703,32 @@ class TreasurySettlement(Base):
     )
 
 
+class EvmNonceReservation(Base):
+    __tablename__ = "evm_nonce_reservations"
+    __table_args__ = (
+        CheckConstraint("next_nonce >= 0", name="ck_evm_nonce_reservation_next"),
+        UniqueConstraint(
+            "network_id",
+            "sender_address",
+            name="uq_evm_nonce_reservation_network_sender",
+        ),
+        Index("ix_evm_nonce_reservation_sender", "sender_address"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    network_id: Mapped[int] = mapped_column(
+        ForeignKey("supported_networks.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    sender_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    next_nonce: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
 class TreasurySettlementItem(Base):
     __tablename__ = "treasury_settlement_items"
     __table_args__ = (

@@ -1833,7 +1833,7 @@ async def wallet_history(
         lines = [f"<b>История · {escape(wallet.label)}</b>"]
         for tx in transactions:
             lines.append(
-                f"\n{escape(tx.status.value)} · {escape(str(tx.amount))} · "
+                f"\n{escape(status_label(tx.status))} · {escape(str(tx.amount))} · "
                 f"{escape(tx.direction.value)}"
             )
             if tx.tx_hash:

@@ -67,4 +67,4 @@ PostgreSQL integration tests need the isolated databases described in `docs/isol
 
 ## Upgrade
 
-Migrate to head, then restart `api`, `bot`, and workers. Current head: `0079_tron_deposit_activation`.
+Migrate to head, then restart `api`, `bot`, and workers. Current head: `0080_ledger_status_nonce_lock`.

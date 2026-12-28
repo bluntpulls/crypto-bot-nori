@@ -109,6 +109,29 @@ class Settings(BaseSettings):
         default="",
         alias="TRON_SHASTA_USDT_CONTRACT",
     )
+    sepolia_usdc_contract: str = Field(
+        default="0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+        alias="SEPOLIA_USDC_CONTRACT",
+    )
+    arbitrum_sepolia_usdc_contract: str = Field(
+        default="0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
+        alias="ARBITRUM_SEPOLIA_USDC_CONTRACT",
+    )
+    base_sepolia_usdc_contract: str = Field(
+        default="0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        alias="BASE_SEPOLIA_USDC_CONTRACT",
+    )
+    polygon_amoy_usdc_contract: str = Field(
+        default="0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
+        alias="POLYGON_AMOY_USDC_CONTRACT",
+    )
+    solana_devnet_usdc_mint: str = Field(
+        default="4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        alias="SOLANA_DEVNET_USDC_MINT",
+    )
+    sepolia_usdt_contract: str = Field(default="", alias="SEPOLIA_USDT_CONTRACT")
+    bsc_testnet_usdt_contract: str = Field(default="", alias="BSC_TESTNET_USDT_CONTRACT")
+    bsc_testnet_usdc_contract: str = Field(default="", alias="BSC_TESTNET_USDC_CONTRACT")
     tron_max_fee_sun: int = Field(default=5_000_000, ge=1, le=100_000_000, alias="TRON_MAX_FEE_SUN")
     tron_mainnet_rpc_url: str = Field(default="", alias="TRON_MAINNET_RPC_URL")
     tron_mainnet_api_key: SecretStr = Field(

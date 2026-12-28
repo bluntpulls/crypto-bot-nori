@@ -121,9 +121,9 @@ async def ledger_sessions() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0079_tron_deposit_activation":
+        if version != "0080_ledger_status_nonce_lock":
             pytest.fail(
-                "Expected schema 0079_tron_deposit_activation, "
+                "Expected schema 0080_ledger_status_nonce_lock, "
                 f"found {version!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -2369,6 +2369,7 @@ async def test_treasury_outbox_worker_bounds_retries_and_persists_failure(
             "0077_withdrawal_pin_security",
             "0078_tron_pin_authorized_withdrawals",
             "0079_tron_deposit_activation",
+            "0080_ledger_status_nonce_lock",
         }
         else "Cannot downgrade while fee payouts use policy version "
         "stage2.5.2-usdt20-min40usdt-v2"

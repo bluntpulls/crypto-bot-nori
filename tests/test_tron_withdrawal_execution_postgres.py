@@ -102,9 +102,9 @@ async def withdrawal_sessions(
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0079_tron_deposit_activation":
+        if revision != "0080_ledger_status_nonce_lock":
             pytest.fail(
-                "Expected schema 0079_tron_deposit_activation, "
+                "Expected schema 0080_ledger_status_nonce_lock, "
                 f"found {revision!r}"
             )
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

@@ -386,7 +386,10 @@ BUTTON_TITLES = {
 }
 
 STATUS_LABELS = {
+    "created": "Создано",
     "pending": "В обработке",
+    "signed": "Подписано",
+    "broadcasted": "Отправлено в сеть",
     "pending_review": "Ожидает проверки",
     "approved": "Одобрено · ожидает исполнения",
     "signing": "Подписывается",
@@ -407,7 +410,10 @@ STATUS_LABELS = {
     "paid": "Оплачен",
 }
 STATUS_EMOJI_KEYS = {
+    "created": EmojiKey.PENDING,
     "pending": EmojiKey.PENDING,
+    "signed": EmojiKey.PENDING,
+    "broadcasted": EmojiKey.PENDING,
     "pending_review": EmojiKey.PENDING,
     "approved": EmojiKey.PENDING,
     "signing": EmojiKey.PENDING,

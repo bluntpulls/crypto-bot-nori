@@ -90,9 +90,9 @@ async def quote_session():
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0079_tron_deposit_activation":
+        if version != "0080_ledger_status_nonce_lock":
             pytest.fail(
-                "Expected Stage 28 schema 0079_tron_deposit_activation, "
+                "Expected Stage 28 schema 0080_ledger_status_nonce_lock, "
                 f"found {version!r}"
             )
 

@@ -76,7 +76,13 @@ def payment_check_claim_status(
             return "completed"
         if transaction.status in {TxStatus.FAILED, TxStatus.CANCELLED}:
             return "failed"
-        if transaction.status in {TxStatus.PENDING, TxStatus.CONFIRMING}:
+        if transaction.status in {
+            TxStatus.CREATED,
+            TxStatus.PENDING,
+            TxStatus.SIGNED,
+            TxStatus.BROADCASTED,
+            TxStatus.CONFIRMING,
+        }:
             return "processing"
     if operation.review_status == "approved":
         return "approved"

@@ -59,7 +59,7 @@ WantedBy=multi-user.target
 
 - API: `curl -fsS http://127.0.0.1:8000/health`
 - Bot: Compose healthcheck `python -m app.bot.main --healthcheck`
-- Confirm Alembic head is `0079_tron_deposit_activation`
+- Confirm Alembic head is `0080_ledger_status_nonce_lock`
 
 ## Logs
 

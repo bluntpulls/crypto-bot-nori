@@ -91,9 +91,9 @@ async def test_sessions(monkeypatch: pytest.MonkeyPatch):
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if version != "0079_tron_deposit_activation":
+        if version != "0080_ledger_status_nonce_lock":
             pytest.fail(
-                "Expected migration 0079_tron_deposit_activation, "
+                "Expected migration 0080_ledger_status_nonce_lock, "
                 f"found {version!r}"
             )
 

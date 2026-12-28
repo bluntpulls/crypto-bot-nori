@@ -25,7 +25,7 @@ class TestDatabaseTarget:
 
 
 BASELINE_REVISION = base.TARGET_REVISION
-LATEST_REVISION = "0079_tron_deposit_activation"
+LATEST_REVISION = "0080_ledger_status_nonce_lock"
 WITHDRAWAL_TEST_REVISION = LATEST_REVISION
 LEGACY_WITHDRAWAL_REVISION = "0044_worker_instance_monitoring"
 OPERATIONS_TEST_REVISION = "0067_tron_native_deposits"

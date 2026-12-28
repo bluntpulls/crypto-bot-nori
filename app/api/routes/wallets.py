@@ -43,6 +43,7 @@ from app.services.transfer_quote_service import (
     TransferQuoteService,
     TransferQuoteUnavailable,
 )
+from app.services.ledger_status import canonical_ledger_status
 from app.services.wallet_service import WalletService, available_wallet_routes
 
 router = APIRouter()
@@ -414,6 +415,7 @@ async def list_transactions(
             "user_id": tx.user_id,
             "direction": tx.direction.value,
             "status": tx.status.value,
+            "ledger_status": canonical_ledger_status(tx.status),
             "amount": str(tx.amount),
             "asset": tx.asset_symbol,
             "tx_hash": tx.tx_hash,
@@ -439,6 +441,7 @@ async def get_transaction(
     return {
         "id": tx.id,
         "status": tx.status.value,
+        "ledger_status": canonical_ledger_status(tx.status),
         "direction": tx.direction.value,
         "amount": str(tx.amount),
         "asset": tx.asset_symbol,
@@ -900,6 +903,7 @@ async def get_withdrawal(
     return {
         "id": tx.id,
         "status": tx.status.value,
+        "ledger_status": canonical_ledger_status(tx.status),
         "tx_hash": tx.tx_hash,
         "network_fee": str(tx.fee_amount) if tx.fee_amount is not None else None,
         "network_fee_usd": (

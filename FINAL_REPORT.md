@@ -20,6 +20,11 @@
 - Plaintext PIN/password fallback removed.
 - Fernet previous-key decrypt support.
 - RPC balance failures show an error instead of a silent empty success path.
+- Canonical ledger statuses `CREATED/PENDING/SIGNED/BROADCASTED/CONFIRMED/FAILED/CANCELLED` are stored additively and exposed as `ledger_status`. Legacy `confirming` maps to `BROADCASTED`.
+- EVM testnet sends reserve nonces with a Redis lock plus a PostgreSQL row lock.
+- Official Circle USDC testnet contracts are seeded, with env overrides. Unofficial USDT testnet addresses are not seeded.
+- Per-network live testnet modules live under `tests/integration/` and skip unless `NORI_LIVE_TESTNET=1`.
+- CI now upgrades the 0072 identity fixture through head before `alembic check`.
 
 ## Files changed
 
@@ -34,18 +39,22 @@ Imported, not rewritten:
 - `0078_tron_pin_authorized_withdrawals`
 - `0079_tron_deposit_activation`
 
+Created in this branch:
+
+- `0080_ledger_status_nonce_lock`
+
 `0076` was absent from the snapshot and was not invented.
 
 ## Tests
 
 Local run on this environment, without the isolated PostgreSQL 17 CI databases:
 
-- **873 passed**
-- **220 skipped**
-- **63 errors**: PostgreSQL integration fixtures refuse to run unless `STAGE*_TEST_DATABASE_URL` points at the dedicated CI databases
-- **0 failed** after the 4-digit PIN test updates
+- **875 passed**
+- **227 skipped**
+- **64 errors**: PostgreSQL integration fixtures refuse to run unless `STAGE*_TEST_DATABASE_URL` points at the dedicated CI databases
+- **0 failed**
 
-These integration errors are environment provisioning gaps, not disabled tests. CI is expected to provision PostgreSQL 17 and migrate to `0079`.
+These integration errors are environment provisioning gaps, not disabled tests. CI is expected to provision PostgreSQL 17 and migrate to `0080`. Live testnet modules skip unless `NORI_LIVE_TESTNET=1`.
 
 Unit/mock coverage added in `tests/test_private_wallet_readiness.py`. Real testnet broadcasts were not executed here because no funded testnet keys or live bot token were provided.
 
@@ -58,13 +67,25 @@ Unit/mock coverage added in `tests/test_private_wallet_readiness.py`. Real testn
 | Mainnet broadcast | Disabled |
 | PIN / menu / security gates | Unit tested |
 
+## Token contracts
+
+Official Circle USDC testnet addresses, source: https://developers.circle.com/stablecoins/usdc-contract-addresses
+
+| Network | Asset | Address |
+|---|---|---|
+| Ethereum Sepolia | USDC | `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` |
+| Arbitrum Sepolia | USDC | `0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d` |
+| Base Sepolia | USDC | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
+| Polygon Amoy | USDC | `0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582` |
+| Solana Devnet | USDC | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
+
+Tether does not publish official USDT contracts for Sepolia, BSC testnet, Amoy, Arbitrum Sepolia, Base Sepolia, Solana Devnet, or Shasta. Those remain env-only and empty by default.
+
 ## Remaining gaps
 
-- Testnet USDT/USDC contract addresses still need verified values in seed/config
-- Unified ledger status vocabulary is still split across subsystems
-- Testnet EVM nonce lock is still RPC-based
-- Live testnet integration tests per network still need funded fixtures
+- Live funded broadcasts were not executed in this environment
 - PostgreSQL 17 was not available in this VM (PostgreSQL 16 only)
+- TRON/Solana withdrawal intent vocabularies remain subsystem-specific; the transaction ledger now exposes the canonical set
 
 ## Required environment
 

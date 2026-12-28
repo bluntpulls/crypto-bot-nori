@@ -60,6 +60,13 @@ class EvmAdapter:
         wei = await self._run(self._w3.eth.get_balance, checksum)
         return Decimal(wei) / Decimal(10**18)
 
+    async def get_pending_nonce(self, address: str) -> int:
+        checksum = self.validate_address(address)
+        nonce = await self._run(self._w3.eth.get_transaction_count, checksum, "pending")
+        if not isinstance(nonce, int) or nonce < 0:
+            raise RuntimeError("EVM RPC returned an invalid pending nonce")
+        return nonce
+
     async def verify_network_identity(self) -> None:
         expected_chain_id = TESTNET_CHAIN_IDS.get(self.network_key)
         if expected_chain_id is None or self.chain_id != expected_chain_id:
@@ -147,6 +154,7 @@ class EvmAdapter:
         maximum_fee_native: Decimal | None = None,
         on_signed: Callable[[str, int | None], Awaitable[None]] | None = None,
         execution_settings: Settings | None = None,
+        nonce: int | None = None,
     ) -> BroadcastResult:
         if execution_settings is None:
             financial_execution.assert_financial_execution_allowed("EVM broadcast")
@@ -174,7 +182,10 @@ class EvmAdapter:
         account = Account.from_key(private_key)
         sender = account.address
         recipient = self.validate_address(to_address)
-        nonce = await self._run(self._w3.eth.get_transaction_count, sender, "pending")
+        if nonce is None:
+            nonce = await self.get_pending_nonce(sender)
+        elif nonce < 0:
+            raise ValueError("Reserved EVM nonce is invalid")
         fee = await self.estimate_fee(
             from_address=sender,
             to_address=recipient,

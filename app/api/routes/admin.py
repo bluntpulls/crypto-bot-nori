@@ -90,7 +90,15 @@ async def stats(
     pending = await session.scalar(
         select(func.count())
         .select_from(Transaction)
-        .where(Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]))
+        .where(Transaction.status.in_(
+                [
+                    TxStatus.CREATED,
+                    TxStatus.PENDING,
+                    TxStatus.SIGNED,
+                    TxStatus.BROADCASTED,
+                    TxStatus.CONFIRMING,
+                ]
+            ))
     )
     failed = await session.scalar(
         select(func.count()).select_from(Transaction).where(Transaction.status == TxStatus.FAILED)
@@ -785,7 +793,15 @@ async def list_legacy_tron_withdrawals(
             SupportedNetwork.key == "tron_shasta",
             SupportedNetwork.network_family == "tron",
             Transaction.direction == TxDirection.WITHDRAWAL,
-            Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
+            Transaction.status.in_(
+                [
+                    TxStatus.CREATED,
+                    TxStatus.PENDING,
+                    TxStatus.SIGNED,
+                    TxStatus.BROADCASTED,
+                    TxStatus.CONFIRMING,
+                ]
+            ),
             Transaction.tx_hash.is_not(None),
             Transaction.tx_expiration_ms.is_(None),
         )

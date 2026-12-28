@@ -45,7 +45,14 @@ class LimitsService:
                 Transaction.user_id == user_id,
                 Transaction.direction == TxDirection.WITHDRAWAL,
                 Transaction.status.in_(
-                    [TxStatus.PENDING, TxStatus.CONFIRMING, TxStatus.CONFIRMED]
+                    [
+                        TxStatus.CREATED,
+                        TxStatus.PENDING,
+                        TxStatus.SIGNED,
+                        TxStatus.BROADCASTED,
+                        TxStatus.CONFIRMING,
+                        TxStatus.CONFIRMED,
+                    ]
                 ),
                 Transaction.created_at >= since,
             )
@@ -60,7 +67,14 @@ class LimitsService:
                 Transaction.user_id == user_id,
                 Transaction.direction == TxDirection.WITHDRAWAL,
                 Transaction.status.in_(
-                    [TxStatus.PENDING, TxStatus.CONFIRMING, TxStatus.CONFIRMED]
+                    [
+                        TxStatus.CREATED,
+                        TxStatus.PENDING,
+                        TxStatus.SIGNED,
+                        TxStatus.BROADCASTED,
+                        TxStatus.CONFIRMING,
+                        TxStatus.CONFIRMED,
+                    ]
                 ),
                 Transaction.created_at >= since,
             )
@@ -76,7 +90,14 @@ class LimitsService:
                 Transaction.direction == TxDirection.WITHDRAWAL,
                 Transaction.to_address == to_address,
                 Transaction.status.in_(
-                    [TxStatus.PENDING, TxStatus.CONFIRMING, TxStatus.CONFIRMED]
+                    [
+                        TxStatus.CREATED,
+                        TxStatus.PENDING,
+                        TxStatus.SIGNED,
+                        TxStatus.BROADCASTED,
+                        TxStatus.CONFIRMING,
+                        TxStatus.CONFIRMED,
+                    ]
                 ),
             )
         )

@@ -1381,7 +1381,13 @@ async def miniapp_transfer(
             operation.transaction_id = tx.id
             operation.status = (
                 "pending"
-                if tx.status in {TxStatus.PENDING, TxStatus.CONFIRMING}
+                if tx.status in {
+                    TxStatus.CREATED,
+                    TxStatus.PENDING,
+                    TxStatus.SIGNED,
+                    TxStatus.BROADCASTED,
+                    TxStatus.CONFIRMING,
+                }
                 else "failed"
                 if tx.status in {TxStatus.FAILED, TxStatus.CANCELLED}
                 else "completed"

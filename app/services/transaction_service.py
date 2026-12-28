@@ -475,7 +475,7 @@ class TransactionService:
             network_id=network.id,
             token_id=token.id,
             direction=TxDirection.WITHDRAWAL,
-            status=TxStatus.PENDING,
+            status=TxStatus.CREATED,
             amount=amount,
             amount_usd=amount_usd,
             fee_amount=fee.estimated_fee_native,
@@ -507,10 +507,15 @@ class TransactionService:
                 .where(Transaction.id == tx.id)
                 .with_for_update()
             )
-            if current_status != TxStatus.PENDING:
+            if current_status not in {
+                TxStatus.CREATED,
+                TxStatus.PENDING,
+                TxStatus.SIGNED,
+            }:
                 raise RuntimeError(
                     "Withdrawal is no longer pending and cannot be broadcast"
                 )
+            tx.status = TxStatus.SIGNED
             if is_evm_mainnet_network(network):
                 if (
                     isinstance(expiration_or_nonce, bool)
@@ -602,6 +607,17 @@ class TransactionService:
                         **send_args,
                     )
                 else:
+                    if network.network_family == "evm":
+                        from app.services.evm_nonce_service import EvmNonceService
+
+                        tx.status = TxStatus.PENDING
+                        await self.session.flush()
+                        rpc_nonce = await adapter.get_pending_nonce(from_address)
+                        send_args["nonce"] = await EvmNonceService(self.session).reserve(
+                            network_id=network.id,
+                            sender_address=from_address,
+                            rpc_pending_nonce=rpc_nonce,
+                        )
                     result = await adapter.send_transaction(**send_args)
             if tx.tx_hash is not None and tx.tx_hash.lower() != result.tx_hash.lower():
                 raise RuntimeError("Broadcast transaction hash changed after signing")
@@ -663,7 +679,7 @@ class TransactionService:
             private_key = ""  # noqa: F841 — drop reference ASAP
 
         tx.tx_hash = result.tx_hash
-        tx.status = TxStatus.CONFIRMING
+        tx.status = TxStatus.BROADCASTED
         request.status = TxStatus.CONFIRMING
         await self.audit.add(user_id, "withdrawal_broadcast", f"tx_hash={result.tx_hash}")
         await self.session.commit()

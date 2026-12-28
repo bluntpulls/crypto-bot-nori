@@ -553,7 +553,10 @@ async def panel_status(
             .select_from(Transaction)
             .where(
                 Transaction.status.in_((
+                    TxStatus.CREATED,
                     TxStatus.PENDING,
+                    TxStatus.SIGNED,
+                    TxStatus.BROADCASTED,
                     TxStatus.CONFIRMING,
                 ))
             )

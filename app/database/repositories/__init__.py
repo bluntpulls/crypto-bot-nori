@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.database.enums import TxDirection, TxStatus, UserStatus
+from app.database.enums import IN_FLIGHT_TX_STATUSES, TxDirection, TxStatus, UserStatus
 from app.database.models import (
     AddressDenylist,
     AuditLog,
@@ -300,7 +300,7 @@ class TransactionRepository:
                 Transaction.to_address == to_address,
                 Transaction.amount == amount,
                 Transaction.direction == TxDirection.WITHDRAWAL,
-                Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
+                Transaction.status.in_(IN_FLIGHT_TX_STATUSES),
             )
             .order_by(Transaction.id.asc())
             .limit(1)
@@ -317,7 +317,7 @@ class TransactionRepository:
             .where(
                 Transaction.user_id == user_id,
                 Transaction.direction == TxDirection.WITHDRAWAL,
-                Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
+                Transaction.status.in_(IN_FLIGHT_TX_STATUSES),
                 Transaction.idempotency_key != exclude_idempotency_key,
             )
             .order_by(Transaction.id.asc())
@@ -405,7 +405,7 @@ class TransactionRepository:
             .select_from(Transaction)
             .where(
                 Transaction.user_id == user_id,
-                Transaction.status.in_([TxStatus.PENDING, TxStatus.CONFIRMING]),
+                Transaction.status.in_(IN_FLIGHT_TX_STATUSES),
             )
         )
         return int(value or 0)
