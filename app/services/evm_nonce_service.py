@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +29,12 @@ class EvmNonceService:
         redis = None
         try:
             redis = await get_redis()
-            acquired = await redis.set(lock_key, "1", nx=True, ex=30)
+            acquired = False
+            for _ in range(20):
+                acquired = bool(await redis.set(lock_key, "1", nx=True, ex=10))
+                if acquired:
+                    break
+                await asyncio.sleep(0.05)
             if not acquired:
                 raise RuntimeError("Another send is already reserving this wallet nonce")
         except RuntimeError as exc:

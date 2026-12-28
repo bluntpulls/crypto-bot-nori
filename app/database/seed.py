@@ -199,7 +199,7 @@ TESTNET_NETWORKS = [
             {
                 "symbol": "USDT",
                 "name": "Tether USD",
-                "kind": AssetKind.SPL,
+                "kind": AssetKind.ERC20,
                 "decimals": 6,
                 "contract_address": None,
                 "coingecko_id": "tether",

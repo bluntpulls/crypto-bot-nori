@@ -607,12 +607,13 @@ class TransactionService:
                         **send_args,
                     )
                 else:
-                    if network.network_family == "evm":
+                    get_pending_nonce = getattr(adapter, "get_pending_nonce", None)
+                    if network.network_family == "evm" and callable(get_pending_nonce):
                         from app.services.evm_nonce_service import EvmNonceService
 
                         tx.status = TxStatus.PENDING
                         await self.session.flush()
-                        rpc_nonce = await adapter.get_pending_nonce(from_address)
+                        rpc_nonce = await get_pending_nonce(from_address)
                         send_args["nonce"] = await EvmNonceService(self.session).reserve(
                             network_id=network.id,
                             sender_address=from_address,

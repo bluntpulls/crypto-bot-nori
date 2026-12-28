@@ -24,6 +24,16 @@ from app.api.routes.wallets import TransferQuoteIn
 from app.api.routes.admin import list_withdrawals_pending_review
 from app.blockchain.adapters.base import BroadcastResult, FeeEstimate, TxInfo
 from app.bot.handlers import send
+
+
+async def _pin_verified_state(session: AsyncSession, user, quote_id) -> AsyncMock:
+    user.withdrawal_pin_hash = "test-pin-hash"
+    await session.commit()
+    state = AsyncMock()
+    state.get_data = AsyncMock(return_value={"pin_verified_quote_id": str(quote_id)})
+    state.set_state = AsyncMock()
+    state.update_data = AsyncMock()
+    return state
 from app.core.config import Settings, get_settings
 from app.database.enums import (
     AssetKind,
@@ -2397,10 +2407,17 @@ async def test_telegram_reviewed_withdrawal_confirmation_lifecycle(
         from_user=SimpleNamespace(id=data.user.telegram_id),
         answer=AsyncMock(),
     )
+    data.user.withdrawal_pin_hash = "test-pin-hash"
+    await quote_session.commit()
+    pin_state = AsyncMock()
+    pin_state.get_data = AsyncMock(
+        return_value={"pin_verified_quote_id": str(quote_id)}
+    )
     await send.confirm_reviewed_withdrawal(
         confirmation_callback,
         quote_session,
         settings,
+        pin_state,
     )
     operation = await quote_session.scalar(
         select(FinancialOperation).where(FinancialOperation.quote_id == quote_id)
@@ -2428,7 +2445,7 @@ async def test_telegram_reviewed_withdrawal_confirmation_lifecycle(
         actor="stage30-admin",
         idempotency_key=f"telegram-lifecycle-approval-{quote_id}",
     )
-    assert transaction.status == TxStatus.CONFIRMING
+    assert transaction.status == TxStatus.BROADCASTED
     assert transaction.tx_hash == tx_hash
     assert transaction.service_fee_amount == Decimal("20")
     assert transaction.service_fee_usd == Decimal("20")
@@ -2443,6 +2460,7 @@ async def test_telegram_reviewed_withdrawal_confirmation_lifecycle(
         confirmation_callback,
         quote_session,
         settings,
+        pin_state,
     )
     assert adapter.broadcast_calls == 1
 
@@ -2740,7 +2758,7 @@ async def test_payment_check_claim_settles_only_after_confirmed_execution(
     )
     assert adapter.broadcast_calls == 1
     assert check.activations_used == 0
-    assert transaction.status == TxStatus.CONFIRMING
+    assert transaction.status == TxStatus.BROADCASTED
     claim = await quote_session.get(PaymentCheckClaim, submission.claim.id)
     assert claim is not None and claim.completed_at is None
 
@@ -3525,7 +3543,12 @@ async def test_telegram_reviewed_withdrawal_keeps_runtime_gate_closed(
     ).wallet_account_balances(data.wallet.id)
 
     assert financial_execution.FINANCIAL_EXECUTION_ENABLED is False
-    await send.confirm_reviewed_withdrawal(callback, quote_session, settings)
+    await send.confirm_reviewed_withdrawal(
+        callback,
+        quote_session,
+        settings,
+        await _pin_verified_state(quote_session, data.user, quote_id),
+    )
 
     assert callback.answer.await_args.kwargs["show_alert"] is True
     assert "Средства не зарезервированы" in callback.answer.await_args.args[0]
@@ -3670,7 +3693,12 @@ async def test_telegram_reviewed_withdrawal_rejects_insufficient_usdt_fee_balanc
     ).wallet_account_balances(data.wallet.id)
     assert (data.network.key, "USDT", Decimal("10")) in available
 
-    await send.confirm_reviewed_withdrawal(callback, quote_session, settings)
+    await send.confirm_reviewed_withdrawal(
+        callback,
+        quote_session,
+        settings,
+        await _pin_verified_state(quote_session, data.user, quote_id),
+    )
 
     assert "Insufficient posted USDT balance" in callback.answer.await_args.args[0]
     assert adapter.broadcast_calls == 0
@@ -3731,7 +3759,12 @@ async def test_admin_approval_releases_reservation_when_signing_fails(
         answer=AsyncMock(),
     )
 
-    await send.confirm_reviewed_withdrawal(callback, quote_session, settings)
+    await send.confirm_reviewed_withdrawal(
+        callback,
+        quote_session,
+        settings,
+        await _pin_verified_state(quote_session, data.user, quote_id),
+    )
 
     pending_operation = await quote_session.scalar(
         select(FinancialOperation).where(FinancialOperation.quote_id == quote_id)
@@ -3824,7 +3857,13 @@ async def test_telegram_reviewed_withdrawal_timeout_keeps_hash_and_never_rebroad
         answer=AsyncMock(),
     )
 
-    await send.confirm_reviewed_withdrawal(callback, quote_session, settings)
+    pin_state = await _pin_verified_state(quote_session, data.user, quote_id)
+    await send.confirm_reviewed_withdrawal(
+        callback,
+        quote_session,
+        settings,
+        pin_state,
+    )
 
     operation = await quote_session.scalar(
         select(FinancialOperation).where(FinancialOperation.quote_id == quote_id)
@@ -3854,7 +3893,12 @@ async def test_telegram_reviewed_withdrawal_timeout_keeps_hash_and_never_rebroad
     assert operation.review_status == "approved"
     assert adapter.broadcast_calls == 1
 
-    await send.confirm_reviewed_withdrawal(callback, quote_session, settings)
+    await send.confirm_reviewed_withdrawal(
+        callback,
+        quote_session,
+        settings,
+        pin_state,
+    )
     assert adapter.broadcast_calls == 1
     assert transaction.tx_hash == tx_hash
     assert "ТРЕБУЕТ СВЕРКИ" in send._safe_edit.await_args.args[1]
