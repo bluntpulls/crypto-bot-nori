@@ -43,9 +43,9 @@ async def postgres_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]
     engine = create_async_engine(database_url, poolclass=NullPool)
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if revision != "0074_withdrawal_pin_security":
+        if revision != "0079_tron_deposit_activation":
             pytest.fail(
-                "Expected migration 0074_withdrawal_pin_security, "
+                "Expected migration 0079_tron_deposit_activation, "
                 f"found {revision!r}"
             )
     yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -62,25 +62,26 @@ async def test_withdrawal_pin_create_verify_reset_and_lockout() -> None:
         withdrawal_pin_failed_attempts=0,
         withdrawal_pin_locked_until=None,
     )
+    session.scalar = AsyncMock(return_value=user)
 
-    await service.set_pin(user, "123456")
+    await service.set_pin(user, "1234")
     assert user.withdrawal_pin_hash
     assert "$" in user.withdrawal_pin_hash
-    assert await service.verify_pin(user, "123456")
+    assert await service.verify_pin(user, "1234")
 
     for _ in range(5):
-        assert not await service.verify_pin(user, "000000")
+        assert not await service.verify_pin(user, "0000")
     assert user.withdrawal_pin_failed_attempts == 5
     assert user.withdrawal_pin_locked_until is not None
     with pytest.raises(WithdrawalPinLocked):
-        await service.verify_pin(user, "123456")
+        await service.verify_pin(user, "1234")
 
     user.withdrawal_pin_locked_until = datetime.now(UTC)
     user.withdrawal_pin_failed_attempts = 5
-    assert await service.verify_pin(user, "123456")
+    assert await service.verify_pin(user, "1234")
 
-    await service.reset_pin(user, "123456", "654321")
-    assert await service.verify_pin(user, "654321")
+    await service.reset_pin(user, "1234", "6543")
+    assert await service.verify_pin(user, "6543")
 
 
 @pytest.mark.asyncio
@@ -99,35 +100,35 @@ async def test_postgres_withdrawal_pin_lifecycle_and_confirmation(
 
         try:
             service = WithdrawalPinService(session)
-            await service.set_pin(user, "123456")
+            await service.set_pin(user, "1234")
             await session.refresh(user)
             initial_hash = user.withdrawal_pin_hash
             assert initial_hash and "$" in initial_hash
-            assert "123456" not in initial_hash
+            assert "1234" not in initial_hash
 
-            assert await service.verify_pin(user, "123456")
+            assert await service.verify_pin(user, "1234")
             await session.refresh(user)
             assert user.withdrawal_pin_failed_attempts == 0
 
             for _ in range(service.MAX_FAILED_ATTEMPTS):
-                assert not await service.verify_pin(user, "000000")
+                assert not await service.verify_pin(user, "0000")
             await session.refresh(user)
             assert user.withdrawal_pin_failed_attempts == service.MAX_FAILED_ATTEMPTS
             assert user.withdrawal_pin_locked_until is not None
             with pytest.raises(WithdrawalPinLocked):
-                await service.verify_pin(user, "123456")
+                await service.verify_pin(user, "1234")
 
             user.withdrawal_pin_locked_until = datetime.now(UTC)
             await session.commit()
-            assert await service.verify_pin(user, "123456")
+            assert await service.verify_pin(user, "1234")
             await session.refresh(user)
             assert user.withdrawal_pin_failed_attempts == 0
             assert user.withdrawal_pin_locked_until is None
 
-            await service.reset_pin(user, "123456", "654321")
+            await service.reset_pin(user, "1234", "6543")
             await session.refresh(user)
             assert user.withdrawal_pin_hash != initial_hash
-            assert await service.verify_pin(user, "654321")
+            assert await service.verify_pin(user, "6543")
 
             settings = Settings(
                 _env_file=None,
@@ -137,7 +138,7 @@ async def test_postgres_withdrawal_pin_lifecycle_and_confirmation(
             with pytest.raises(HTTPException) as invalid_pin:
                 await confirm_tron_withdrawal_quote(
                     uuid4(),
-                    TronWithdrawalConfirmIn(confirm=True, pin="000000"),
+                    TronWithdrawalConfirmIn(confirm=True, pin="0000"),
                     session,
                     settings,
                     user,
@@ -149,7 +150,7 @@ async def test_postgres_withdrawal_pin_lifecycle_and_confirmation(
             with pytest.raises(HTTPException) as valid_pin:
                 await confirm_tron_withdrawal_quote(
                     uuid4(),
-                    TronWithdrawalConfirmIn(confirm=True, pin="654321"),
+                    TronWithdrawalConfirmIn(confirm=True, pin="6543"),
                     session,
                     settings,
                     user,
@@ -164,7 +165,9 @@ async def test_postgres_withdrawal_pin_lifecycle_and_confirmation(
 
 
 def test_withdrawal_pin_rejects_non_numeric_or_wrong_length() -> None:
-    with pytest.raises(ValueError, match="4 to 8 digits"):
+    with pytest.raises(ValueError, match="exactly 4 digits"):
         WithdrawalPinService.validate_pin("123")
-    with pytest.raises(ValueError, match="4 to 8 digits"):
+    with pytest.raises(ValueError, match="exactly 4 digits"):
         WithdrawalPinService.validate_pin("12a4")
+    with pytest.raises(ValueError, match="exactly 4 digits"):
+        WithdrawalPinService.validate_pin("123456")

@@ -28,7 +28,7 @@ def hash_check_password(password: str) -> str:
 def verify_check_password(password: str, stored: str) -> bool:
     algorithm, separator, metadata = stored.partition("$")
     if not separator or algorithm != _ALGORITHM:
-        return hmac.compare_digest(password, stored)
+        return False
 
     try:
         iterations_text, salt_text, digest_text = metadata.split("$", 2)

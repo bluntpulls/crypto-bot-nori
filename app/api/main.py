@@ -35,7 +35,15 @@ async def lifespan(_: FastAPI):
             await engine.dispose()
 
 
-app = FastAPI(title="Wallet Bot API", lifespan=lifespan)
+_settings_for_docs = get_settings()
+_docs_enabled = _settings_for_docs.deployment_environment != "production"
+app = FastAPI(
+    title="Wallet Bot API",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 app.include_router(wallets.router)
 app.include_router(admin.router)
 app.include_router(operations.router)

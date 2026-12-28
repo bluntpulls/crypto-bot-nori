@@ -1203,6 +1203,7 @@ async def confirm_reviewed_withdrawal(
     callback: CallbackQuery,
     session: AsyncSession,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
     from uuid import UUID
 
@@ -1255,6 +1256,29 @@ async def confirm_reviewed_withdrawal(
             "Эта квота недоступна для подтверждения в Telegram.",
             show_alert=True,
         )
+        return
+
+    if not user.withdrawal_pin_hash:
+        await callback.answer(
+            "Сначала создайте PIN в Настройки → Безопасность.",
+            show_alert=True,
+        )
+        return
+    if state is None:
+        await callback.answer(
+            "PIN-подтверждение недоступно в этом интерфейсе.",
+            show_alert=True,
+        )
+        return
+    pin_ok = (await state.get_data()).get("pin_verified_quote_id") == str(quote.id)
+    if not pin_ok:
+        await state.set_state(SendStates.entering_withdrawal_pin)
+        await state.update_data(
+            withdrawal_quote_id=str(quote.id),
+            pin_confirm_kind="reviewed",
+        )
+        await callback.answer()
+        await callback.message.answer("Введите PIN для подтверждения вывода.")  # type: ignore[union-attr]
         return
 
     try:
@@ -1420,7 +1444,7 @@ async def confirm_tron_withdrawal(
         return
     if not user.withdrawal_pin_hash:
         await callback.answer(
-            "Сначала создайте PIN в разделе Безопасность.",
+            "Сначала создайте PIN в Настройки → Безопасность.",
             show_alert=True,
         )
         return
@@ -1432,7 +1456,11 @@ async def confirm_tron_withdrawal(
         )
         return
     await state.set_state(SendStates.entering_withdrawal_pin)
-    await state.update_data(withdrawal_quote_id=str(quote_id), pin_setup_required=False)
+    await state.update_data(
+        withdrawal_quote_id=str(quote_id),
+        pin_setup_required=False,
+        pin_confirm_kind="tron",
+    )
     await callback.answer()
     await callback.message.answer("Введите PIN для подтверждения вывода.")  # type: ignore[union-attr]
     return
@@ -1459,8 +1487,13 @@ async def confirm_tron_withdrawal_pin(
         WithdrawalPinService,
     )
 
+    try:
+        await message.delete()
+    except Exception:
+        pass
     data = await state.get_data()
     raw_quote_id = data.get("withdrawal_quote_id")
+    confirm_kind = data.get("pin_confirm_kind") or "tron"
     if not isinstance(raw_quote_id, str):
         await state.clear()
         await message.answer("Сессия вывода устарела. Начните заново.")
@@ -1490,6 +1523,14 @@ async def confirm_tron_withdrawal_pin(
         return
     if not valid:
         await message.answer("PIN неверен.")
+        return
+
+    if confirm_kind in {"reviewed", "internal"}:
+        await state.update_data(pin_verified_quote_id=str(quote_id))
+        await state.set_state(None)
+        await message.answer(
+            "PIN принят. Нажмите кнопку подтверждения ещё раз, чтобы завершить операцию."
+        )
         return
 
     await state.clear()
@@ -1585,6 +1626,7 @@ async def confirm_internal_transfer(
     callback: CallbackQuery,
     session: AsyncSession,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
     from uuid import UUID
 
@@ -1604,6 +1646,28 @@ async def confirm_internal_transfer(
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     if user is None:
         await callback.answer("Сначала запусти бота командой /start.", show_alert=True)
+        return
+    if not user.withdrawal_pin_hash:
+        await callback.answer(
+            "Сначала создайте PIN в Настройки → Безопасность.",
+            show_alert=True,
+        )
+        return
+    if state is None:
+        await callback.answer(
+            "PIN-подтверждение недоступно в этом интерфейсе.",
+            show_alert=True,
+        )
+        return
+    pin_ok = (await state.get_data()).get("pin_verified_quote_id") == str(quote_id)
+    if not pin_ok:
+        await state.set_state(SendStates.entering_withdrawal_pin)
+        await state.update_data(
+            withdrawal_quote_id=str(quote_id),
+            pin_confirm_kind="internal",
+        )
+        await callback.answer()
+        await callback.message.answer("Введите PIN для подтверждения перевода.")  # type: ignore[union-attr]
         return
     service = TransferQuoteService(
         session,

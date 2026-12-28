@@ -24,7 +24,7 @@ def test_check_password_hash_is_salted_and_verifies() -> None:
 
 
 def test_check_password_verifier_supports_legacy_values_and_rejects_bad_hashes() -> None:
-    assert verify_check_password("legacy", "legacy")
+    assert not verify_check_password("legacy", "legacy")
     assert not verify_check_password(
         "claim-secret",
         "pbkdf2_sha256$999999999$bad$bad",

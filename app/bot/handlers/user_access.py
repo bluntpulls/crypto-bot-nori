@@ -96,6 +96,36 @@ async def approve_user(
     )
 
 
+@router.message(Command("revoke"))
+async def revoke_user(
+    message: Message,
+    session: AsyncSession,
+    settings: Settings,
+) -> None:
+    admin_id = _admin_id(message, settings)
+    if admin_id is None:
+        return
+    target_id = _target_id(message)
+    if target_id is None:
+        await message.answer(
+            "Формат: <code>/revoke &lt;telegram_user_id&gt;</code>",
+            parse_mode="HTML",
+        )
+        return
+    if target_id in settings.admin_id_set:
+        await message.answer(
+            "Доступ администратора нельзя менять этой командой."
+        )
+        return
+
+    await TelegramAccessService(session).revoke(target_id, admin_id)
+    await session.commit()
+    await message.answer(
+        f"{marks(settings).fail} Доступ отозван для <code>{target_id}</code>.",
+        parse_mode="HTML",
+    )
+
+
 @router.message(Command("block"))
 async def block_user(
     message: Message,

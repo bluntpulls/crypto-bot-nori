@@ -57,9 +57,9 @@ def test_main_menu_exposes_primary_wallet_sections() -> None:
         "menu:wallets",
         "menu:history",
         "menu:balances",
+        "menu:cabinet",
         "menu:settings",
         "menu:help",
-        "menu:more",
     } == callbacks
 
     more_callbacks = {
@@ -70,7 +70,7 @@ def test_main_menu_exposes_primary_wallet_sections() -> None:
     }
     assert {
         "menu:addressbook",
-        "menu:checks",
+        "menu:security",
         "menu:settings",
         "menu:help",
     } <= more_callbacks
@@ -187,7 +187,7 @@ def test_miniapp_url_accepts_public_https_route() -> None:
 
 
 def test_production_requires_miniapp_https_url() -> None:
-    with pytest.raises(ValidationError, match="TELEGRAM_WEBAPP_URL"):
+    with pytest.raises(ValidationError, match="Treasury production infrastructure"):
         Settings(
             _env_file=None,
             TELEGRAM_BOT_TOKEN="123456789:test-token-for-tests",
@@ -197,6 +197,7 @@ def test_production_requires_miniapp_https_url() -> None:
             INTERNAL_API_TOKEN="i" * 32,
             OPERATOR_API_TOKEN="o" * 32,
             OPERATOR_PANEL_TOKEN="p" * 32,
+            CUSTODIAL_ENABLED="false",
         )
 
 

@@ -24,9 +24,9 @@ def test_provisioning_targets_are_the_three_requested_databases() -> None:
         "stage33_test_nori_r2",
     )
     assert DATABASE_REVISIONS == {
-        "STAGE23_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
-        "STAGE22_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
-        "STAGE_3_3_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
+        "STAGE23_TEST_DATABASE_URL": "0079_tron_deposit_activation",
+        "STAGE22_TEST_DATABASE_URL": "0079_tron_deposit_activation",
+        "STAGE_3_3_TEST_DATABASE_URL": "0079_tron_deposit_activation",
     }
 
 

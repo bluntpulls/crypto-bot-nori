@@ -115,6 +115,10 @@ jobs:
             alembic/versions/0072_testnet_trc20_deposit_guard.py \
             alembic/versions/0073_ethereum_mainnet_usdt_identity.py \
             alembic/versions/0074_withdrawal_pin_security.py \
+            alembic/versions/0075_tron_pin_authorized_withdrawals.py \
+            alembic/versions/0077_withdrawal_pin_security.py \
+            alembic/versions/0078_tron_pin_authorized_withdrawals.py \
+            alembic/versions/0079_tron_deposit_activation.py \
             scripts/provision_isolated_test_databases.py \
             scripts/provision_missing_test_databases.py \
             app/services/ethereum_mainnet_withdrawal.py \
@@ -334,9 +338,9 @@ jobs:
             stage28_fee_test \
             stage33_test_nori_r2 \
             stage352_test_nori_r2; do
-            echo "Upgrading $database to 0074_withdrawal_pin_security"
+            echo "Upgrading $database to 0079_tron_deposit_activation"
             database_url="$(runner_url "$database")"
-            run_alembic "$database_url" upgrade 0074_withdrawal_pin_security
+            run_alembic "$database_url" upgrade 0079_tron_deposit_activation
             run_alembic "$database_url" current
             run_alembic "$database_url" check
             verify_withdrawal_pin_schema "$database"
@@ -405,8 +409,8 @@ jobs:
             --dbname=solana_ledger_test --set=ON_ERROR_STOP=1 \
             --command="ALTER SCHEMA public OWNER TO norix_test_runner"
           solana_url="$(runner_url solana_ledger_test)"
-          echo "Migrating solana_ledger_test through 0074_withdrawal_pin_security"
-          run_alembic "$solana_url" upgrade 0074_withdrawal_pin_security
+          echo "Migrating solana_ledger_test through 0079_tron_deposit_activation"
+          run_alembic "$solana_url" upgrade 0079_tron_deposit_activation
           run_alembic "$solana_url" current
           run_alembic "$solana_url" check
           postgres_version_num="$(
@@ -444,8 +448,8 @@ jobs:
           run_alembic "$migration_0071_url" upgrade 0071_solana_withdrawal_reservations
           run_alembic "$migration_0071_url" current
           verify_runner_database_ownership nori_ci_migration_0071
-          echo "Upgrading nori_ci_migration_0071 to 0074"
-          run_alembic "$migration_0071_url" upgrade 0074_withdrawal_pin_security
+          echo "Upgrading nori_ci_migration_0071 to 0079"
+          run_alembic "$migration_0071_url" upgrade 0079_tron_deposit_activation
           run_alembic "$migration_0071_url" current
           run_alembic "$migration_0071_url" check
 
@@ -455,8 +459,8 @@ jobs:
             nori_ci_migration_0061 \
             nori_ci_migration_0071; do
             url="$(runner_url "$database")"
-            echo "Upgrading $database to 0074_withdrawal_pin_security"
-            run_alembic "$url" upgrade 0074_withdrawal_pin_security
+            echo "Upgrading $database to 0079_tron_deposit_activation"
+            run_alembic "$url" upgrade 0079_tron_deposit_activation
             run_alembic "$url" current
             run_alembic "$url" check
             revision="$(
@@ -465,7 +469,7 @@ jobs:
                 --dbname="$database" --tuples-only --no-align \
                 --command="SELECT version_num FROM alembic_version"
             )"
-            if [[ "$revision" != "0074_withdrawal_pin_security" ]]; then
+            if [[ "$revision" != "0079_tron_deposit_activation" ]]; then
               echo "$database ended at unexpected revision: $revision" >&2
               exit 1
             fi

@@ -120,7 +120,7 @@ class TransferQuoteConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     idempotency_key: str = Field(min_length=1, max_length=128)
-    pin: str | None = Field(default=None, min_length=4, max_length=8)
+    pin: str | None = Field(default=None, min_length=4, max_length=4)
 
     @field_validator("idempotency_key")
     @classmethod
@@ -133,8 +133,8 @@ class TransferQuoteConfirmIn(BaseModel):
     @field_validator("pin")
     @classmethod
     def require_numeric_pin(cls, value: str | None) -> str | None:
-        if value is not None and (not value.isdigit()):
-            raise ValueError("Withdrawal PIN must contain digits")
+        if value is not None and (not value.isascii() or not value.isdigit() or len(value) != 4):
+            raise ValueError("Withdrawal PIN must contain four ASCII digits")
         return value
 
 
@@ -142,13 +142,13 @@ class TronWithdrawalConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm: Literal[True]
-    pin: str = Field(min_length=4, max_length=8)
+    pin: str = Field(min_length=4, max_length=4)
 
     @field_validator("pin")
     @classmethod
     def require_numeric_pin(cls, value: str) -> str:
-        if not value.isdigit():
-            raise ValueError("Withdrawal PIN must contain digits")
+        if not value.isascii() or not value.isdigit():
+            raise ValueError("Withdrawal PIN must contain four ASCII digits")
         return value
 
 
@@ -920,5 +920,6 @@ async def get_withdrawal(
 
 @router.post("/webhooks/{network}")
 async def webhook_placeholder(network: str) -> dict:
-    """Optional ingress for provider webhooks. Authenticate at reverse-proxy level."""
-    return {"accepted": True, "network": network}
+    """Provider webhooks are unused; reject unauthenticated ingress."""
+    del network
+    raise HTTPException(status_code=404, detail="Webhook ingress is disabled")

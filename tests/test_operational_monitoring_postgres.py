@@ -806,7 +806,11 @@ async def test_database_outage_is_reported_without_leaking_error_text() -> None:
         "0072_testnet_trc20_deposit_guard",
         "0073_ethereum_mainnet_usdt_identity",
         "0074_withdrawal_pin_security",
-        "0074_withdrawal_pin_security",
+        "0075_tron_pin_authorized_withdrawals",
+        "0077_withdrawal_pin_security",
+        "0078_tron_pin_authorized_withdrawals",
+        "0079_tron_deposit_activation",
+        "0079_tron_deposit_activation",
     ],
 )
 async def test_supported_migration_revisions_are_healthy(

@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     )
 
     encryption_key: str = Field(default="", alias="ENCRYPTION_KEY")
+    encryption_key_previous: str = Field(default="", alias="ENCRYPTION_KEY_PREVIOUS")
 
     rpc_ethereum: str = Field(default="", alias="RPC_ETHEREUM")
     rpc_bsc: str = Field(default="", alias="RPC_BSC")
@@ -694,8 +695,8 @@ class Settings(BaseSettings):
                 or "change-me" in token
             ):
                 raise ValueError("TELEGRAM_BOT_TOKEN is required in production")
-            if not self.miniapp_url:
-                raise ValueError("TELEGRAM_WEBAPP_URL is required in production")
+            if self.custodial_enabled and not self.encryption_key:
+                raise ValueError("ENCRYPTION_KEY is required in production custodial mode")
             if len(self.internal_api_token) < 32:
                 raise ValueError("INTERNAL_API_TOKEN must contain at least 32 characters")
             if len(self.operator_api_token) < 32:

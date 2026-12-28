@@ -144,9 +144,9 @@ def test_main_menu_callbacks_and_wallet_labels_are_clean() -> None:
         "menu:receive",
         "menu:send",
         "menu:history",
+        "menu:cabinet",
         "menu:settings",
         "menu:help",
-        "menu:more",
     } <= callbacks
     assert callbacks == {
         "menu:balances",
@@ -154,21 +154,21 @@ def test_main_menu_callbacks_and_wallet_labels_are_clean() -> None:
         "menu:receive",
         "menu:send",
         "menu:history",
+        "menu:cabinet",
         "menu:settings",
         "menu:help",
-        "menu:more",
     }
     assert {
         "menu:addressbook",
-        "menu:checks",
+        "menu:security",
         "menu:addresses",
         "menu:settings",
         "menu:help",
         "menu:invite",
     } <= additional_callbacks
-    assert {"prefs:zeros", "prefs:privacy"} <= settings_callbacks
+    assert {"prefs:zeros", "prefs:privacy", "menu:security"} <= settings_callbacks
     assert [len(row) for row in main_keyboard.inline_keyboard] == [2, 2, 2, 2]
-    assert menu_buttons["menu:more"] == "🧭 Ещё"
+    assert "Мой кабинет" in menu_buttons["menu:cabinet"]
     assert wallet_button.callback_data == "receive:wallet:42"
     assert "42" not in wallet_button.text
     assert wallet_button.text == "✅ Personal"

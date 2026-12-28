@@ -771,6 +771,124 @@ class WalletService:
         await self.session.refresh(wallet)
         return wallet
 
+    async def unarchive_wallet(self, wallet_id: int, user_id: int) -> Wallet:
+        await self.session.execute(
+            select(User.id).where(User.id == user_id).with_for_update()
+        )
+        wallet = await self.wallets.get_owned(wallet_id, user_id)
+        if wallet is None:
+            raise LookupError("Wallet not found")
+        if wallet.status == "active" and wallet.is_active:
+            return wallet
+        active_count = await self.wallets.count_active_for_user(user_id)
+        if active_count >= self.settings.max_wallets_per_user:
+            raise ValueError("Wallet limit reached")
+        wallet.status = "active"
+        wallet.is_active = True
+        if active_count == 0:
+            wallet.is_selected = True
+        await self.audit.add(user_id, "wallet_unarchived", f"wallet_id={wallet_id}")
+        await self.session.commit()
+        await self.session.refresh(wallet)
+        return wallet
+
+    async def import_custodial_wallet(
+        self,
+        user: User,
+        *,
+        network_key: str,
+        asset_token_id: int,
+        private_key: str,
+        name: str | None = None,
+    ) -> Wallet:
+        if not self.settings.custodial_enabled:
+            raise PermissionError("Custodial wallet import is disabled")
+        locked_user = await self.session.scalar(
+            select(User)
+            .where(User.id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked_user is None:
+            raise LookupError("User not found")
+        if locked_user.status != UserStatus.ACTIVE:
+            raise PermissionError("Account is blocked")
+
+        network = await self.networks.get_by_key(network_key)
+        if network is None or not network.is_active:
+            raise ValueError("Network is unavailable")
+        token = next((item for item in network.tokens if item.id == asset_token_id), None)
+        if token is None or not token.is_active:
+            raise ValueError("Selected asset is not available on this network")
+
+        secret = private_key.strip()
+        vault = KeyVault(self.settings)
+        encrypted_private_key = None
+        encrypted_solana_key = None
+        encrypted_tron_key = None
+        if network.network_family == "evm":
+            account = Account.from_key(secret)
+            address = account.address
+            encrypted_private_key = vault.encrypt(account.key.hex())
+        elif network.network_family == "solana":
+            raw = base58.b58decode(secret)
+            sol = Keypair.from_bytes(raw)
+            address = str(sol.pubkey())
+            encrypted_solana_key = vault.encrypt(base58.b58encode(bytes(sol)).decode())
+        elif network.network_family == "tron":
+            address = tron_address_from_private_key(secret)
+            encrypted_tron_key = vault.encrypt(secret)
+        else:
+            raise ValueError("Selected network is not available for wallets")
+
+        existing = await self.session.scalar(
+            select(WalletAddress).where(
+                WalletAddress.network_id == network.id,
+                WalletAddress.address == address,
+            )
+        )
+        if existing is not None:
+            raise ValueError("This address is already imported")
+
+        active_count = await self.wallets.count_active_for_user(user.id)
+        if active_count >= self.settings.max_wallets_per_user:
+            raise ValueError("Wallet limit reached")
+        clean_name = (name or f"{token.symbol} wallet").strip()[:64]
+        wallet = Wallet(
+            user_id=user.id,
+            network_id=network.id,
+            asset_token_id=token.id,
+            mode=WalletMode.CUSTODIAL,
+            encrypted_private_key=encrypted_private_key,
+            encrypted_solana_key=encrypted_solana_key,
+            encrypted_tron_key=encrypted_tron_key,
+            label=clean_name,
+            status="active",
+            wallet_type="custodial",
+            is_selected=active_count == 0,
+            is_active=True,
+        )
+        await self.wallets.create(wallet)
+        await self.wallets.add_address(
+            WalletAddress(
+                wallet_id=wallet.id,
+                network_id=network.id,
+                address=address,
+                last_scanned_block=0,
+                deposit_scan_state="backfill_required",
+            )
+        )
+        await self.audit.add(
+            user.id,
+            "wallet_imported",
+            f"mode=custodial network={network_key}",
+        )
+        await self.session.commit()
+        imported = await self.wallets.get_owned(wallet.id, user.id)
+        if imported is None:
+            raise RuntimeError("Imported wallet could not be reloaded")
+        return imported
+
     async def import_watch_only(self, user: User, address: str, network_key: str) -> Wallet:
         if not self.settings.is_testnet:
             raise PermissionError("Watch-only imports are testnet-only")

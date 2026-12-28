@@ -190,6 +190,38 @@ class TelegramAccessService:
             )
         )
 
+    async def revoke(self, telegram_id: int, admin_id: int) -> None:
+        now = datetime.now(UTC)
+        access_statement = pg_insert(TelegramUserAccess).values(
+            telegram_id=telegram_id,
+            status=PENDING,
+            requested_at=now,
+            reviewed_at=now,
+            reviewed_by=admin_id,
+        )
+        await self.session.execute(
+            access_statement.on_conflict_do_update(
+                index_elements=[TelegramUserAccess.telegram_id],
+                set_={
+                    "status": PENDING,
+                    "reviewed_at": now,
+                    "reviewed_by": admin_id,
+                    "updated_at": now,
+                },
+            )
+        )
+        user = await UserRepository(self.session).get_by_telegram_id(telegram_id)
+        if user is not None:
+            user.status = UserStatus.BLOCKED
+            await self.session.flush()
+        self.session.add(
+            TelegramUserAccessEvent(
+                telegram_id=telegram_id,
+                event_type=BLOCKED,
+                admin_telegram_id=admin_id,
+            )
+        )
+
     async def list_pending(self, limit: int = 20) -> list[TelegramUserAccess]:
         rows = await self.session.scalars(
             select(TelegramUserAccess)

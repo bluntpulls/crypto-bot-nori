@@ -9,14 +9,30 @@ from typing import Any
 import structlog
 
 _SENSITIVE = re.compile(
-    r"(?i)(private[_ ]?key|seed|mnemonic|secret|encryption_key)\s*[:=]\s*\S+"
+    r"(?i)(private[_ ]?key|seed|mnemonic|secret|encryption_key|pin|password|"
+    r"authorization|init[_-]?data|api[_-]?token|bot[_-]?token)\s*[:=]\s*\S+"
 )
+_SENSITIVE_KEYS = {
+    "private_key",
+    "seed",
+    "mnemonic",
+    "encryption_key",
+    "secret",
+    "pin",
+    "password",
+    "authorization",
+    "init_data",
+    "initdata",
+    "api_token",
+    "bot_token",
+    "token",
+}
 
 
 def _scrub(logger: Any, method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
     del logger, method_name
     for key, value in list(event_dict.items()):
-        if key.lower() in {"private_key", "seed", "mnemonic", "encryption_key", "secret"}:
+        if key.lower() in _SENSITIVE_KEYS:
             event_dict[key] = "***REDACTED***"
         elif isinstance(value, str):
             event_dict[key] = _SENSITIVE.sub(r"\1=***REDACTED***", value)

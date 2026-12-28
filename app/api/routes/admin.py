@@ -257,7 +257,7 @@ async def approve_reviewed_withdrawal(
             PriceService(settings, await get_redis()),
         ).approve(
             quote_id=quote_id,
-            actor="operator",
+            actor="operator-api",
             idempotency_key=body.idempotency_key,
             reason=body.reason,
         )
@@ -305,7 +305,7 @@ async def reject_reviewed_withdrawal(
             PriceService(settings, await get_redis()),
         ).reject(
             quote_id=quote_id,
-            actor="operator",
+            actor="operator-api",
             idempotency_key=body.idempotency_key,
             reason=body.reason,
         )

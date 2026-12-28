@@ -142,8 +142,8 @@ def main_menu_kb(settings: Settings, *, hide_balance: bool = False) -> InlineKey
     del hide_balance
     builder = InlineKeyboardBuilder()
     builder.row(
-        _button(settings, text_key="assets", title="Обзор", callback_data="menu:balances"),
-        _button(settings, text_key="wallet", title="Мои кошельки", callback_data="menu:wallets"),
+        _button(settings, text_key="wallet", title="Кошельки", callback_data="menu:wallets"),
+        _button(settings, text_key="assets", title="Балансы", callback_data="menu:balances"),
     )
     builder.row(
         _button(settings, text_key="deposit", title="Получить", callback_data="menu:receive"),
@@ -158,23 +158,23 @@ def main_menu_kb(settings: Settings, *, hide_balance: bool = False) -> InlineKey
         ),
         _button(
             settings,
-            text_key="settings",
-            title="Настройки",
-            callback_data="menu:settings",
+            text_key="user",
+            title="Мой кабинет",
+            callback_data="menu:cabinet",
         ),
     )
     builder.row(
         _button(
             settings,
-            text_key="help",
-            title="Помощь",
-            callback_data="menu:help",
+            text_key="settings",
+            title="Настройки",
+            callback_data="menu:settings",
         ),
         _button(
             settings,
-            text_key="more",
-            title="Ещё",
-            callback_data="menu:more",
+            text_key="help",
+            title="Помощь",
+            callback_data="menu:help",
         ),
     )
     return builder.as_markup()
@@ -262,7 +262,7 @@ def more_kb(settings: Settings) -> InlineKeyboardMarkup:
             title="Адресная книга",
             callback_data="menu:addressbook",
         ),
-        _button(settings, text_key="checks", title="Чеки и счета", callback_data="menu:checks"),
+        _button(settings, text_key="security", title="Безопасность", callback_data="menu:security"),
     )
     builder.row(
         _button(settings, text_key="settings", title="Настройки", callback_data="menu:settings"),
@@ -277,15 +277,6 @@ def more_kb(settings: Settings) -> InlineKeyboardMarkup:
         ),
         _button(settings, text_key="invite", title="Пригласить", callback_data="menu:invite"),
     )
-    if settings.miniapp_url:
-        builder.row(
-            _button(
-                settings,
-                text_key="open_app",
-                title="Открыть приложение",
-                web_app=settings.miniapp_url,
-            )
-        )
     builder.row(_button(settings, text_key="back", title="Назад", callback_data="menu:home"))
     return builder.as_markup()
 
@@ -324,9 +315,9 @@ def settings_kb(settings: Settings) -> InlineKeyboardMarkup:
             [
                 _button(
                     settings,
-                    text_key="invite",
-                    title="Пригласить",
-                    callback_data="menu:invite",
+                    text_key="security",
+                    title="Безопасность",
+                    callback_data="menu:security",
                 ),
                 _button(
                     settings,

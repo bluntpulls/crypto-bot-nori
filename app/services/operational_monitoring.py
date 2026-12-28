@@ -73,10 +73,14 @@ SUPPORTED_MIGRATION_HEADS = frozenset(
         "0072_testnet_trc20_deposit_guard",
         "0073_ethereum_mainnet_usdt_identity",
         "0074_withdrawal_pin_security",
+        "0075_tron_pin_authorized_withdrawals",
+        "0077_withdrawal_pin_security",
+        "0078_tron_pin_authorized_withdrawals",
+        "0079_tron_deposit_activation",
     }
 )
 MIGRATION_EXPECTATION = (
-    "0044_worker_instance_monitoring through 0074_withdrawal_pin_security"
+    "0044_worker_instance_monitoring through 0079_tron_deposit_activation"
 )
 ALERT_TYPES = frozenset(
     {

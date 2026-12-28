@@ -418,9 +418,9 @@ def help_text(settings: Settings) -> str:
         f"{m.withdraw} Отправить · обзор суммы и комиссии до подтверждения\n"
         f"{m.history} История · статусы и хэши операций\n"
         f"{m.address} Адресная книга · сохранённые получатели\n"
-        f"{m.checks} Чеки · поделиться и управлять\n\n"
+        f"{m.history} PIN · 4 цифры, подтверждение переводов\n\n"
         f"{miniapp_line}"
-        "Команды: /wallet · /checks · /help"
+        "Команды: /wallet · /help"
     )
 
 

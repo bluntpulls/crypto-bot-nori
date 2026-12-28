@@ -258,6 +258,12 @@ def _require_loopback_panel_request(
     except ValueError:
         client_is_loopback = False
 
+    forwarded = (
+        request.headers.get("x-forwarded-for")
+        or request.headers.get("x-forwarded-host")
+        or request.headers.get("x-real-ip")
+        or request.headers.get("forwarded")
+    )
     if (
         request.url.scheme != "http"
         or parsed_host.hostname not in {"127.0.0.1", "localhost", "::1"}
@@ -267,6 +273,7 @@ def _require_loopback_panel_request(
         or parsed_host.query
         or parsed_host.fragment
         or not client_is_loopback
+        or forwarded
     ):
         raise HTTPException(403, "Локальный доступ разрешён только с этого компьютера")
 

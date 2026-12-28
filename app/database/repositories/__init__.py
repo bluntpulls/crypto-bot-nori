@@ -348,8 +348,14 @@ class TransactionRepository:
             )
         )
 
-    async def list_for_user(self, user_id: int, limit: int = 10, offset: int = 0) -> list[Transaction]:
-        result = await self.session.scalars(
+    async def list_for_user(
+        self,
+        user_id: int,
+        limit: int = 10,
+        offset: int = 0,
+        wallet_id: int | None = None,
+    ) -> list[Transaction]:
+        stmt = (
             select(Transaction)
             .where(Transaction.user_id == user_id)
             .options(
@@ -360,6 +366,9 @@ class TransactionRepository:
             .offset(offset)
             .limit(limit)
         )
+        if wallet_id is not None:
+            stmt = stmt.where(Transaction.wallet_id == wallet_id)
+        result = await self.session.scalars(stmt)
         return list(result)
 
     async def list_deposits_for_wallet(

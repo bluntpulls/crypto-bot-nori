@@ -20,9 +20,9 @@ RUNNER_ROLE = "norix_test_runner"
 DEFAULT_POSTGRES_PORT = 55433
 TARGET_REVISION = "0059_wallet_scan_bootstrap"
 DATABASE_REVISIONS = {
-    "STAGE23_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
-    "STAGE22_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
-    "STAGE_3_3_TEST_DATABASE_URL": "0074_withdrawal_pin_security",
+    "STAGE23_TEST_DATABASE_URL": "0079_tron_deposit_activation",
+    "STAGE22_TEST_DATABASE_URL": "0079_tron_deposit_activation",
+    "STAGE_3_3_TEST_DATABASE_URL": "0079_tron_deposit_activation",
 }
 ENV_FILE = PROJECT_ROOT / ".env.test.local"
 ADMIN_CONFIG_FILE = PROJECT_ROOT / ".env.test.admin.local"

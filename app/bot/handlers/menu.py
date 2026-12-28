@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 from html import escape
 from uuid import uuid4
@@ -32,7 +33,7 @@ from app.bot.keyboards.menus import (
     wallet_create_assets_kb,
     wallet_create_networks_kb,
 )
-from app.bot.states.forms import ReceiveStates, SecurityStates
+from app.bot.states.forms import ReceiveStates, SecurityStates, WalletImportStates
 from app.bot.ui import texts
 from app.bot.ui.registry import (
     emoji_markup,
@@ -354,12 +355,33 @@ def _wallets_keyboard(wallets: list) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text=f"{emoji_unicode('archive')} Архивировать",
                     callback_data=f"wallet:archive:{wallet.id}",
+                ),
+                InlineKeyboardButton(
+                    text="История",
+                    callback_data=f"wallet:history:{wallet.id}",
+                ),
+            ])
+        elif wallet.status == "archived":
+            rows.append([
+                InlineKeyboardButton(
+                    text="Восстановить",
+                    callback_data=f"wallet:unarchive:{wallet.id}",
                 )
             ])
     rows.append([
         InlineKeyboardButton(
             text=f"{emoji_unicode('wallet')} Создать кошелёк",
             callback_data="wallet:create",
+        ),
+        InlineKeyboardButton(
+            text="Импорт",
+            callback_data="wallet:import",
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text="Архив",
+            callback_data="menu:wallet_archive",
         ),
     ])
     rows.append([
@@ -914,6 +936,59 @@ async def wallet_archive(
     await callback.answer("Кошелёк архивирован")
 
 
+@router.callback_query(F.data == "menu:wallet_archive")
+async def menu_wallet_archive(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    wallets = [
+        wallet
+        for wallet in await wallet_service.list_wallets(user.id, include_archived=True)
+        if wallet.status == "archived"
+    ]
+    if not wallets:
+        await callback.answer("Архив пуст.", show_alert=True)
+        return
+    await _safe_edit(
+        callback,
+        "<b>Архив кошельков</b>\n"
+        "Ключи сохранены. Восстановите кошелёк, чтобы снова пользоваться средствами.",
+        _wallets_keyboard(wallets),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("wallet:unarchive:"))
+async def wallet_unarchive(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    try:
+        wallet_id = int(callback.data.split(":")[-1])
+    except (AttributeError, ValueError):
+        await callback.answer("Некорректный кошелёк.", show_alert=True)
+        return
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    try:
+        await wallet_service.unarchive_wallet(wallet_id, user.id)
+    except (LookupError, ValueError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+    await _render_wallets(callback, session, settings, wallet_service, user.id)
+    await callback.answer("Кошелёк восстановлен")
+
+
 @router.callback_query(F.data.regexp(r"^wallet:rename:\d+$"))
 async def wallet_rename(
     callback: CallbackQuery,
@@ -1018,10 +1093,17 @@ async def menu_balances(
         await _render_wallets(callback, session, settings, wallet_service, user.id)
         await callback.answer("Выберите кошелёк для просмотра баланса.")
         return
-    lines = await balance_service.get_wallet_balances(wallet)
-    _, total = (
-        await balance_service.get_wallet_accounting_balances(wallet.id)
-    )
+    try:
+        lines = await balance_service.get_wallet_balances(wallet)
+        _, total = (
+            await balance_service.get_wallet_accounting_balances(wallet.id)
+        )
+    except Exception:
+        await callback.answer(
+            "Не удалось получить баланс: сеть или RPC недоступны. Повторите позже.",
+            show_alert=True,
+        )
+        return
     await _safe_edit(
         callback,
         texts.balances_text(settings, total, lines, wallet_name=wallet.label),
@@ -1720,6 +1802,47 @@ async def receive_qr(
     await _present_receive(callback, session, settings, wallet_service, network_key, symbol)
 
 
+@router.callback_query(F.data.startswith("wallet:history:"))
+async def wallet_history(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    try:
+        wallet_id = int(callback.data.split(":")[-1])
+    except (AttributeError, ValueError):
+        await callback.answer("Некорректный кошелёк.", show_alert=True)
+        return
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    wallet = await wallet_service.get_wallet(wallet_id, user.id)
+    if wallet is None:
+        await callback.answer("Кошелёк не найден.", show_alert=True)
+        return
+    transactions = await TransactionRepository(session).list_for_user(
+        user.id,
+        limit=10,
+        wallet_id=wallet.id,
+    )
+    if not transactions:
+        text = f"<b>История · {escape(wallet.label)}</b>\n\nПока пусто."
+    else:
+        lines = [f"<b>История · {escape(wallet.label)}</b>"]
+        for tx in transactions:
+            lines.append(
+                f"\n{escape(tx.status.value)} · {escape(str(tx.amount))} · "
+                f"{escape(tx.direction.value)}"
+            )
+            if tx.tx_hash:
+                lines.append(f"<code>{escape(tx.tx_hash)}</code>")
+        text = "\n".join(lines)
+    await _safe_edit(callback, text, back_kb(settings, "menu:wallets"))
+    await callback.answer()
+
+
 @router.callback_query(F.data == "menu:history")
 async def history_root(callback: CallbackQuery, session: AsyncSession, settings: Settings) -> None:
     await _render_history(callback, session, settings, page=0)
@@ -2059,7 +2182,7 @@ async def invite_menu(callback: CallbackQuery, settings: Settings) -> None:
 
 @router.callback_query(F.data == "menu:help")
 async def help_menu(callback: CallbackQuery, settings: Settings) -> None:
-    await _safe_edit(callback, texts.help_text(settings), back_kb(settings, "menu:more"))
+    await _safe_edit(callback, texts.help_text(settings), back_kb(settings, "menu:home"))
     await callback.answer()
 
 
@@ -2088,10 +2211,14 @@ async def security_menu(
             [
                 InlineKeyboardButton(
                     text="Создать PIN" if not pin_configured else "Сменить PIN",
-                    callback_data="security:pin:create" if not pin_configured else "security:pin:reset",
+                    callback_data=(
+                        "security:pin:create"
+                        if not pin_configured
+                        else "security:pin:reset"
+                    ),
                 )
             ],
-            [InlineKeyboardButton(text="Назад", callback_data="menu:more")],
+            [InlineKeyboardButton(text="Назад", callback_data="menu:settings")],
         ]
     )
     await _safe_edit(
@@ -2104,24 +2231,169 @@ async def security_menu(
     await callback.answer()
 
 
+@router.callback_query(F.data == "menu:cabinet")
+async def menu_cabinet(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота.", show_alert=True)
+        return
+    wallets = await wallet_service.list_wallets(user.id)
+    archived = [
+        wallet
+        for wallet in await wallet_service.list_wallets(user.id, include_archived=True)
+        if wallet.status == "archived"
+    ]
+    pin_state = "задан" if user.withdrawal_pin_hash else "не задан"
+    text = (
+        "<b>Мой кабинет</b>\n\n"
+        f"Telegram ID · <code>{user.telegram_id}</code>\n"
+        f"Активных кошельков · <b>{len(wallets)}</b>\n"
+        f"В архиве · <b>{len(archived)}</b>\n"
+        f"PIN · <b>{pin_state}</b>\n"
+        f"Режим · <b>{'тестнет' if settings.is_testnet else 'mainnet'}</b>"
+    )
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Кошельки", callback_data="menu:wallets")],
+            [InlineKeyboardButton(text="Адресная книга", callback_data="menu:addressbook")],
+            [InlineKeyboardButton(text="Безопасность", callback_data="menu:security")],
+            [InlineKeyboardButton(text="В меню", callback_data="menu:home")],
+        ]
+    )
+    await _safe_edit(callback, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "wallet:import")
+async def wallet_import_start(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    settings: Settings,
+    state: FSMContext,
+) -> None:
+    networks = await NetworkRepository(session).list_active(settings.is_testnet)
+    if not networks:
+        await callback.answer("Нет доступных сетей.", show_alert=True)
+        return
+    rows = [
+        [InlineKeyboardButton(text=network.name, callback_data=f"wallet:importnet:{network.key}")]
+        for network in networks
+    ]
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data="menu:wallets")])
+    await state.set_state(WalletImportStates.choosing_network)
+    await _safe_edit(
+        callback,
+        "Импорт кошелька\n"
+        "Выберите сеть. Приватный ключ будет удалён из чата "
+        "и сохранён только в зашифрованном виде.",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("wallet:importnet:"))
+async def wallet_import_network(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    state: FSMContext,
+) -> None:
+    network_key = callback.data.split(":")[-1]
+    network = await NetworkRepository(session).get_by_key(network_key)
+    if network is None or not network.tokens:
+        await callback.answer("Сеть недоступна.", show_alert=True)
+        return
+    token = next((item for item in network.tokens if item.is_active), network.tokens[0])
+    await state.update_data(import_network_key=network.key, import_token_id=token.id)
+    await state.set_state(WalletImportStates.entering_private_key)
+    await callback.answer()
+    await callback.message.answer(  # type: ignore[union-attr]
+        "Отправьте приватный ключ. Сообщение будет удалено. Не пересылайте ключ никому."
+    )
+
+
+@router.message(WalletImportStates.entering_private_key)
+async def wallet_import_key_entered(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    settings: Settings,
+    wallet_service: WalletService,
+) -> None:
+    secret = (message.text or "").strip()
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    data = await state.get_data()
+    network_key = data.get("import_network_key")
+    token_id = data.get("import_token_id")
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None or not isinstance(network_key, str) or not isinstance(token_id, int):
+        await state.clear()
+        await message.answer("Сессия импорта устарела. Начните заново.")
+        return
+    try:
+        wallet = await wallet_service.import_custodial_wallet(
+            user,
+            network_key=network_key,
+            asset_token_id=token_id,
+            private_key=secret,
+        )
+    except (PermissionError, ValueError, LookupError) as exc:
+        await message.answer(f"Импорт не выполнен: {exc}")
+        return
+    finally:
+        secret = ""
+    await state.clear()
+    await message.answer(f"Кошелёк «{wallet.label}» импортирован.")
+
+
 @router.callback_query(F.data == "security:pin:create")
 async def security_pin_create(
     callback: CallbackQuery,
+    session: AsyncSession,
     state: FSMContext,
 ) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота командой /start.", show_alert=True)
+        return
+    if user.withdrawal_pin_hash:
+        await callback.answer("Для смены PIN подтвердите текущий PIN.", show_alert=True)
+        return
     await state.set_state(SecurityStates.entering_pin_create)
     await callback.answer()
-    await callback.message.answer("Введите новый PIN из 4–8 цифр.")  # type: ignore[union-attr]
+    await callback.message.answer("Введите новый PIN из 4 цифр.")  # type: ignore[union-attr]
 
 
 @router.callback_query(F.data == "security:pin:reset")
 async def security_pin_reset(
     callback: CallbackQuery,
+    session: AsyncSession,
     state: FSMContext,
 ) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала откройте бота командой /start.", show_alert=True)
+        return
+    if not user.withdrawal_pin_hash:
+        await callback.answer("Сначала создайте PIN.", show_alert=True)
+        return
     await state.set_state(SecurityStates.entering_pin_reset_old)
     await callback.answer()
     await callback.message.answer("Введите текущий PIN.")  # type: ignore[union-attr]
+
+
+async def _delete_pin_message(message: Message) -> None:
+    try:
+        await message.delete()
+    except Exception:
+        pass
 
 
 @router.message(SecurityStates.entering_pin_create)
@@ -2130,24 +2402,60 @@ async def security_pin_create_entered(
     state: FSMContext,
     session: AsyncSession,
 ) -> None:
-    from app.database.repositories import UserRepository
-    from app.services.withdrawal_pin_service import (
-        WithdrawalPinError,
-        WithdrawalPinService,
-    )
+    await _delete_pin_message(message)
+    from app.services.withdrawal_pin_service import WithdrawalPinError, WithdrawalPinService
 
+    pin = message.text or ""
+    try:
+        WithdrawalPinService.validate_pin(pin)
+    except WithdrawalPinError as exc:
+        await message.answer(str(exc))
+        return
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None:
+        await state.clear()
+        await message.answer("Сначала откройте бота командой /start.")
+        return
+    if user.withdrawal_pin_hash:
+        await state.clear()
+        await message.answer("PIN уже настроен. Используйте смену PIN.")
+        return
+    from app.services.check_password import hash_check_password
+
+    await state.update_data(pending_pin_hash=hash_check_password(pin))
+    await state.set_state(SecurityStates.entering_pin_create_confirm)
+    await message.answer("Повторите PIN для подтверждения.")
+
+
+@router.message(SecurityStates.entering_pin_create_confirm)
+async def security_pin_create_confirmed(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+) -> None:
+    await _delete_pin_message(message)
+    from app.services.check_password import verify_check_password
+    from app.services.withdrawal_pin_service import WithdrawalPinError, WithdrawalPinService
+
+    data = await state.get_data()
+    pending_hash = data.get("pending_pin_hash")
+    pin = message.text or ""
+    if not isinstance(pending_hash, str) or not verify_check_password(pin, pending_hash):
+        await state.set_state(SecurityStates.entering_pin_create)
+        await message.answer("PIN не совпал. Введите новый PIN из 4 цифр.")
+        return
     user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
     if user is None:
         await state.clear()
         await message.answer("Сначала откройте бота командой /start.")
         return
     try:
-        await WithdrawalPinService(session).set_pin(user, message.text or "")
+        await WithdrawalPinService(session).set_pin(user, pin)
     except WithdrawalPinError as exc:
         await message.answer(str(exc))
         return
     await state.clear()
-    await message.answer("PIN для вывода сохранён.")
+    await message.answer("PIN сохранён.")
 
 
 @router.message(SecurityStates.entering_pin_reset_old)
@@ -2156,8 +2464,9 @@ async def security_pin_reset_old_entered(
     state: FSMContext,
     session: AsyncSession,
 ) -> None:
-    from app.database.repositories import UserRepository
+    await _delete_pin_message(message)
     from app.services.withdrawal_pin_service import (
+        WithdrawalPinError,
         WithdrawalPinLocked,
         WithdrawalPinService,
     )
@@ -2170,34 +2479,78 @@ async def security_pin_reset_old_entered(
     try:
         valid = await WithdrawalPinService(session).verify_pin(user, message.text or "")
     except WithdrawalPinLocked as exc:
+        await state.clear()
+        await message.answer(str(exc))
+        return
+    except WithdrawalPinError as exc:
         await message.answer(str(exc))
         return
     if not valid:
         await message.answer("Текущий PIN неверен.")
         return
+    await state.update_data(
+        withdrawal_pin_reset_authorized=True,
+        withdrawal_pin_reset_authorized_at=time.time(),
+    )
     await state.set_state(SecurityStates.entering_pin_reset_new)
-    await message.answer("Введите новый PIN из 4–8 цифр.")
+    await message.answer("Введите новый PIN из 4 цифр.")
 
 
 @router.message(SecurityStates.entering_pin_reset_new)
 async def security_pin_reset_new_entered(
     message: Message,
     state: FSMContext,
+) -> None:
+    await _delete_pin_message(message)
+    from app.services.withdrawal_pin_service import WithdrawalPinError, WithdrawalPinService
+
+    state_data = await state.get_data()
+    authorized_at = state_data.get("withdrawal_pin_reset_authorized_at")
+    if (
+        state_data.get("withdrawal_pin_reset_authorized") is not True
+        or not isinstance(authorized_at, (int, float))
+        or not 0 <= time.time() - authorized_at <= 300
+    ):
+        await state.clear()
+        await message.answer("Сессия смены PIN истекла. Начните заново.")
+        return
+    pin = message.text or ""
+    try:
+        WithdrawalPinService.validate_pin(pin)
+    except WithdrawalPinError as exc:
+        await message.answer(str(exc))
+        return
+    from app.services.check_password import hash_check_password
+
+    await state.update_data(pending_pin_hash=hash_check_password(pin))
+    await state.set_state(SecurityStates.entering_pin_reset_confirm)
+    await message.answer("Повторите новый PIN.")
+
+
+@router.message(SecurityStates.entering_pin_reset_confirm)
+async def security_pin_reset_confirmed(
+    message: Message,
+    state: FSMContext,
     session: AsyncSession,
 ) -> None:
-    from app.database.repositories import UserRepository
-    from app.services.withdrawal_pin_service import (
-        WithdrawalPinError,
-        WithdrawalPinService,
-    )
+    await _delete_pin_message(message)
+    from app.services.check_password import verify_check_password
+    from app.services.withdrawal_pin_service import WithdrawalPinError, WithdrawalPinService
 
+    data = await state.get_data()
+    pending_hash = data.get("pending_pin_hash")
+    pin = message.text or ""
+    if not isinstance(pending_hash, str) or not verify_check_password(pin, pending_hash):
+        await state.set_state(SecurityStates.entering_pin_reset_new)
+        await message.answer("PIN не совпал. Введите новый PIN из 4 цифр.")
+        return
     user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
     if user is None:
         await state.clear()
         await message.answer("Сначала откройте бота командой /start.")
         return
     try:
-        await WithdrawalPinService(session).set_pin(user, message.text or "")
+        await WithdrawalPinService(session).set_pin(user, pin)
     except WithdrawalPinError as exc:
         await message.answer(str(exc))
         return

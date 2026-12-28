@@ -14,8 +14,15 @@ class SendStates(StatesGroup):
 
 class SecurityStates(StatesGroup):
     entering_pin_create = State()
+    entering_pin_create_confirm = State()
     entering_pin_reset_old = State()
     entering_pin_reset_new = State()
+    entering_pin_reset_confirm = State()
+
+
+class WalletImportStates(StatesGroup):
+    choosing_network = State()
+    entering_private_key = State()
 
 
 class AddressBookStates(StatesGroup):

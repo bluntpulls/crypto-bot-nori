@@ -1564,8 +1564,13 @@ async def check_landing(code: str) -> HTMLResponse:
 
 @router.get("/miniapp/{asset_path}")
 async def miniapp_asset(asset_path: str) -> FileResponse:
-    target = (MINIAPP_DIR / asset_path).resolve()
-    if not str(target).startswith(str(MINIAPP_DIR.resolve())):
+    root = MINIAPP_DIR.resolve()
+    target = (root / asset_path).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(404) from exc
+    if "/" in asset_path or "\\" in asset_path:
         raise HTTPException(404)
     if not target.exists() or not target.is_file():
         raise HTTPException(404)

@@ -1027,7 +1027,8 @@ async def test_admin_command_opens_panel_as_telegram_web_app() -> None:
 
     assert _panel_url(settings) == "https://nori.example/panel/"
     keyboard = message.answer.await_args.kwargs["reply_markup"]
-    button = keyboard.inline_keyboard[0][0]
+    buttons = [button for row in keyboard.inline_keyboard for button in row]
+    button = next(item for item in buttons if item.web_app is not None)
     assert button.web_app.url == "https://nori.example/panel/"
     assert button.url is None
 

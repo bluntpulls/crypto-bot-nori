@@ -553,7 +553,8 @@ async def test_telegram_withdrawal_pin_handler_uses_shared_service(
     )
     message = SimpleNamespace(
         from_user=SimpleNamespace(id=300),
-        text="123456",
+        text="1234",
+        delete=AsyncMock(),
         answer=AsyncMock(),
     )
 
@@ -647,7 +648,7 @@ async def test_mini_app_withdrawal_confirmation_uses_authenticated_user_and_shar
     )
     result = await wallets.confirm_tron_withdrawal_quote(
         quote_id,
-        wallets.TronWithdrawalConfirmIn(confirm=True, pin="123456"),
+        wallets.TronWithdrawalConfirmIn(confirm=True, pin="1234"),
         session=MagicMock(),
         settings=Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
         user=SimpleNamespace(
@@ -695,7 +696,7 @@ async def test_mini_app_withdrawal_confirmation_reports_disabled_execution(
     with pytest.raises(HTTPException) as raised:
         await wallets.confirm_tron_withdrawal_quote(
             uuid4(),
-            wallets.TronWithdrawalConfirmIn(confirm=True, pin="123456"),
+            wallets.TronWithdrawalConfirmIn(confirm=True, pin="1234"),
             session=MagicMock(),
             settings=Settings(TELEGRAM_BOT_TOKEN="123456789:test"),
             user=SimpleNamespace(id=12),

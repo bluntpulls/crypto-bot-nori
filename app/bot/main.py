@@ -191,7 +191,7 @@ async def setup_bot_chrome(bot: Bot, settings: Settings) -> None:
     )
     await _optional_telegram_request(
         lambda: bot.set_my_short_description(
-            short_description="Кошелёк · чеки · переводы в Telegram"
+            short_description="Приватный криптокошелёк в Telegram"
         ),
         action="set_my_short_description",
     )
@@ -200,7 +200,6 @@ async def setup_bot_chrome(bot: Bot, settings: Settings) -> None:
             [
                 BotCommand(command="start", description="Кошелёк"),
                 BotCommand(command="wallet", description="Баланс"),
-                BotCommand(command="checks", description="Чеки"),
                 BotCommand(command="help", description="Помощь"),
             ],
             scope=BotCommandScopeDefault(),
