@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_UP
+from decimal import ROUND_UP, Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import financial_execution
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.database.enums import LedgerKind
@@ -60,11 +62,14 @@ class FeeService:
         on_chain_available: Decimal,
         check_reserved: Decimal = Decimal("0"),
         already_debited: Decimal = Decimal("0"),
+        fee_usd: Decimal | None = None,
+        collector_override: User | None = None,
     ) -> LedgerEntry | None:
-        """Debit payer and credit fee collector. `already_debited` = transfer amount already checked."""
+        """Debit payer and credit collector; ``already_debited`` is the checked transfer amount."""
+        financial_execution.assert_financial_execution_allowed("fee collection")
         if fee_amount <= 0:
             return None
-        collector = await self.collector_user()
+        collector = collector_override or await self.collector_user()
         if collector is None:
             logger.warning("fee_collector_missing", fee=str(fee_amount), symbol=symbol)
             raise ValueError(
@@ -75,10 +80,48 @@ class FeeService:
             # Don't charge yourself
             return None
 
+        first_id, second_id = sorted((payer.id, collector.id))
+        await self.session.execute(
+            select(User.id)
+            .where(User.id.in_([first_id, second_id]))
+            .order_by(User.id)
+            .with_for_update()
+        )
+
         network = await self.networks.get_by_key(network_key)
         if network is None:
             raise ValueError("Сеть не найдена")
         sym = symbol.upper()
+        ref = f"fee:{transfer_ref}"
+        debit = await self.session.scalar(
+            select(LedgerEntry).where(
+                LedgerEntry.user_id == payer.id,
+                LedgerEntry.ref == ref,
+                LedgerEntry.kind == LedgerKind.FEE,
+            )
+        )
+        credit = await self.session.scalar(
+            select(LedgerEntry).where(
+                LedgerEntry.user_id == collector.id,
+                LedgerEntry.ref == ref,
+                LedgerEntry.kind == LedgerKind.FEE,
+            )
+        )
+        if debit is not None or credit is not None:
+            if (
+                debit is None
+                or credit is None
+                or debit.counterparty_user_id != collector.id
+                or credit.counterparty_user_id != payer.id
+                or debit.network_id != network.id
+                or credit.network_id != network.id
+                or debit.asset_symbol != sym
+                or credit.asset_symbol != sym
+                or Decimal(str(debit.amount)) != -fee_amount
+                or Decimal(str(credit.amount)) != fee_amount
+            ):
+                raise ValueError("Fee idempotency key is already bound to another operation")
+            return debit
 
         from app.services.ledger_service import LedgerService
 
@@ -92,7 +135,7 @@ class FeeService:
                 f"${self.fee_usd} ({fee_amount} {sym}). Нужно {need} {sym}, доступно {free} {sym}"
             )
 
-        ref = f"fee:{transfer_ref}"
+        fee_usd_value = fee_usd if fee_usd is not None else self.fee_usd
         debit = LedgerEntry(
             user_id=payer.id,
             counterparty_user_id=collector.id,
@@ -101,7 +144,7 @@ class FeeService:
             amount=-fee_amount,
             kind=LedgerKind.FEE,
             ref=ref,
-            note=f"Комиссия сервиса ${self.fee_usd}",
+            note=f"Комиссия сервиса ${fee_usd_value}",
         )
         credit = LedgerEntry(
             user_id=collector.id,
@@ -111,7 +154,7 @@ class FeeService:
             amount=fee_amount,
             kind=LedgerKind.FEE,
             ref=ref,
-            note=f"Комиссия с перевода ${self.fee_usd}",
+            note=f"Комиссия с перевода ${fee_usd_value}",
         )
         self.session.add(debit)
         self.session.add(credit)
@@ -123,6 +166,6 @@ class FeeService:
             collector=collector.id,
             amount=str(fee_amount),
             symbol=sym,
-            fee_usd=str(self.fee_usd),
+            fee_usd=str(fee_usd_value),
         )
         return debit

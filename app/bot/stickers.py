@@ -49,7 +49,11 @@ async def send_brand_sticker(
         if msg.sticker and msg.sticker.file_id:
             _FILE_IDS[name] = msg.sticker.file_id
     except Exception as exc:
-        logger.warning("sticker_failed", name=name, error=str(exc))
+        logger.warning(
+            "sticker_failed",
+            name=name,
+            error_category=type(exc).__name__,
+        )
 
 
 async def warm_stickers(bot: Bot, settings: Settings, chat_id: int) -> None:

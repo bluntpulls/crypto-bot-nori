@@ -21,16 +21,30 @@ class TxDirection(str, enum.Enum):
 
 
 class TxStatus(str, enum.Enum):
+    CREATED = "created"
     PENDING = "pending"
+    SIGNED = "signed"
+    BROADCASTED = "broadcasted"
     CONFIRMING = "confirming"
     CONFIRMED = "confirmed"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
 
+IN_FLIGHT_TX_STATUSES = (
+    TxStatus.CREATED,
+    TxStatus.PENDING,
+    TxStatus.SIGNED,
+    TxStatus.BROADCASTED,
+    TxStatus.CONFIRMING,
+)
+
+
 class AssetKind(str, enum.Enum):
     NATIVE = "native"
     ERC20 = "erc20"
+    TRC20 = "trc20"
+    SPL = "spl"
 
 
 class CheckStatus(str, enum.Enum):

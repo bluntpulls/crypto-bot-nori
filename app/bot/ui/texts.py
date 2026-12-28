@@ -1,10 +1,12 @@
-"""NoriX screens — CryptoBot punch + xRocket wallet clarity."""
+"""NORI wallet screens with a consistent premium Telegram UI."""
 
 from __future__ import annotations
 
 from decimal import Decimal
+from html import escape
 
-from app.bot.branding import asset_mark, marks, network_label, network_mark
+from app.bot.branding import asset_mark, marks, network_label
+from app.bot.ui.registry import emoji_markup, emoji_unicode, network_display_name
 from app.core.config import Settings
 from app.services.balance_service import BalanceLine
 
@@ -21,16 +23,29 @@ def format_amount(amount: Decimal) -> str:
     return text or "0"
 
 
+def format_code_lines(value: str) -> str:
+    if not value:
+        return "<code>—</code>"
+    return f"<code>{escape(value)}</code>"
+
+
 def onboarding_welcome(settings: Settings) -> str:
-    """CryptoBot-style first screen caption under the hero photo."""
+    """First screen caption under the wallet welcome card."""
     m = marks(settings)
-    features = "всем возможностям"
     bot = (settings.bot_username or "bot").lstrip("@")
-    link = f"https://t.me/{bot}"
+    mode = (
+        "Сейчас включена тестовая среда: средства не имеют реальной стоимости."
+        if settings.is_testnet
+        else "Сейчас включена основная сеть: переводы используют реальные активы."
+    )
     return (
-        f"{m.wallet} <b>Добро пожаловать в NoriX</b>\n\n"
-        "Кошелёк успешно создан. Завершите настройку аккаунта, "
-        f"чтобы получить доступ ко <a href=\"{link}\">{features}</a> сервиса."
+        f"{m.brand} <b>Кошелёк NØRI</b>\n\n"
+        "Баланс, получение, отправка и чеки — в одном чате.\n\n"
+        f"{m.wallet} Создайте кошелёк\n"
+        f"{m.security} Задайте PIN\n"
+        f"{m.deposit} Откройте «Получить»\n\n"
+        f"<i>{mode}</i>\n"
+        f"<i>@{escape(bot)}</i>"
     )
 
 
@@ -46,7 +61,7 @@ def onboarding_slide(settings: Settings, step: int) -> str:
             f"{m.deposit} <b>Получить и отправить</b>\n\n"
             f"Адрес и QR на карточке за один тап.\n"
             f"Быстрый путь: {m.usdt} <b>USDT</b> · "
-            f"{network_mark(settings, 'solana')} <b>Solana</b>."
+            f"{network_label(settings, 'solana', 'Solana', is_testnet=settings.is_testnet)}."
         ),
         3: (
             f"{m.checks} <b>Чеки как подарок</b>\n\n"
@@ -71,14 +86,24 @@ def wallet_home(
     tip: str | None = None,
     recent_line: str | None = None,
     with_banner: bool = False,
+    wallet_name: str | None = None,
 ) -> str:
     """CryptoBot-style assets caption (big $ lives on photo when with_banner)."""
     m = marks(settings)
     total_view = "••••••" if hide_balance else f"${format_money(total_usd)}"
     # CryptoBot-like caption: title + asset rows (big $ is on the photo)
-    rows = [f"{m.wallet} <b>Кошелёк</b>", ""]
+    wallet_title = f"{m.brand} <b>Кошелёк NØRI</b>"
+    if wallet_name:
+        wallet_title += f"\n{m.wallet} <b>{escape(wallet_name)}</b>"
+    rows = [wallet_title, ""]
+    if settings.is_testnet:
+        rows.append("<i>Тестовая среда · активы не имеют реальной стоимости</i>")
+        rows.append("")
     if not with_banner:
-        rows.extend([f"<b>{total_view}</b>", "<i>доступно</i>", ""])
+        rows.extend([f"<b>{total_view}</b>", "<i>зачислено в NORI</i>", ""])
+    else:
+        rows.append("<i>зачислено в NORI</i>")
+        rows.append("")
 
     priority = {"USDT": 0, "USDC": 1, "SOL": 2, "ETH": 3, "BNB": 4, "MATIC": 5, "POL": 5}
     ranked = sorted(
@@ -108,15 +133,20 @@ def wallet_home(
                 if line.usd is not None and line.amount > 0
                 else ""
             )
+        wallet_bit = (
+            f" · {escape(line.wallet_label)}"
+            if getattr(line, "wallet_label", None)
+            else ""
+        )
         rows.append(
-            f"{am} <b>{amount_s}</b> {line.symbol}{usd}\n"
-            f"    <i>{network_mark(settings, line.network_key)} {line.network_name}</i>"
+            f"{am} <b>{amount_s}</b> {escape(line.symbol)}{usd}\n"
+            f"{network_label(settings, line.network_key, line.network_name)}{wallet_bit}"
         )
         shown += 1
 
     if non_zero == 0 and not hide_balance:
         rows.append("")
-        rows.append(f"{m.deposit} Кошелёк пуст — нажми <b>Получить</b>")
+        rows.append(f"{m.deposit} В сети пока пусто · нажмите <b>Получить</b>")
 
     if pending_count:
         rows.append("")
@@ -131,20 +161,30 @@ def wallet_home(
         rows.append(tip)
 
     if sol_address and not hide_balance:
-        short = f"{sol_address[:4]}…{sol_address[-4:]}"
         rows.append("")
-        rows.append(f"{network_mark(settings, 'solana')} Solana · <code>{short}</code>")
+        rows.append(
+            f"{network_label(settings, 'solana', 'Solana', is_testnet=settings.is_testnet)}"
+            f" · {format_code_lines(sol_address)}"
+        )
 
     return "\n".join(rows).rstrip()
 
 
-def smart_tip(*, total_usd: Decimal, has_usdt: bool, pending: int) -> str | None:
+def smart_tip(
+    settings: Settings,
+    *,
+    total_usd: Decimal,
+    has_usdt: bool,
+    pending: int,
+) -> str | None:
     if pending:
         return None
     if total_usd <= 0:
         return None
     if not has_usdt and total_usd < Decimal("5"):
-        return "Совет: держи USDT на Solana — дешёвые чеки и переводы."
+        if settings.is_testnet:
+            return "Используй только тестовые активы — они не имеют реальной стоимости."
+        return "Добавь USDT, чтобы проверить возможности кошелька."
     return None
 
 
@@ -157,23 +197,40 @@ def receive_card(
     address: str,
     contract: str | None = None,
     min_amount: str = "0.1",
+    wallet_name: str | None = None,
+    balance_text: str | None = None,
+    deposit_history_text: str | None = None,
 ) -> str:
     m = marks(settings)
+    safe_symbol = escape(symbol)
     am = asset_mark(settings, symbol)
-    nm = network_mark(settings, network_key)
+    display_network = network_display_name(network_key, network_name)
+    network = network_label(settings, network_key, network_name)
     contract_line = ""
     if contract:
         short = f"{contract[:6]}…{contract[-6:]}" if len(contract) > 14 else contract
-        contract_line = f"\nКонтракт · <code>{short}</code>"
+        contract_line = f"\nКонтракт · <code>{escape(short)}</code>"
+    wallet_line = (
+        f"Кошелёк · <b>{escape(wallet_name)}</b>\n\n" if wallet_name else ""
+    )
+    balance_line = (
+        f"\n\nДоступный баланс · <b>{escape(balance_text)}</b>"
+        if balance_text is not None
+        else ""
+    )
+    history_line = (
+        f"\n\n<b>История депозитов</b>\n{deposit_history_text}"
+        if deposit_history_text is not None
+        else ""
+    )
 
     return (
-        f"{m.deposit} <b>Получить {symbol}</b>\n\n"
-        f"{am} <b>{symbol}</b>  ·  {nm} <b>{network_name}</b>\n\n"
-        f"<code>{address}</code>\n\n"
-        f"Мин. сумма · {am} <b>{min_amount} {symbol}</b>"
-        f"{contract_line}\n\n"
-        f"<blockquote>{m.warn} Только {am} <b>{symbol}</b> и только сеть "
-        f"{nm} <b>{network_name}</b> — иначе средства потеряются.</blockquote>"
+        f"{m.deposit} <b>Получить</b>\n\n{wallet_line}"
+        f"{am} <b>{safe_symbol}</b> · {network}\n\n"
+        f"Адрес\n{format_code_lines(address)}\n\n"
+        f"Мин. сумма · <b>{escape(min_amount)} {safe_symbol}</b>"
+        f"{contract_line}{balance_line}{history_line}\n\n"
+        f"{m.warn} Только <b>{safe_symbol}</b> · <b>{escape(display_network)}</b>"
     )
 
 
@@ -190,7 +247,7 @@ def pick_asset_prompt(settings: Settings, *, action: str) -> str:
         "withdraw": "Отправить",
         "check": "Создать чек",
     }
-    return f"{icon} <b>{titles.get(action, action)}</b>\n\nВыбери актив:"
+    return f"{icon} <b>{titles.get(action, action)}</b>\n\nВыберите актив"
 
 
 def pick_network_prompt(settings: Settings, *, action: str, symbol: str) -> str:
@@ -205,7 +262,7 @@ def pick_network_prompt(settings: Settings, *, action: str, symbol: str) -> str:
     return (
         f"{icon} <b>{titles.get(action, action)}</b>\n\n"
         f"{am} <b>{symbol}</b>\n\n"
-        "Выбери сеть:"
+        "Выберите сеть"
     )
 
 
@@ -229,19 +286,26 @@ def send_confirm_text(
 ) -> str:
     m = marks(settings)
     am = asset_mark(settings, symbol)
+    destination = escape(dest) if dest.startswith("@") else format_code_lines(dest)
     lines = [
-        f"{m.withdraw} <b>Подтверждение</b>\n",
-        f"Кому\n{dest}\n",
-        f"Сумма\n{am} <b>{amount} {symbol}</b>\n",
-        f"Сеть\n{network_label(settings, network_key, network_name)}\n",
+        f"{emoji_markup(settings, 'confirm')} <b>Проверьте перевод</b>\n\n",
+        f"Сеть · <b>{network_label(settings, network_key, network_name)}</b>\n",
+        f"Токен · {am} <b>{escape(symbol)}</b>\n",
+        f"Сумма · <b>{escape(amount)} {escape(symbol)}</b>\n",
+        f"Получатель\n{destination}\n",
     ]
     if platform_fee and Decimal(str(platform_fee or 0)) > 0:
         usd = f" (${platform_fee_usd})" if platform_fee_usd else ""
-        lines.append(f"Комиссия сервиса\n<b>{platform_fee} {symbol}</b>{usd}\n")
+        lines.append(
+            f"Комиссия сервиса · <b>{escape(platform_fee)} {escape(symbol)}</b>"
+            f"{escape(usd)}\n"
+        )
     if fee_symbol and fee_symbol != "—":
-        lines.append(f"Сеть / газ\n~{fee_native} {fee_symbol}")
+        lines.append(
+            f"Комиссия сети · ~{escape(fee_native)} {escape(fee_symbol)}"
+        )
     elif not platform_fee or Decimal(str(platform_fee or 0)) <= 0:
-        lines.append(f"Комиссия\n~{fee_native} {fee_symbol}")
+        lines.append(f"Комиссия · ~{escape(fee_native)} {escape(fee_symbol)}")
     return "\n".join(lines)
 
 
@@ -254,11 +318,12 @@ def send_success_text(
     tx_hash: str,
 ) -> str:
     m = marks(settings)
+    destination = escape(dest) if dest.startswith("@") else format_code_lines(dest)
     return (
         f"{m.ok} <b>Отправлено</b>\n\n"
-        f"Кому · {dest}\n"
-        f"Сумма · <b>{amount} {symbol}</b>\n\n"
-        f"TX\n<code>{tx_hash}</code>"
+        f"Кому\n{destination}\n\n"
+        f"Сумма · <b>{escape(amount)} {escape(symbol)}</b>\n\n"
+        f"Хэш транзакции\n{format_code_lines(tx_hash)}"
     )
 
 
@@ -273,14 +338,26 @@ def send_incoming_text(
     am = asset_mark(settings, symbol)
     return (
         f"{m.ok} <b>Зачислено</b>\n\n"
-        f"{am} <b>{amount} {symbol}</b>\n"
-        f"от {from_label}"
+        f"{am} <b>{escape(amount)} {escape(symbol)}</b>\n"
+        f"от {escape(from_label)}"
     )
 
 
-def balances_text(settings: Settings, total: Decimal, lines: list[BalanceLine]) -> str:
+def balances_text(
+    settings: Settings,
+    total: Decimal,
+    lines: list[BalanceLine],
+    *,
+    wallet_name: str | None = None,
+) -> str:
     m = marks(settings)
-    chunks = [f"{m.assets} <b>Активы</b>\n", f"Итого · <b>${format_money(total)}</b>\n"]
+    title = f"{m.assets} <b>Балансы в сети</b>"
+    if wallet_name:
+        title += f" · {escape(wallet_name)}"
+    chunks = [
+        f"{title}\n",
+        f"Зачислено · <b>${format_money(total)}</b>\n",
+    ]
     shown = False
     for line in lines:
         if line.amount == 0:
@@ -288,20 +365,35 @@ def balances_text(settings: Settings, total: Decimal, lines: list[BalanceLine]) 
         shown = True
         am = asset_mark(settings, line.symbol)
         usd = f" · ${format_money(line.usd)}" if line.usd is not None else ""
+        wallet_bit = (
+            f" · {escape(line.wallet_label)}"
+            if getattr(line, "wallet_label", None)
+            else ""
+        )
         chunks.append(
-            f"{am} <b>{format_amount(line.amount)}</b> {line.symbol}{usd}\n"
-            f"<i>{network_label(settings, line.network_key, line.network_name)}</i>\n"
+            f"{am} <b>{format_amount(line.amount)}</b> {escape(line.symbol)}{usd}\n"
+            f"{network_label(settings, line.network_key, line.network_name)}{wallet_bit}\n"
         )
     if not shown:
-        chunks.append("Пока пусто — получи монеты на кошелёк.")
+        chunks.append("Пока пусто · откройте «Получить»")
     return "\n".join(chunks)
 
 
-def addresses_text(settings: Settings, pairs: list[tuple[str, str, str]]) -> str:
+def addresses_text(
+    settings: Settings,
+    pairs: list[tuple[str, str, str]],
+    *,
+    wallet_name: str | None = None,
+) -> str:
     m = marks(settings)
-    rows = [f"{m.address} <b>Мои адреса</b>\n"]
+    title = f"{m.address} <b>Мои адреса</b>"
+    if wallet_name:
+        title += f" · {escape(wallet_name)}"
+    rows = [f"{title}\n"]
     for key, name, address in pairs:
-        rows.append(f"{network_label(settings, key, name)}\n<code>{address}</code>\n")
+        rows.append(
+            f"{network_label(settings, key, name)}\n{format_code_lines(address)}\n"
+        )
     return "\n".join(rows)
 
 
@@ -318,7 +410,7 @@ def settings_text(settings: Settings, *, hide_balance: bool, hide_zero: bool) ->
     m = marks(settings)
     return (
         f"{m.settings} <b>Настройки</b>\n\n"
-        f"Сеть · <b>{'Mainnet' if not settings.is_testnet else 'Testnet'}</b>\n"
+        f"Режим сети · <b>{'Тестовая среда' if settings.is_testnet else 'Основная сеть'}</b>\n"
         f"Скрыть баланс · <b>{'да' if hide_balance else 'нет'}</b>\n"
         f"Скрыть нули · <b>{'да' if hide_zero else 'нет'}</b>\n"
         f"Лимит / день · <b>${settings.withdrawal_daily_limit:g}</b>\n"
@@ -328,24 +420,102 @@ def settings_text(settings: Settings, *, hide_balance: bool, hide_zero: bool) ->
 
 def help_text(settings: Settings) -> str:
     m = marks(settings)
-    return (
-        f"{m.check} <b>Помощь</b>\n\n"
-        f"{m.deposit} <b>Получить</b> — адрес и QR под актив\n"
-        f"{m.withdraw} <b>Отправить</b> — @username или ончейн\n"
-        f"{m.checks} <b>Чеки</b> — подарок по ссылке, отмена в один тап\n"
-        f"{m.open_app} <b>Mini App</b> — полный интерфейс\n\n"
-        "Команды: /wallet · /checks · /help"
+    miniapp_line = (
+        f"{m.open_app} Мини-приложение открывает полный интерфейс кошелька.\n"
+        if settings.miniapp_url
+        else ""
     )
+    network_note = (
+        "Сейчас бот работает в тестовой среде."
+        if settings.is_testnet
+        else "Сейчас бот работает в основной сети."
+    )
+    return (
+        f"{m.brand} <b>Помощь NØRI</b>\n\n"
+        f"<i>{network_note}</i>\n\n"
+        f"{m.deposit} Получить — токен, сеть, адрес\n"
+        f"{m.withdraw} Отправить — PIN и комиссия сети\n"
+        f"{m.checks} Чеки — резерв до получения\n"
+        f"{m.security} PIN — 4 цифры\n\n"
+        f"{miniapp_line}"
+        "/start · /help"
+    )
+
+
+def help_topic_text(settings: Settings, topic: str) -> str:
+    topics = {
+        "deposit": (
+            "<b>Как безопасно пополнить</b>\n\n"
+            "1. Откройте «Получить».\n"
+            "2. Выберите токен и сеть.\n"
+            "3. Скопируйте адрес или покажите QR.\n"
+            "4. В кошельке отправителя выберите ту же сеть.\n\n"
+            "USDT в сети TRON — это TRC-20. USDT в Ethereum, Arbitrum, Base, "
+            "BNB Smart Chain или Polygon — это ERC-20. Solana использует свой адрес.\n"
+            "Если сеть не совпадает, перевод может быть потерян."
+        ),
+        "fees": (
+            "<b>Переводы и комиссия сети</b>\n\n"
+            "Сумма уходит получателю, а комиссию сети платит отправитель.\n"
+            "• Ethereum, Arbitrum и Base — ETH\n"
+            "• BNB Smart Chain — BNB\n"
+            "• Polygon — POL\n"
+            "• Solana — SOL\n"
+            "• TRON — TRX\n\n"
+            "Перед подтверждением бот показывает сеть, токен, сумму, получателя, комиссию и итог. "
+            "Без PIN перевод не отправится."
+        ),
+        "checks": (
+            "<b>Как работают чеки</b>\n\n"
+            "Создайте чек, при желании задайте пароль и отправьте ссылку.\n"
+            "Получатель открывает чек и нажимает «Получить».\n"
+            "Пароль вводится в чат и сразу удаляется.\n"
+            "Пока чек не получен, создатель может его отменить — сумма вернётся на баланс."
+        ),
+        "pin": (
+            "<b>PIN и безопасность</b>\n\n"
+            "PIN состоит ровно из 4 цифр.\n"
+            "Он нужен перед подтверждением отправки и чека.\n"
+            "После 5 неверных попыток ввод блокируется на 15 минут.\n"
+            "Никому не сообщайте PIN, пароль чека и seed-фразу. "
+            "NØRI никогда не просит прислать секретный ключ в чат."
+        ),
+    }
+    body = topics.get(topic)
+    if body is None:
+        return help_text(settings)
+    return f"{marks(settings).brand} {body}"
+
+
+def user_facing_error(exc: Exception | str) -> str:
+    text = str(exc).strip()
+    lowered = text.casefold()
+    if "insufficient" in lowered and ("gas" in lowered or "native" in lowered or "fee" in lowered):
+        return (
+            "Не хватает монеты сети на комиссию. "
+            "Пополните ETH, BNB, POL, SOL или TRX в той же сети и повторите."
+        )
+    if "insufficient" in lowered or "недостаточно" in lowered:
+        return "Недостаточно средств на выбранном кошельке. Проверьте баланс и сумму."
+    if "invalid address" in lowered or "некорректный адрес" in lowered or "address" in lowered and "invalid" in lowered:
+        return "Адрес не подходит для выбранной сети. Проверьте сеть и вставьте адрес ещё раз."
+    if "pin" in lowered and ("lock" in lowered or "блок" in lowered):
+        return "PIN временно заблокирован после нескольких ошибок. Подождите 15 минут."
+    if text and all(ord(char) < 128 for char in text) and any(char.isalpha() for char in text):
+        return "Не получилось выполнить действие. Проверьте данные и попробуйте ещё раз."
+    return text or "Не получилось выполнить действие. Попробуйте ещё раз."
 
 
 def more_text(settings: Settings) -> str:
     m = marks(settings)
     return (
-        f"{m.settings} <b>Ещё</b>\n\n"
-        f"{m.assets} Активы и адреса\n"
-        f"{m.history} История операций\n"
-        f"{m.invite} Пригласить друзей\n"
-        f"{m.privacy} Приватность и лимиты"
+        f"{emoji_markup(settings, 'more')} <b>Дополнительно</b>\n\n"
+        f"{m.address} Адресная книга\n"
+        f"{m.wallet} Адреса кошельков\n"
+        f"{m.checks} Чеки и счета\n"
+        f"{m.settings} Настройки и приватность\n"
+        f"{emoji_markup(settings, 'help')} Помощь\n"
+        f"{m.invite} Пригласить друзей"
     )
 
 
@@ -362,9 +532,8 @@ def checks_hub(settings: Settings) -> str:
     m = marks(settings)
     return (
         f"{m.checks} <b>Чеки</b>\n\n"
-        "Создай чек — отправь ссылку или карточку другу.\n"
-        "Пока активен — сумма в резерве. Отмена вернёт баланс.\n\n"
-        "Мои чеки — открыть, изменить сумму / ограничения или удалить."
+        "Создайте чек и отправьте ссылку.\n"
+        "Сумма в резерве до получения или отмены."
     )
 
 
@@ -377,10 +546,9 @@ def check_amount_prompt(
 ) -> str:
     m = marks(settings)
     am = asset_mark(settings, symbol)
-    nm = network_mark(settings, network_key)
     return (
         f"{m.checks} <b>Сумма чека</b>\n\n"
-        f"{am} <b>{symbol}</b>  ·  {nm} <b>{network_name}</b>\n\n"
+        f"{am} <b>{symbol}</b>  ·  {network_label(settings, network_key, network_name)}\n\n"
         "Выбери или введи свою:"
     )
 
@@ -395,11 +563,10 @@ def check_confirm_prompt(
 ) -> str:
     m = marks(settings)
     am = asset_mark(settings, symbol)
-    nm = network_mark(settings, network_key)
     return (
         f"{m.checks} <b>Ограничения чека</b>\n\n"
         f"{am} <b>{format_amount(amount)} {symbol}</b>\n"
-        f"{nm} {network_name}"
+        f"{network_label(settings, network_key, network_name)}"
     )
 
 
@@ -437,10 +604,10 @@ def check_via_line(bot_username: str) -> str:
 
 
 def check_rocket_caption(*, amount: Decimal, symbol: str) -> str:
-    """Shared check caption: `🚀 Чек на 1000 USDT (1 000.0$)`."""
+    """Shared check caption."""
     amt = format_amount(amount)
     usd = format_check_usd(amount)
-    return f"🚀 Чек на <b>{amt} {symbol}</b> ({usd}$)"
+    return f"{emoji_unicode('checks')} <b>Чек на {amt} {symbol}</b> ({usd}$)"
 
 
 def check_created(
@@ -456,22 +623,28 @@ def check_created(
 ) -> str:
     del link  # deep link still passed by callers; caption is xRocket-style
     am = asset_mark(settings, symbol)
-    nm = network_mark(settings, network_key)
     amt = format_amount(amount)
     bot = (bot_username or settings.bot_username or "bot").lstrip("@")
     return (
         f"{check_via_line(bot)}\n"
         f"{check_rocket_caption(amount=amount, symbol=symbol)}\n\n"
         f"{am} Готов — отправь другу\n"
-        f"{nm} {network_name}\n"
-        f"Код · <code>{code}</code>\n\n"
+        f"{network_label(settings, network_key, network_name)}\n"
+        f"Код · <code>{escape(code)}</code>\n\n"
         f"Он нажмёт «Получить {amt} {symbol}» — сумма сразу на балансе."
     )
 
 
-def check_share_text(*, amount: str, symbol: str, link: str, settings: Settings | None = None) -> str:
+def check_share_text(
+    *,
+    amount: str,
+    symbol: str,
+    link: str,
+    settings: Settings | None = None,
+) -> str:
+    gift = emoji_markup(settings, "gift") if settings else emoji_unicode("gift")
     return (
-        f"🎁 Тебе чек NoriX на {amount} {symbol}\n\n"
+        f"{gift} Тебе чек NORI на {amount} {symbol}\n\n"
         f"Открой ссылку и нажми «Активировать»:\n"
         f"{link}"
     )
@@ -513,27 +686,53 @@ def check_card_caption(
     return line
 
 
-def check_claimed(
+def check_claim_status(
     settings: Settings,
     *,
     amount: Decimal,
     symbol: str,
+    status: str,
 ) -> str:
     m = marks(settings)
     am = asset_mark(settings, symbol)
-    return (
-        f"{m.ok} <b>Получено</b>\n\n"
-        f"{am} <b>{format_amount(amount)} {symbol}</b>\n"
-        "Уже на балансе NoriX."
-    )
+    amount_text = f"{am} <b>{format_amount(amount)} {escape(symbol)}</b>"
+    messages = {
+        "pending_review": (
+            f"{m.wait} <b>Заявка отправлена</b>\n\n{amount_text}\n"
+            "Ожидает проверки администратора. Выплата начнётся после одобрения."
+        ),
+        "approved": (
+            f"{m.ok} <b>Заявка одобрена</b>\n\n{amount_text}\n"
+            "Выплата готовится."
+        ),
+        "processing": (
+            f"{m.wait} <b>Выплата обрабатывается</b>\n\n{amount_text}"
+        ),
+        "completed": (
+            f"{m.ok} <b>Получено</b>\n\n{amount_text}\n"
+            "Выплата подтверждена в сети."
+        ),
+        "rejected": f"{m.fail} <b>Заявка отклонена</b>\n\n{amount_text}",
+        "failed": (
+            f"{m.fail} <b>Выплата не выполнена</b>\n\n{amount_text}\n"
+            "Средства возвращены в доступный остаток чека."
+        ),
+        "uncertain": (
+            f"{m.wait} <b>Проверяем результат выплаты</b>\n\n{amount_text}\n"
+            "Не отправляй заявку повторно, пока проверка не завершена."
+        ),
+        "expired": f"{m.fail} <b>Заявка истекла</b>\n\n{amount_text}",
+        "cancelled": f"{m.fail} <b>Заявка отменена</b>\n\n{amount_text}",
+    }
+    return messages.get(status, f"{m.wait} <b>Статус выплаты:</b> {escape(status)}\n\n{amount_text}")
 
 
 def invite_text(settings: Settings, bot_username: str) -> str:
     m = marks(settings)
     return (
-        f"{m.invite} <b>Пригласить в NoriX</b>\n\n"
+        f"{m.invite} <b>Пригласить в NORI</b>\n\n"
         "Крипто-кошелёк в Telegram: баланс, чеки, переводы.\n\n"
-        f"<code>https://t.me/{bot_username}?start=norix</code>"
+        f"{format_code_lines(f'https://t.me/{bot_username}?start=norix')}"
     )
 
 
@@ -542,7 +741,7 @@ def invoices_hub(settings: Settings) -> str:
     return (
         f"{m.exchange} <b>Счета</b>\n\n"
         "Создай счёт — отправь ссылку.\n"
-        "Плательщик в NoriX оплатит мгновенно с баланса."
+        "Плательщик NORI оплатит мгновенно с баланса."
     )
 
 
@@ -555,10 +754,10 @@ def invoice_amount_prompt(
 ) -> str:
     m = marks(settings)
     am = asset_mark(settings, symbol)
-    nm = network_mark(settings, network_key)
     return (
         f"{m.exchange} <b>Сумма счёта</b>\n\n"
-        f"{am} <b>{symbol}</b>  ·  {nm} <b>{network_name}</b>\n\n"
+        f"{am} <b>{escape(symbol)}</b>  ·  "
+        f"{network_label(settings, network_key, network_name)}\n\n"
         "Введи сумму:"
     )
 
@@ -576,10 +775,10 @@ def invoice_created(
     am = asset_mark(settings, symbol)
     return (
         f"{m.ok} <b>Счёт готов</b>\n\n"
-        f"{am} <b>{format_amount(amount)} {symbol}</b>\n"
-        f"{network_name}\n"
-        f"Код · <code>{code}</code>\n\n"
-        f"<code>{link}</code>"
+        f"{am} <b>{format_amount(amount)} {escape(symbol)}</b>\n"
+        f"{escape(network_display_name('', network_name))}\n"
+        f"Код · <code>{escape(code)}</code>\n\n"
+        f"{format_code_lines(link)}"
     )
 
 
@@ -594,6 +793,6 @@ def invoice_preview(
     am = asset_mark(settings, symbol)
     return (
         f"{m.exchange} <b>Счёт на {format_amount(amount)} {symbol}</b>\n"
-        f"{am} {symbol}  ·  {network_name}\n\n"
-        "Нажми «Оплатить», чтобы перевести с баланса NoriX."
+        f"{am} {symbol}  ·  {escape(network_display_name('', network_name))}\n\n"
+        "Нажми «Оплатить», чтобы перевести с баланса NORI."
     )

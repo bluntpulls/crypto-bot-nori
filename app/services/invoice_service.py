@@ -9,6 +9,8 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import financial_execution
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.database.enums import InvoiceStatus
 from app.database.models import PaymentInvoice, User
@@ -32,11 +34,13 @@ class InvoiceService:
         wallets: WalletService,
         balances: BalanceService,
         checks: CheckService | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self.session = session
         self.wallets = wallets
         self.balances = balances
         self.checks = checks
+        self.settings = settings or get_settings()
         self.networks = NetworkRepository(session)
         self.ledger = LedgerService(session)
 
@@ -50,14 +54,18 @@ class InvoiceService:
         note: str | None = None,
         expires_at: datetime | None = None,
     ) -> PaymentInvoice:
-        if amount <= 0:
+        if not amount.is_finite() or amount <= 0:
             raise ValueError("Сумма должна быть больше нуля")
         network = await self.networks.get_by_key(network_key)
-        if network is None:
-            raise ValueError("Сеть не найдена")
+        if (
+            network is None
+            or not network.is_active
+            or network.is_testnet != self.settings.is_testnet
+        ):
+            raise ValueError("Сеть недоступна")
         token = await self.networks.get_token(network.id, symbol)
-        if token is None:
-            raise ValueError("Актив не найден")
+        if token is None or not token.is_active:
+            raise ValueError("Актив недоступен в этой сети")
         inv = PaymentInvoice(
             code=_code(),
             creator_user_id=user.id,
@@ -99,6 +107,7 @@ class InvoiceService:
         return invoice
 
     async def pay(self, *, invoice: PaymentInvoice, payer: User) -> PaymentInvoice:
+        financial_execution.assert_financial_execution_allowed("invoice payment")
         now = datetime.now(timezone.utc)
         if invoice.status != InvoiceStatus.ACTIVE:
             raise ValueError("Счёт уже оплачен или отменён")
@@ -128,7 +137,29 @@ class InvoiceService:
         if network is None:
             raise ValueError("Сеть недоступна")
 
-        payer_wallet = await self.wallets.ensure_user_wallet(payer)
+        token = await self.networks.get_token(network.id, invoice.asset_symbol)
+        if token is None or token.id != invoice.token_id:
+            raise ValueError("Актив счёта недоступен в этой сети")
+        try:
+            payer_wallet = await self.wallets.require_wallet_for_route(
+                payer.id,
+                network_id=network.id,
+                asset_token_id=token.id,
+            )
+        except LookupError as exc:
+            raise ValueError(str(exc)) from exc
+        try:
+            payer_wallet = self.wallets.validate_financial_wallet(
+                payer_wallet,
+                user_id=payer.id,
+            )
+            self.wallets.validate_wallet_route(
+                payer_wallet,
+                network_id=network.id,
+                asset_token_id=token.id,
+            )
+        except PermissionError as exc:
+            raise ValueError(str(exc)) from exc
         lines = await self.balances.get_wallet_balances(payer_wallet)
         on_chain = Decimal("0")
         for line in lines:

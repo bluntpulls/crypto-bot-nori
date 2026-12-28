@@ -1,9 +1,9 @@
-"""NoriX gift check card — xRocket-weight hybrid (1080×640).
+"""NORI gift check card — premium mint hybrid (1080×640).
 
-Mint / dark-green NoriX brand. Composition (left → right):
+Mint / dark-green NORI brand. Composition (left → right):
   • crypto amount + symbol (left-of-center, heavy)
   • USD subline under the amount
-  • asset T-badge + NoriX N-mark on the right (fills dead space)
+  • asset T-badge + NORI N-mark on the right (fills dead space)
 
 Rendered at 2× then LANCZOS-downscaled; frame redrawn at 1× for a crisp edge.
 """
@@ -180,7 +180,7 @@ def _diamond_mesh(base: Image.Image) -> Image.Image:
 
 
 def _draw_usdt_badge(ui: Image.Image, cx: int, cy: int, r: int) -> None:
-    """White disc + mint NoriX-green Tether-style T (not blue)."""
+    """White disc + mint NORI-green Tether-style T (not blue)."""
     d = ImageDraw.Draw(ui)
     # soft halo
     glow = Image.new("RGBA", (SW, SH), (0, 0, 0, 0))
@@ -192,7 +192,7 @@ def _draw_usdt_badge(ui: Image.Image, cx: int, cy: int, r: int) -> None:
 
     d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*WHITE, 255))
     inner = int(r * 0.78)
-    # Pure mint-green disc — matches NoriX, not teal/blue USDT default
+    # Pure mint-green disc — matches NORI, not teal/blue USDT default
     d.ellipse(
         [cx - inner, cy - inner, cx + inner, cy + inner],
         fill=(26, 160, 110, 255),
@@ -215,7 +215,7 @@ def _draw_usdt_badge(ui: Image.Image, cx: int, cy: int, r: int) -> None:
 
 
 def _draw_n_mark(ui: Image.Image, cx: int, cy: int, r: int, font: ImageFont.ImageFont) -> None:
-    """Mint-rimmed NoriX N disc."""
+    """Mint-rimmed NORI N disc."""
     d = ImageDraw.Draw(ui)
     glow = Image.new("RGBA", (SW, SH), (0, 0, 0, 0))
     ImageDraw.Draw(glow).ellipse(
@@ -258,11 +258,11 @@ def render_check_card(
     *,
     amount: Decimal,
     symbol: str,
-    brand: str = "NoriX",
+    brand: str = "NORI",
     usd_amount: Decimal | None = None,
 ) -> bytes:
     sym = (symbol or "USDT").upper()
-    brand_u = (brand or "NoriX").upper()
+    brand_u = (brand or "NORI").upper()
     crypto = _plain(amount)
     usd_src = usd_amount if usd_amount is not None else amount
     usd = _usd_line(usd_src)
@@ -357,7 +357,7 @@ def render_check_card(
     )
     base = Image.alpha_composite(base, bridge.filter(ImageFilter.GaussianBlur(_s(44))))
 
-    # ── RIGHT visuals: large USDT badge + NoriX N (shared vertical axis) ─
+    # ── RIGHT visuals: large USDT badge + NORI N (shared vertical axis) ─
     # Pull inward (~78% width) so amount↔icons read as one composition
     right_cx = SW - _s(250)
     badge_r = _s(96)

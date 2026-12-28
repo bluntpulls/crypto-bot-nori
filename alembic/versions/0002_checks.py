@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "0002_checks"
 down_revision = "0001_initial"
@@ -31,7 +32,15 @@ def upgrade() -> None:
         sa.Column("amount", sa.Numeric(36, 18), nullable=False),
         sa.Column(
             "status",
-            sa.Enum("active", "claimed", "cancelled", "expired", "failed", name="check_status", create_type=False),
+            postgresql.ENUM(
+                "active",
+                "claimed",
+                "cancelled",
+                "expired",
+                "failed",
+                name="check_status",
+                create_type=False,
+            ),
             nullable=False,
             server_default="active",
         ),

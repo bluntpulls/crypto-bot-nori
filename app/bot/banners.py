@@ -1,4 +1,4 @@
-"""CryptoBot-style hero banners for NoriX (Pillow)."""
+"""Premium wallet hero banners for NORI (Pillow)."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ WALLET_BANNER_CACHE_VER = "v5"
 
 @lru_cache(maxsize=64)
 def render_wallet_banner(*, balance: str, subtitle: str = "доступно") -> bytes:
-    """NoriX wallet hero — calm mint card with a single live balance.
+    """NORI wallet hero — calm mint card with a single live balance.
 
     Procedural only: never composites onto a PNG with baked-in ``$1.00``
     (that caused the double $0/$1 ghost). Bytes are LRU-cached per balance.
@@ -338,7 +338,7 @@ def _ring(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int, width: int, fill)
 
 
 def _n_mark(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int) -> None:
-    """NoriX mark: mint disc + centered N letter (not stroke polyline)."""
+    """NORI mark: mint disc + centered N letter (not stroke polyline)."""
     mint_dim = (48, 160, 110)
     cream = (255, 255, 255, 255)
     draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255, 255))
@@ -365,7 +365,7 @@ def _check_pill(draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
 
 
 def render_banner(*, title: str, kind: str = "setup") -> bytes:
-    """NoriX hero banners — dark mint field (not CB blue)."""
+    """NORI hero banners — dark mint field (not CB blue)."""
     mint = (124, 255, 178)
     # deep nori greens / charcoal
     if kind == "checks":
@@ -394,7 +394,7 @@ def render_banner(*, title: str, kind: str = "setup") -> bytes:
 
     _center_text(
         draw,
-        "NoriX",
+        "NORI",
         font=fonts["brand"],
         cx=cx,
         cy=int(H * 0.88),
@@ -461,7 +461,7 @@ def render_onboard_slide(step: int) -> bytes:
     _center_text(draw, title, font=fonts["title"], cx=cx, cy=ty + 3, fill=(0, 0, 0, 100))
     _center_text(draw, title, font=fonts["title"], cx=cx, cy=ty, fill=(*cream, 255))
     _center_text(
-        draw, "NoriX", font=fonts["brand"], cx=cx, cy=int(H * 0.88), fill=(*mint, 180)
+        draw, "NORI", font=fonts["brand"], cx=cx, cy=int(H * 0.88), fill=(*mint, 180)
     )
 
     out = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
@@ -507,7 +507,7 @@ def render_send_confirm(*, amount: str, symbol: str, dest: str) -> bytes:
     _center_text(draw, line, font=bal_f, cx=cx, cy=280, fill=(*cream, 255))
     dest_short = dest if len(dest) <= 28 else dest[:12] + "…" + dest[-10:]
     _center_text(draw, dest_short, font=sub_f, cx=cx, cy=400, fill=(*neon, 200))
-    _center_text(draw, "NoriX", font=title_f, cx=cx, cy=520, fill=(*cream, 200))
+    _center_text(draw, "NORI", font=title_f, cx=cx, cy=520, fill=(*cream, 200))
 
     out = Image.alpha_composite(base, ui).convert("RGB")
     buf = io.BytesIO()

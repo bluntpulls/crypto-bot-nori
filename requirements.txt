@@ -3,13 +3,16 @@ fastapi==0.118.0
 uvicorn[standard]==0.37.0
 sqlalchemy[asyncio]==2.0.43
 asyncpg==0.30.0
+psycopg2-binary==2.9.11
 alembic==1.16.5
 redis==6.4.0
 pydantic-settings==2.11.0
 web3==7.13.0
 eth-account==0.14.0
-cryptography==49.0.0
+eth-keys>=0.7,<1
+cryptography==50.0.2
 httpx==0.28.1
+tronpy[offline]==0.8.0
 qrcode[pil]==8.2
 python-multipart==0.0.20
 structlog==25.4.0
